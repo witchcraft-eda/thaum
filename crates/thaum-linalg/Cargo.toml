@@ -13,6 +13,9 @@ description = "Typed dense and sparse linear solvers, operators and residual rep
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [features]
 default = ["dense", "sparse"]
 dense = ["gemmstone/dense"]

@@ -52,7 +52,7 @@ fn dense_matvec_dot_and_complex_matmul_match_reference() {
         );
     }
 
-    let weights = DynamicVector::from_fn(m, |r| (r as f64 + 1.0) * 0.5);
+    let weights = DynamicVector::from_fn(m, |r| f64::midpoint(r as f64, 1.0));
     let i_dot = i.view().dot(weights.view()).unwrap();
     let expected_i: f64 = (0..m).map(|r| i[r].in_unit(ampere) * weights[r]).sum();
     assert!((i_dot.in_unit(ampere) - expected_i).abs() < 1e-10);

@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 #[doc(inline)]
@@ -12,6 +13,10 @@ pub use thaum_arrays as arrays;
 #[cfg(feature = "autodiff")]
 #[doc(inline)]
 pub use thaum_autodiff as autodiff;
+
+#[cfg(feature = "geometry")]
+#[doc(inline)]
+pub use thaum_geometry as geometry;
 
 #[cfg(feature = "interval")]
 #[doc(inline)]

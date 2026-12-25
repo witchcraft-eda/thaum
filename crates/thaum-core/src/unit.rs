@@ -321,6 +321,7 @@ impl<Q, S> Clone for TemperatureUnit<Q, S> {
 
 /// A named temperature scale with a corresponding unit of differences.
 pub trait TemperatureScale: Copy {
+    /// Static linear unit for temperature differences on this scale.
     type Difference: StaticUnit;
 
     #[doc(hidden)]

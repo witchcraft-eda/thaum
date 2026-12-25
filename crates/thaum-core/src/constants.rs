@@ -7,10 +7,15 @@ pub(crate) const ELEMENTARY_CHARGE: f64 = 1.602_176_634e-19_f64;
 /// Provenance of a physical constant; independent of floating-point rounding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstantKind {
+    /// Exact defining constant fixed by a measurement standard.
     ExactDefinition,
+    /// Exact constant derived algebraically from defining constants.
     DerivedExact,
+    /// Experimentally determined constant with nonzero standard uncertainty.
     Measured,
+    /// Exact conventional reference value adopted by agreement.
     Conventional,
+    /// Nominal conversion value fixed by resolution rather than a current estimate.
     Nominal,
 }
 
@@ -21,9 +26,13 @@ pub enum ConstantKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConstantMetadata {
     pub(crate) quantity: core::any::TypeId,
+    /// Provenance category of the constant.
     pub kind: ConstantKind,
+    /// Standard uncertainty of the source value in canonical SI units (`0.0` for exact values).
     pub standard_uncertainty_si: f64,
+    /// Reference URL or publication identifying the constant's source.
     pub source: &'static str,
+    /// Standard or adjustment edition from which the value is drawn.
     pub edition: &'static str,
 }
 
@@ -55,7 +64,10 @@ macro_rules! constant_collection {
             /// Fixed constants represented in the selected model family.
             #[cfg(feature = "model")]
             pub struct FamilyConstants<Q: crate::QuantityFamily> {
-                $(pub $name: Q::$quantity,)*
+                $(
+                    $(#[$entry_doc])*
+                    pub $name: Q::$quantity,
+                )*
             }
 
             #[cfg(feature = "model")]
@@ -85,10 +97,12 @@ macro_rules! constant_collection {
                 }
             }
 
+            /// Provenance and standard uncertainty metadata for each constant in this collection.
             pub mod info {
                 use crate::{ConstantKind, ConstantMetadata};
 
                 $(
+                    #[doc = concat!("Provenance and uncertainty metadata for `", stringify!($name), "`.")]
                     pub const $name: ConstantMetadata = ConstantMetadata {
                         quantity: core::any::TypeId::of::<super::$quantity>(),
                         kind: ConstantKind::$kind,

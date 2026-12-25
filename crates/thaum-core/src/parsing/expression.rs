@@ -2,11 +2,15 @@ use crate::{ParseQuantityError, dimension::Dimension};
 use alloc::format;
 use broomstick_core::Elementary;
 
+/// A resolved linear unit expression with its SI scale and physical dimension.
 #[derive(Clone, Copy, Debug)]
 pub struct ParsedUnit {
     pub(crate) kind: Option<core::any::TypeId>,
+    /// Multiplicative factor converting a reading in this unit to coherent SI.
     pub scale: f64,
+    /// Optional exact decimal divisor for sub-unit power-of-ten scales.
     pub inv_scale: Option<f64>,
+    /// Physical dimension of the parsed unit expression.
     pub dimension: Dimension,
     #[cfg(feature = "exact")]
     pub(crate) exact: Option<crate::exact::Scale>,
@@ -18,6 +22,7 @@ impl ParsedUnit {
         crate::conversion::LinearScale::from_factors((self.scale, self.inv_scale))
     }
 
+    /// Convert a numeric reading in this unit into its coherent SI value.
     pub fn to_si(self, value: f64) -> f64 {
         self.conversion().apply(value)
     }

@@ -41,6 +41,7 @@ pub trait LinearKind: 'static {
 
 /// Sealed marker for built-in registry kinds with a [`PhysicalKind`] variant.
 pub trait BuiltinLinearKind: LinearKind + sealed_kind::Sealed {
+    /// Runtime [`PhysicalKind`] tag identifying this built-in quantity kind.
     const KIND: PhysicalKind;
 }
 
@@ -51,6 +52,7 @@ pub trait BuiltinLinearKind: LinearKind + sealed_kind::Sealed {
     note = "equal dimensions alone do not define a nominal product; convert explicitly if intended"
 )]
 pub trait MulKind<Rhs> {
+    /// Resulting kind produced by multiplying `Self` by `Rhs`.
     type Output;
 }
 
@@ -61,6 +63,7 @@ pub trait MulKind<Rhs> {
     note = "equal dimensions alone do not define a nominal quotient; convert explicitly if intended"
 )]
 pub trait DivKind<Rhs> {
+    /// Resulting kind produced by dividing `Self` by `Rhs`.
     type Output;
 }
 
@@ -70,6 +73,7 @@ pub trait DivKind<Rhs> {
     label = "cannot divide a dimensionless scalar by `{Self}`"
 )]
 pub trait ReciprocalKind {
+    /// Resulting kind produced by taking the reciprocal `1 / Self`.
     type Output: LinearKind;
 }
 
@@ -79,6 +83,7 @@ pub trait ReciprocalKind {
     label = "`{Self}` does not have a registered square-root quantity kind"
 )]
 pub trait SqrtKind {
+    /// Resulting kind produced by taking the square root of `Self`.
     type Output: LinearKind;
 }
 
@@ -88,6 +93,7 @@ pub trait SqrtKind {
     label = "no registered thermodynamic product for `{Self}` * `Temperature`"
 )]
 pub trait ThermodynamicMulKind {
+    /// Resulting kind produced by multiplying `Self` by absolute `Temperature`.
     type Output: LinearKind;
 }
 
@@ -97,6 +103,7 @@ pub trait ThermodynamicMulKind {
     label = "no registered thermodynamic quotient for `{Self}` / `Temperature`"
 )]
 pub trait ThermodynamicDivKind {
+    /// Resulting kind produced by dividing `Self` by absolute `Temperature`.
     type Output: LinearKind;
 }
 
@@ -107,6 +114,7 @@ pub trait ThermodynamicDivKind {
     label = "cannot form dot product of `{Self}` and `{Rhs}`"
 )]
 pub trait DotKind<Rhs> {
+    /// Resulting kind of each dot-product component `Self · Rhs`.
     type Output: LinearKind;
 }
 
@@ -117,12 +125,16 @@ pub trait DotKind<Rhs> {
     label = "cannot form cross product of `{Self}` and `{Rhs}`"
 )]
 pub trait CrossKind<Rhs> {
+    /// Resulting kind of each cross-product component `Self × Rhs`.
     type Output: LinearKind;
 }
 
 /// Maps a kind-algebra output (`kinds::Number` or any `K: LinearKind`) to its value type.
 pub trait KindOutput<R> {
+    /// Concrete value type (`Number<R>` or `Quantity<K, R>`).
     type Value;
+
+    /// Wrap a raw canonical SI representation in [`Self::Value`].
     fn from_repr(value: R) -> Self::Value;
 }
 

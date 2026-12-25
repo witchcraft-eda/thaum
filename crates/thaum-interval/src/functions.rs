@@ -1,11 +1,16 @@
 use super::{Enclosure, EnclosureError, EnclosureValue};
 /// Registered square roots retain their physical output kind.
 pub trait EnclosureRoot: EnclosureValue {
+    /// Physical quantity kind produced by taking the square root of `Self`.
     type Root: EnclosureValue<Scalar = Self::Scalar>;
 }
 impl<Q: EnclosureRoot> Enclosure<Q> {
-    /// Strict domain: an interval extending below zero returns an error. Empty
-    /// propagates before checking the domain. Intersect explicitly to clip.
+    /// Strict-domain square root; empty propagates before checking the domain.
+    /// Intersect explicitly to clip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if `self` is nonempty and extends below zero.
     pub fn sqrt(self) -> Result<Enclosure<Q::Root>, EnclosureError> {
         Ok(Enclosure::wrap(self.inner.sqrt()?))
     }
@@ -26,14 +31,20 @@ impl EnclosureRoot for thaum::Number<f64> {
 macro_rules! angles {
     ($f:ident) => {
         impl Enclosure<thaum::$f::Angle> {
+            /// Sine of a typed angle enclosure.
             pub fn sin(self) -> Enclosure<thaum::Number<$f>> {
                 Enclosure::wrap(self.inner.sin())
             }
+            /// Cosine of a typed angle enclosure.
             pub fn cos(self) -> Enclosure<thaum::Number<$f>> {
                 Enclosure::wrap(self.inner.cos())
             }
-            /// Tangent of a typed angle enclosure. Returns [`EnclosureError::OutsideDomain`]
-            /// if the interval contains a pole `π/2 + kπ` or is unbounded.
+            /// Tangent of a typed angle enclosure.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`EnclosureError::OutsideDomain`] if `self` is nonempty and contains a
+            /// pole `π/2 + kπ` or is unbounded.
             pub fn tan(self) -> Result<Enclosure<thaum::Number<$f>>, EnclosureError> {
                 Ok(Enclosure::wrap(self.inner.tan()?))
             }
@@ -50,8 +61,12 @@ macro_rules! dimensionless_functions {
             pub fn exp(self) -> Self {
                 Self::wrap(self.inner.exp())
             }
-            /// Natural logarithm `ln(x)`. Returns [`EnclosureError::OutsideDomain`]
-            /// if any part of a nonempty interval is `<= 0`.
+            /// Natural logarithm `ln(x)`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`EnclosureError::OutsideDomain`] if `self` is nonempty and contains
+            /// any value `<= 0`.
             pub fn ln(self) -> Result<Self, EnclosureError> {
                 Ok(Self::wrap(self.inner.ln()?))
             }
@@ -64,8 +79,11 @@ macro_rules! dimensionless_functions {
                 Self::wrap(self.inner.cos())
             }
             /// Tangent of a dimensionless radian-valued enclosure.
-            /// Returns [`EnclosureError::OutsideDomain`] if the interval contains a pole
-            /// `π/2 + kπ` or is unbounded.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`EnclosureError::OutsideDomain`] if `self` is nonempty and contains a
+            /// pole `π/2 + kπ` or is unbounded.
             pub fn tan(self) -> Result<Self, EnclosureError> {
                 Ok(Self::wrap(self.inner.tan()?))
             }
@@ -77,8 +95,12 @@ macro_rules! dimensionless_functions {
             pub fn atan_angle(self) -> Enclosure<thaum::$f::Angle> {
                 Enclosure::wrap(self.inner.atan())
             }
-            /// Integer power `self^exp`. Returns [`EnclosureError::DivisionByZero`] for
-            /// negative `exp` when a nonempty interval contains zero.
+            /// Integer power `self^exp`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`EnclosureError::DivisionByZero`] for negative `exp` when `self` is
+            /// nonempty and contains zero.
             pub fn powi(self, exp: i32) -> Result<Self, EnclosureError> {
                 Ok(Self::wrap(self.inner.powi(exp)?))
             }

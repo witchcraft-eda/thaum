@@ -76,16 +76,22 @@ impl<Q> DynamicVector<Q> {
     }
 
     /// Reserve storage before calling the initializer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::AllocationFailed`] if reserving `len` elements fails.
     pub fn try_from_fn(len: usize, f: impl FnMut(usize) -> Q) -> Result<Self, thaum::ShapeError> {
         let mut data = crate::reserved(len)?;
         data.extend((0..len).map(f));
         Ok(Self::from(data))
     }
 
+    /// Convert this vector into a standard `Vec<Q>`.
     pub fn into_vec(self) -> Vec<Q> {
         self.data.into_vec()
     }
 
+    /// Adopt an owned boxed slice as a [`DynamicVector`] without copying.
     pub fn from_boxed_slice(data: Box<[Q]>) -> Self {
         Self {
             data,
@@ -104,20 +110,30 @@ impl<Q> DynamicVector<Q> {
         SharedVector::from_arc(Arc::new(self.data))
     }
 
+    /// Borrow the elements as a mutable contiguous slice.
     pub fn as_mut_slice(&mut self) -> &mut [Q] {
         &mut self.data
     }
 
+    /// Borrow a mutable view of this vector.
     pub fn view_mut(&mut self) -> VectorViewMut<'_, Q> {
         VectorViewMut::from_slice(&mut self.data)
     }
 
     /// Borrow a mutable contiguous sub-range of this vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `range` is inverted or out of bounds.
     pub fn slice_mut(&mut self, range: Range<usize>) -> Result<VectorViewMut<'_, Q>, ShapeError> {
         self.view_mut().into_slice(range)
     }
 
     /// Add `rhs` elementwise into `self`. Rejects length mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     pub fn try_add_assign<R, C>(&mut self, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
     where
         Q: Copy + Add<R, Output = Q>,
@@ -138,6 +154,10 @@ impl<Q> DynamicVector<Q> {
     }
 
     /// Subtract `rhs` elementwise from `self`. Rejects length mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     pub fn try_sub_assign<R, C>(&mut self, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
     where
         Q: Copy + Sub<R, Output = Q>,
@@ -158,6 +178,10 @@ impl<Q> DynamicVector<Q> {
     }
 
     /// Compute `self += alpha * rhs` in place. Rejects length mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     pub fn axpy<S, R, C>(&mut self, alpha: S, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
     where
         S: Copy + Mul<R>,
@@ -189,17 +213,23 @@ impl<Q> DynamicVector<Q> {
         }
     }
 
+    /// Transform each component by `f`, returning a new vector.
     pub fn map<T>(self, f: impl FnMut(Q) -> T) -> DynamicVector<T> {
         DynamicVector::from(self.data.into_iter().map(f).collect::<Vec<_>>())
     }
 }
 
 impl<Q: Zero + Clone> DynamicVector<Q> {
+    /// Allocate a vector of `len` zeros.
     pub fn zeros(len: usize) -> Self {
         Self::try_zeros(len).expect("vector allocation failed")
     }
 
     /// Allocate a zero vector, reporting capacity and reservation failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::AllocationFailed`] if reserving `len` elements fails.
     pub fn try_zeros(len: usize) -> Result<Self, thaum::ShapeError> {
         let mut data = crate::reserved(len)?;
         data.resize(len, Q::zero());
@@ -211,6 +241,11 @@ impl<Q: Copy, B: Deref> DynamicVector<Q, B>
 where
     B::Target: AsRef<[Q]>,
 {
+    /// Copy this vector into a fixed-size [`Vector`] when its length matches `N`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != N`.
     pub fn try_to_fixed<const N: usize>(&self) -> Result<Vector<Q, N>, ShapeError> {
         self.view().try_to_fixed()
     }
@@ -266,28 +301,41 @@ impl<Q, B: Deref> DynamicVector<Q, B>
 where
     B::Target: AsRef<[Q]>,
 {
+    /// Borrow the elements as a contiguous slice.
     pub fn as_slice(&self) -> &[Q] {
         self.data.deref().as_ref()
     }
 
+    /// Number of elements in the vector.
     pub fn len(&self) -> usize {
         self.as_slice().len()
     }
 
+    /// Returns `true` if the vector contains no elements.
     pub fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
     }
 
+    /// Borrow an immutable view of this vector.
     pub fn view(&self) -> VectorView<'_, Q> {
         VectorView::from_slice(self.as_slice())
     }
 
     /// Borrow a contiguous sub-range of this vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `range` is inverted or out of bounds.
     pub fn slice(&self, range: Range<usize>) -> Result<VectorView<'_, Q>, ShapeError> {
         self.view().slice(range)
     }
 
     /// Elementwise sum `self + rhs`, validating lengths before allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`, or
+    /// [`ShapeError::AllocationFailed`] if output reservation fails.
     pub fn try_add<R, C>(
         &self,
         rhs: &DynamicVector<R, C>,
@@ -312,6 +360,11 @@ where
     }
 
     /// Elementwise difference `self - rhs`, validating lengths before allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`, or
+    /// [`ShapeError::AllocationFailed`] if output reservation fails.
     pub fn try_sub<R, C>(
         &self,
         rhs: &DynamicVector<R, C>,
@@ -437,6 +490,7 @@ vector_scalar_ops!(f32);
 vector_scalar_ops!(f64);
 
 impl<Q> SharedVector<Q> {
+    /// Wrap a shared boxed slice without copying components.
     pub fn from_arc(data: Arc<Box<[Q]>>) -> Self {
         Self {
             data,
@@ -444,12 +498,17 @@ impl<Q> SharedVector<Q> {
         }
     }
 
+    /// Unwrap the underlying shared buffer handle.
     pub fn into_arc(self) -> Arc<Box<[Q]>> {
         self.data
     }
 
     /// Recover exclusive ownership without moving elements. Other strong
     /// owners return the original shared handle; weak handles do not prevent it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` if another strong `Arc` reference exists.
     pub fn try_into_owned(self) -> Result<DynamicVector<Q>, Self> {
         match Arc::try_unwrap(self.data) {
             Ok(data) => Ok(DynamicVector::from_boxed_slice(data)),

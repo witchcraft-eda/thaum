@@ -233,11 +233,17 @@ impl Registry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PhysicalKind {
+    /// Dimensionless scalar kind.
     Number,
 "#,
         );
         for quantity in &self.quantities {
-            writeln!(out, "    {},", quantity.kind).unwrap();
+            writeln!(
+                out,
+                "    /// Physical kind for {} (`{}`).\n    {},",
+                quantity.label, quantity.unit, quantity.kind
+            )
+            .unwrap();
         }
 
         out.push_str(
@@ -285,7 +291,11 @@ impl PhysicalKind {
             .unwrap();
         }
         for (alias, kind) in &self.aliases {
-            writeln!(out, "    pub type {alias} = {kind};").unwrap();
+            writeln!(
+                out,
+                "    /// Alias for [`{kind}`].\n    pub type {alias} = {kind};"
+            )
+            .unwrap();
         }
         out.push_str("}\n\n");
 
@@ -405,7 +415,11 @@ impl crate::quantity::DivKind<kinds::Ratio> for kinds::{k} {{ type Output = kind
             .unwrap();
         }
         for (alias, kind) in &self.aliases {
-            writeln!(out, "    pub type {alias} = {kind};").unwrap();
+            writeln!(
+                out,
+                "    /// Alias for [`{kind}`].\n    pub type {alias} = {kind};"
+            )
+            .unwrap();
         }
         out.push_str("}; }\npub(crate) use registered_quantities;\n");
 

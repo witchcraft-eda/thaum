@@ -30,6 +30,13 @@ impl<T: KernelScalar, Op, P, A> std::fmt::Debug for IterativeSolvePlan<'_, T, Op
 impl<'a, T: KernelScalar, Op: Operator<Partitioned<T>, Partitioned<T>>, P: Preconditioner<T>>
     IterativeSolvePlan<'a, T, Op, P>
 {
+    /// Validate dimensions, spaces, and Krylov options to build a reusable partitioned solve plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `domain` and `codomain` dimensions differ,
+    /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do not match,
+    /// or [`SolveError::Backend`] if the Krylov options or preconditioner dimensions are invalid.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         op: &'a Op,
@@ -77,6 +84,12 @@ impl<'a, T: KernelScalar, I: SparseIndex, P: Preconditioner<T>>
     /// Normalize once into exactly `op.nnz()` entries. The plan borrows the
     /// matrix and scales through the last product, preventing stale coefficients.
     /// Drop it before restamping and reuse the storage to prepare the next plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `op` spaces do not match this plan,
+    /// [`SolveError::DimensionMismatch`] if `values.len()` does not equal `op.nnz()`, or
+    /// [`SolveError`] if normalization or view construction fails.
     pub fn prepare_sparse(
         self,
         values: &'a mut [T],
@@ -124,6 +137,7 @@ impl<
         &self.normalized
     }
 
+    /// Aligned scratch memory required by [`Self::solve_into`].
     pub fn scratch_req(&self) -> StackReq {
         let exec = self.exec;
         let v = StackReq::new_aligned::<T>(self.domain.dim(), LANE_ALIGN);
@@ -140,6 +154,14 @@ impl<
     /// Solve from the initial guess in `sol`, checking scratch capacity before writing.
     /// The final check uses the original coefficients for typed sparse matrices.
     /// For matrix-free operators it is limited by the accuracy of `apply_into`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IterativeSolveError::Operator`] if `rhs` or `sol` spaces do not match,
+    /// [`IterativeSolveError::InsufficientScratch`] if `stack` is too small,
+    /// [`IterativeSolveError::NotConverged`] if the Krylov method stops before converging, or
+    /// [`IterativeSolveError::Solve`] if execution is cancelled, scaling or operator evaluation
+    /// fails, or the physical residual check fails.
     pub fn solve_into(
         &self,
         rhs: PartitionedVectorView<'_, T>,
@@ -326,6 +348,13 @@ pub fn iterative_solve_scratch_req<
 /// Solve a typed [`Partitioned`] operator using `Cg`, `Gmres`, or `BiCgStab` in normalized
 /// `D_x` / `D_b` coordinates, returning `Ok(SolveReport)` ONLY on convergence and
 /// `Err(IterativeSolveError::NotConverged { reason, last_residual, report })` otherwise.
+///
+/// # Errors
+///
+/// Returns [`IterativeSolveError::Operator`] if spaces do not match,
+/// [`IterativeSolveError::InsufficientScratch`] if `stack` is too small,
+/// [`IterativeSolveError::NotConverged`] if the Krylov solver does not converge, or
+/// [`IterativeSolveError::Solve`] if plan setup, scaling, execution, or accuracy checks fail.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_partitioned_iterative<
     T: KernelScalar,
@@ -384,6 +413,13 @@ where
     Op: Operator<DynamicSpace<X>, DynamicSpace<Y>>,
     P: Preconditioner<T>,
 {
+    /// Validate scales and Krylov options to build a reusable dynamic iterative solve plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `scales` are bound to a partitioned space,
+    /// [`SolveError::DimensionMismatch`] if `scales` dimensions do not match `dim`, or
+    /// [`SolveError::Backend`] if the Krylov options or preconditioner dimensions are invalid.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         op: &'a Op,
@@ -410,10 +446,12 @@ where
         })
     }
 
+    /// Borrow the normalized linear operator used for each Krylov product.
     pub fn normalized_operator(&self) -> &NormalizedDynamicLinOp<'a, T, X, Y, Op> {
         &self.normalized
     }
 
+    /// Aligned scratch memory required by [`Self::solve_into`].
     pub fn scratch_req(&self) -> StackReq {
         let v = StackReq::new_aligned::<T>(self.dim, LANE_ALIGN);
         let y_phys = StackReq::new_aligned::<Y>(self.dim, LANE_ALIGN);
@@ -425,6 +463,13 @@ where
     }
 
     /// Solve a homogeneous dynamic system from the initial guess in `sol`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IterativeSolveError::InsufficientScratch`] if `stack` is too small,
+    /// [`IterativeSolveError::NotConverged`] if the Krylov solver does not converge, or
+    /// [`IterativeSolveError::Solve`] if vector lengths do not match, execution is cancelled,
+    /// scaling or operator evaluation fails, or the physical residual check fails.
     pub fn solve_into(
         &self,
         rhs: VectorView<'_, Y>,
@@ -601,6 +646,13 @@ where
 }
 
 /// One-shot convenience wrapper around [`DynamicIterativeSolvePlan`].
+///
+/// # Errors
+///
+/// Returns [`IterativeSolveError::InsufficientScratch`] if `stack` is too small,
+/// [`IterativeSolveError::NotConverged`] if the Krylov solver does not converge, or
+/// [`IterativeSolveError::Solve`] if plan setup, dimensions, scaling, execution, or accuracy
+/// checks fail.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_dynamic_iterative<T, X, Y, Op, P>(
     op: &Op,

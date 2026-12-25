@@ -376,10 +376,6 @@ fn family_lifting_can_change_precision_and_consume_noncopy_components() {
     use thaum::family::{FamilyConstant, f64::Values};
     use thaum_arrays::{DynamicMatrix, DynamicVector};
 
-    let vector = DynamicVector::from(vec![1.5_f32 * thaum::f32::meter]);
-    let widened: DynamicVector<thaum::f64::Length> = Values::constant(vector);
-    assert_eq!(widened[0], 1.5 * thaum::f64::meter);
-
     struct Token(String);
 
     impl FamilyConstant<Values> for Token {
@@ -389,6 +385,10 @@ fn family_lifting_can_change_precision_and_consume_noncopy_components() {
             self.0
         }
     }
+
+    let vector = DynamicVector::from(vec![1.5_f32 * thaum::f32::meter]);
+    let widened: DynamicVector<thaum::f64::Length> = Values::constant(vector);
+    assert_eq!(widened[0], 1.5 * thaum::f64::meter);
 
     let matrix =
         DynamicMatrix::from_row_major_vec(1, 2, vec![Token("left".into()), Token("right".into())])

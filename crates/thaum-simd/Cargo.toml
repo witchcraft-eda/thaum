@@ -13,6 +13,9 @@ description = "Bulk conversions, scans and compensated reductions for typed quan
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [features]
 default = ["dot"]
 dot = ["thaum/linear"]

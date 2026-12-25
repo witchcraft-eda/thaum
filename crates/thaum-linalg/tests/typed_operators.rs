@@ -101,26 +101,28 @@ fn linear_map_general_rectangular_and_cross_coupled_blocks() {
     assert_eq!(out2.force, rect_k * d.position);
 
     // Dimensionless orthogonal 90-degree Z-rotation block
-    #[derive(Clone, Copy, Debug, QuantitySpace)]
-    struct VelState {
-        velocity: Vector3<Velocity>,
-    }
+    {
+        #[derive(Clone, Copy, Debug, QuantitySpace)]
+        struct VelState {
+            velocity: Vector3<Velocity>,
+        }
 
-    let rot_z_90 = Matrix3::from_array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
-    let rotated_map = LinearMap::<VelState, VelState>::builder()
-        .block(VelState::velocity, VelState::velocity, rot_z_90)
-        .build();
-    let v_in = VelState {
-        velocity: Vector3::new(
-            3.0 * meter / second,
-            0.0 * meter / second,
-            1.0 * meter / second,
-        ),
-    };
-    let v_out = rotated_map * v_in;
-    assert!(v_out.velocity[0].abs() < 1e-14 * meter / second);
-    assert!((v_out.velocity[1] - 3.0 * meter / second).abs() < 1e-14 * meter / second);
-    assert!((v_out.velocity[2] - 1.0 * meter / second).abs() < 1e-14 * meter / second);
+        let rot_z_90 = Matrix3::from_array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+        let rotated_map = LinearMap::<VelState, VelState>::builder()
+            .block(VelState::velocity, VelState::velocity, rot_z_90)
+            .build();
+        let v_in = VelState {
+            velocity: Vector3::new(
+                3.0 * meter / second,
+                0.0 * meter / second,
+                1.0 * meter / second,
+            ),
+        };
+        let v_out = rotated_map * v_in;
+        assert!(v_out.velocity[0].abs() < 1e-14 * meter / second);
+        assert!((v_out.velocity[1] - 3.0 * meter / second).abs() < 1e-14 * meter / second);
+        assert!((v_out.velocity[2] - 1.0 * meter / second).abs() < 1e-14 * meter / second);
+    }
 
     // Opt-in `factor_with_scratch` + `solve_with_report` on LinearMap
     let scales = thaum_linalg::MapScales::new(

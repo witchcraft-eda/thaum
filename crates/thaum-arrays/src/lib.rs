@@ -3,6 +3,7 @@
 //! Import [`mod@f64`] or [`mod@f32`] for precision-specific constructors, units and
 //! operations on borrowed views. The crate root exposes the generic containers.
 //! Fixed-size vectors and matrices from `thaum` interoperate via `.view()`.
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
@@ -78,16 +79,27 @@ macro_rules! precision {
                 GemmProduct, MatrixLayout, MatrixView, MatrixViewMut, QuantityMatrixViewExt,
                 QuantityVectorViewExt, ShapeError, VectorView, VectorViewMut,
             };
+            #[doc = concat!("Owned runtime matrix defaulting to `", stringify!($scalar), "` components.")]
             pub type DynamicMatrix<Q = $scalar, B = Box<[Q]>> = crate::DynamicMatrix<Q, B>;
+            #[doc = concat!("Owned runtime vector defaulting to `", stringify!($scalar), "` components.")]
             pub type DynamicVector<Q = $scalar, B = Box<[Q]>> = crate::DynamicVector<Q, B>;
+            #[doc = concat!("Shared runtime matrix defaulting to `", stringify!($scalar), "` components.")]
             pub type SharedMatrix<Q = $scalar> = crate::SharedMatrix<Q>;
+            #[doc = concat!("Shared runtime vector defaulting to `", stringify!($scalar), "` components.")]
             pub type SharedVector<Q = $scalar> = crate::SharedVector<Q>;
             /// Precision-selected constructor. Generic code uses `From<Vec<Q>>`.
             pub trait DynamicVectorConstructor<Q>: Sized {
+                /// Construct a vector from `values` using this precision namespace.
                 fn from_vec(values: Vec<Q>) -> Self;
             }
             /// Precision-selected row constructor. Generic code uses `TryFrom<Vec<Vec<Q>>>`.
             pub trait DynamicMatrixConstructor<Q>: Sized {
+                /// Construct a column-major matrix from row slices using this precision namespace.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`crate::RowsError::RaggedRow`] if rows differ in length, or
+                /// [`crate::RowsError::Shape`] if dimensions overflow or allocation fails.
                 fn from_rows(rows: Vec<Vec<Q>>) -> Result<Self, crate::RowsError>;
             }
 

@@ -10,7 +10,9 @@ pub enum Rounding {
     Nearest,
     /// Nearest tick, with ties going to the even index.
     NearestEven,
+    /// Round down toward negative infinity.
     Floor,
+    /// Round up toward positive infinity.
     Ceil,
     /// Discard the fractional part of the signed tick index.
     TowardZero,
@@ -54,6 +56,13 @@ const LIMIT: i64 = 1 << 53;
 
 impl<Q: SampleValue<Step = Q>> Grid<Q> {
     /// A zero-based grid with a positive, finite spacing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidBounds`] if zero cannot be represented as `Q`,
+    /// [`GridError::InvalidStep`] if `step` is not positive and finite,
+    /// [`GridError::OutsideDomain`] if tick zero lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if tick zero collapses into a neighboring tick.
     pub fn new(step: Q) -> Result<Self, GridError> {
         Self::with_origin(
             Q::try_from_sample(0.0).ok_or(GridError::InvalidBounds)?,
@@ -65,6 +74,13 @@ impl<Q: SampleValue<Step = Q>> Grid<Q> {
 impl<Q: SampleValue> Grid<Q> {
     /// Start tick zero at `origin`. The spacing is a difference, even
     /// when the coordinate is an affine point.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidBounds`] if `origin` is non-finite,
+    /// [`GridError::InvalidStep`] if `step` is not positive and finite,
+    /// [`GridError::OutsideDomain`] if tick zero lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if tick zero collapses into a neighboring tick.
     pub fn with_origin(origin: Q, step: Q::Step) -> Result<Self, GridError> {
         if !origin.sample_value().is_finite() {
             return Err(GridError::InvalidBounds);
@@ -79,32 +95,72 @@ impl<Q: SampleValue> Grid<Q> {
         Ok(grid)
     }
 
+    /// Coordinate corresponding to tick zero.
     pub fn origin(&self) -> Q {
         self.origin
     }
 
+    /// Positive spacing between adjacent ticks.
     pub fn step(&self) -> Q::Step {
         self.step
     }
 
+    /// Snap `value` to the nearest grid point using [`Rounding::Nearest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite,
+    /// [`GridError::TickOutOfRange`] if the tick index reaches `2^53` in magnitude,
+    /// [`GridError::OutsideDomain`] if the snapped point lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if the tick collapses into a neighboring tick.
     pub fn round(&self, value: Q) -> Result<Q, GridError> {
         self.round_with(value, Rounding::Nearest)
     }
 
+    /// Snap `value` to a grid point using the specified `rounding` mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite,
+    /// [`GridError::TickOutOfRange`] if the tick index reaches `2^53` in magnitude,
+    /// [`GridError::OutsideDomain`] if the snapped point lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if the tick collapses into a neighboring tick.
     pub fn round_with(&self, value: Q, rounding: Rounding) -> Result<Q, GridError> {
         self.locate(value, rounding).map(|(_, point)| point)
     }
 
+    /// Map `value` to the nearest tick index using [`Rounding::Nearest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite,
+    /// [`GridError::TickOutOfRange`] if the tick index reaches `2^53` in magnitude,
+    /// [`GridError::OutsideDomain`] if the snapped point lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if the tick collapses into a neighboring tick.
     pub fn to_ticks(&self, value: Q) -> Result<i64, GridError> {
         self.to_ticks_with(value, Rounding::Nearest)
     }
 
+    /// Map `value` to a signed tick index using the specified `rounding` mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite,
+    /// [`GridError::TickOutOfRange`] if the tick index reaches `2^53` in magnitude,
+    /// [`GridError::OutsideDomain`] if the snapped point lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if the tick collapses into a neighboring tick.
     pub fn to_ticks_with(&self, value: Q, rounding: Rounding) -> Result<i64, GridError> {
         self.locate(value, rounding).map(|(tick, _)| tick)
     }
 
     /// Construct a coordinate directly from its index, with a single
     /// multiply-add. Reject collapsed neighbors and out-of-domain points.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::TickOutOfRange`] if `|tick| >= 2^53`,
+    /// [`GridError::OutsideDomain`] if the coordinate lies outside the domain of `Q`, or
+    /// [`GridError::UnresolvedTick`] if adjacent ticks collapse at this precision.
     pub fn from_ticks(&self, tick: i64) -> Result<Q, GridError> {
         if tick.unsigned_abs() >= LIMIT as u64 {
             return Err(GridError::TickOutOfRange);

@@ -29,14 +29,19 @@ const OCTAVES_PER_DECADE: f64 = std::f64::consts::LOG2_10;
 /// Invalid inputs or range failures in checked logarithmic conversions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LogError {
+    /// Input was zero, negative, or non-finite where a finite positive value is required.
     #[error("logarithmic conversion requires a finite positive input")]
     NonPositiveInput,
+    /// Logarithmic value or input was `NaN` or infinite.
     #[error("logarithmic value must be finite")]
     NonFinite,
+    /// Conversion result overflowed or underflowed the finite nonzero `f64` range.
     #[error("logarithmic conversion overflowed or underflowed the representable range")]
     Overflow,
+    /// Reference or load impedance was zero, negative, or non-finite.
     #[error("impedance must be finite and strictly positive")]
     InvalidImpedance,
+    /// Linear noise factor was non-finite or strictly less than `1.0`.
     #[error("noise factor must be finite and at least 1.0")]
     InvalidNoiseFactor,
 }
@@ -184,62 +189,73 @@ pub struct Decade(f64);
 macro_rules! impl_common_log_value {
     ($ty:ident, $unit:literal, $serde_label:literal) => {
         impl $ty {
+            #[doc = concat!("Zero value (`0 ", $unit, "`).")]
             pub const ZERO: Self = Self(0.0);
 
+            #[doc = concat!("Construct from a raw `f64` value in `", $unit, "`.")]
             #[must_use]
             #[inline]
             pub const fn new(value: f64) -> Self {
                 Self(value)
             }
 
+            #[doc = concat!("Construct from an `f32` value in `", $unit, "`, widening to `f64`.")]
             #[must_use]
             #[inline]
             pub const fn from_f32(value: f32) -> Self {
                 Self(value as f64)
             }
 
+            #[doc = concat!("Return the underlying numeric value in `", $unit, "`.")]
             #[must_use]
             #[inline]
             pub const fn value(self) -> f64 {
                 self.0
             }
 
+            #[doc = concat!("Return the underlying numeric value in `", $unit, "`, narrowed to `f32`.")]
             #[must_use]
             #[inline]
             pub const fn to_f32(self) -> f32 {
                 self.0 as f32
             }
 
+            /// Return `true` if the underlying value is neither infinite nor `NaN`.
             #[must_use]
             #[inline]
             pub fn is_finite(self) -> bool {
                 self.0.is_finite()
             }
 
+            /// Return `true` if the underlying value is `NaN`.
             #[must_use]
             #[inline]
             pub fn is_nan(self) -> bool {
                 self.0.is_nan()
             }
 
+            /// Return `true` if the underlying value is positive or negative infinity.
             #[must_use]
             #[inline]
             pub fn is_infinite(self) -> bool {
                 self.0.is_infinite()
             }
 
+            /// Return the minimum of `self` and `other`, following [`f64::min`] semantics.
             #[must_use]
             #[inline]
             pub fn min(self, other: Self) -> Self {
                 Self(self.0.min(other.0))
             }
 
+            /// Return the maximum of `self` and `other`, following [`f64::max`] semantics.
             #[must_use]
             #[inline]
             pub fn max(self, other: Self) -> Self {
                 Self(self.0.max(other.0))
             }
 
+            /// Restrict `self` to the inclusive range `[min, max]`, following [`f64::clamp`] semantics.
             #[must_use]
             #[inline]
             pub fn clamp(self, min: Self, max: Self) -> Self {
@@ -300,6 +316,7 @@ macro_rules! impl_linear_log_type {
         impl_common_log_value!($ty, $unit, $serde_label);
 
         impl $ty {
+            /// Return the absolute value of `self`.
             #[inline]
             pub fn abs(self) -> Self {
                 Self(self.0.abs())
@@ -424,6 +441,7 @@ macro_rules! impl_referenced_db_type {
         impl_common_log_value!($ty, $unit, $serde_label);
 
         impl $ty {
+            /// Return `true` if `self` and `other` agree within `tolerance`.
             #[inline]
             pub fn is_close(self, other: Self, tolerance: Tolerance<Decibel>) -> bool {
                 tolerance.is_close(self, other)

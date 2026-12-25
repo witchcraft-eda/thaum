@@ -159,13 +159,14 @@ fn minimum_decimal_exponent_does_not_overflow_when_reversed() {
 #[test]
 fn parse_readings_without_rounding_through_si() {
     type Bore = Reading<Length, Millimeter>;
+    type Ambient = Reading<Temperature, Celsius>;
+
     assert_eq!("86 mm".parse::<Bore>().unwrap(), millimeter.reading(86.0));
     assert_eq!("1 m".parse::<Bore>().unwrap().raw(), 1000.0);
     for invalid in ["1", "2 s", "1e38 m", "1e-49 mm", "NaN mm"] {
         assert!(invalid.parse::<Bore>().is_err(), "{invalid}");
     }
 
-    type Ambient = Reading<Temperature, Celsius>;
     assert_eq!("273.15 K".parse::<Ambient>().unwrap().raw(), 0.0);
     assert!("10 delta_K".parse::<Ambient>().is_err());
     let speed = (millimeter / second).reading(15.0);

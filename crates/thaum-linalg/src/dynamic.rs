@@ -34,11 +34,21 @@ pub trait DynamicSolve<Q: PhysicalQuantity<T>, T: KernelScalar> {
     fn coefficients(&self) -> MatrixView<'_, Q>;
 
     /// Factor once for repeated loads. The factor owns its coefficients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if the matrix is not square, or [`SolveError::Backend`]
+    /// if dense LU factorization fails.
     fn factor(&self) -> Result<DynamicLu<Q, T>, SolveError> {
         self.factor_with(crate::DenseLuOptions::default())
     }
 
     /// Set scaling and pivot tolerance for repeated solves.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if the matrix is not square, or [`SolveError::Backend`]
+    /// if options are invalid or dense LU factorization fails.
     fn factor_with(
         &self,
         options: crate::DenseLuOptions<T::Real>,
@@ -57,6 +67,12 @@ pub trait DynamicSolve<Q: PhysicalQuantity<T>, T: KernelScalar> {
     }
 
     /// Solve a square system without modifying the inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if the matrix is not square, [`SolveError::DimensionMismatch`]
+    /// if `rhs` length does not match the matrix dimension, or [`SolveError::Backend`] if
+    /// factorization or solving fails.
     fn solve<B, X, S>(&self, rhs: &DynamicVector<B, S>) -> Result<DynamicVector<X>, SolveError>
     where
         B: PhysicalQuantity<T> + Div<Q, Output = X>,
@@ -92,6 +108,11 @@ pub struct DynamicLu<Q, T: KernelScalar> {
 
 impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
     /// Solve for a new vector whose units follow from `rhs / coefficient`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` length does not match the factored
+    /// dimension, or [`SolveError::Backend`] if allocation or solving fails.
     pub fn solve<B, X, S>(&self, rhs: &DynamicVector<B, S>) -> Result<DynamicVector<X>, SolveError>
     where
         B: PhysicalQuantity<T> + Div<Q, Output = X>,
@@ -108,6 +129,11 @@ impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
 
     /// Write a solution, leaving `out` untouched on failure.
     /// Uses a stack scratch fast path for small and medium systems to avoid heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `out` length does not match the
+    /// factored dimension, or [`SolveError::Backend`] if solving fails.
     pub fn solve_into<B, X, S>(
         &self,
         rhs: &DynamicVector<B, S>,
@@ -134,6 +160,11 @@ impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
     }
 
     /// Solve a block of right-hand sides `A X = B`, inferring column units from `B / Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` row count does not match the factored
+    /// dimension, or [`SolveError::Backend`] if allocation or solving fails.
     pub fn solve_multi<B, X, S>(
         &self,
         rhs: &DynamicMatrix<B, S>,
@@ -153,6 +184,11 @@ impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
     }
 
     /// Write solutions for multiple right-hand sides, leaving `out` untouched on failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `out` shapes do not match the
+    /// factored dimension, or [`SolveError::Backend`] if solving fails.
     pub fn solve_multi_into<B, X, S>(
         &self,
         rhs: &DynamicMatrix<B, S>,
@@ -178,6 +214,11 @@ impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
     }
 
     /// Solve multiple right-hand sides with caller-provided execution and scratch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `out` shapes do not match, or
+    /// [`SolveError::Backend`] if `scratch` is insufficient, execution is cancelled, or solving fails.
     pub fn solve_multi_into_with_scratch<'s, B, X, S>(
         &self,
         rhs: &DynamicMatrix<B, S>,
@@ -238,6 +279,11 @@ impl<Q: PhysicalQuantity<T>, T: KernelScalar> DynamicLu<Q, T> {
     }
 
     /// Solve with caller-provided execution and fixed or growable scratch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `out` length does not match, or
+    /// [`SolveError::Backend`] if `scratch` is insufficient, execution is cancelled, or solving fails.
     pub fn solve_into_with_scratch<'s, B, X, S>(
         &self,
         rhs: &DynamicVector<B, S>,

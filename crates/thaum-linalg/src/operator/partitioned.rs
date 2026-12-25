@@ -20,32 +20,62 @@ static NEXT_SPACE_ID: AtomicU64 = AtomicU64::new(1);
 /// Errors arising from partitioned space / typed operator mismatches.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OperatorError {
+    /// A vector, block handle, or matrix belonged to a different [`PartitionedSpace`].
     #[error("expected partitioned space {expected_space}, got {actual_space}")]
     SpaceMismatch {
+        /// Identifier of the expected partitioned space.
         expected_space: u64,
+        /// Identifier of the supplied partitioned space.
         actual_space: u64,
     },
+    /// A flat slice or vector length did not match the expected dimension.
     #[error("expected vector length {expected}, got {actual}")]
-    LengthMismatch { expected: usize, actual: usize },
+    LengthMismatch {
+        /// Expected number of elements.
+        expected: usize,
+        /// Actual number of elements supplied.
+        actual: usize,
+    },
+    /// A block or coordinate index was out of range.
     #[error("index {index} out of bounds for length {len}")]
-    IndexOutOfBounds { index: usize, len: usize },
+    IndexOutOfBounds {
+        /// Out-of-bounds index.
+        index: usize,
+        /// Exclusive upper bound.
+        len: usize,
+    },
+    /// A stamped quantity kind was incompatible with the row and column block kinds.
     #[error("incompatible stamp kind `{stamp_kind}` for row `{row_kind}` and column `{col_kind}`")]
     DimensionMismatch {
+        /// Physical kind name of the target row block.
         row_kind: &'static str,
+        /// Physical kind name of the source column block.
         col_kind: &'static str,
+        /// Physical kind name of the stamped coefficient.
         stamp_kind: &'static str,
     },
+    /// A reference scale was non-finite, non-positive, or incompatible with the operator.
     #[error("scale magnitude must be finite and strictly positive")]
     InvalidScale,
+    /// A triplet handle did not belong to the compiled stamp map.
     #[error("triplet belongs to another assembly")]
     ForeignTriplet,
+    /// A stamp slot did not belong to the target compiled matrix layout.
     #[error("slot belongs to another layout")]
     ForeignStampSlot,
+    /// Adding a block would overflow the index space or allocation layout.
     #[error("block {name} with {len} entries exceeds the capacity of this space")]
-    BlockOverflow { name: &'static str, len: usize },
+    BlockOverflow {
+        /// Name of the block that overflowed.
+        name: &'static str,
+        /// Requested number of entries in the block.
+        len: usize,
+    },
+    /// Error propagated from the underlying sparse matrix backend.
     #[cfg(feature = "sparse")]
     #[error(transparent)]
     Sparse(#[from] gemmstone_core::SolveError),
+    /// Error propagated from matrix or vector shape and allocation validation.
     #[error(transparent)]
     Shape(#[from] thaum::ShapeError),
 }
@@ -60,19 +90,25 @@ impl From<gemmstone_core::StructureError> for OperatorError {
 /// Metadata describing one homogeneous typed contiguous block inside a [`PartitionedSpace`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceBlock {
+    /// Human-readable name identifying this block.
     pub name: &'static str,
+    /// Global index range of this block within the flat vector.
     pub range: Range<usize>,
+    /// Static physical kind name for elements in this block.
     pub kind_name: &'static str,
+    /// Runtime physical kind metadata for elements in this block.
     pub kind: PhysicalKind,
     pub(crate) type_id: TypeId,
 }
 
 impl SpaceBlock {
+    /// Number of scalar coordinates in this block.
     #[inline]
     pub fn len(&self) -> usize {
         self.range.len()
     }
 
+    /// Returns `true` if this block has zero coordinates.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.range.is_empty()
@@ -110,26 +146,31 @@ impl<Q> PartialEq for BlockId<Q> {
 impl<Q> Eq for BlockId<Q> {}
 
 impl<Q> BlockId<Q> {
+    /// Zero-based position of this block in its [`PartitionedSpace`].
     #[inline]
     pub fn block_index(&self) -> usize {
         self.block_index
     }
 
+    /// Global index range covered by this block.
     #[inline]
     pub fn range(&self) -> Range<usize> {
         self.start..self.start + self.len
     }
 
+    /// Number of coordinates in this block.
     #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Returns `true` if this block has zero coordinates.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// Unique identifier of the owning [`PartitionedSpace`].
     #[inline]
     pub fn space_id(&self) -> u64 {
         self.space_id
@@ -163,6 +204,11 @@ impl<T: KernelScalar> PartitionedSpaceBuilder<T> {
     }
 
     /// Check the entire backing layout before adding a runtime-sized block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::BlockOverflow`] if the total dimension exceeds `usize` or
+    /// array layout limits, or [`OperatorError::Shape`] if reserving block metadata fails.
     pub fn try_push_block<Q: PhysicalQuantity<T>>(
         &mut self,
         name: &'static str,
@@ -197,6 +243,7 @@ impl<T: KernelScalar> PartitionedSpaceBuilder<T> {
         })
     }
 
+    /// Finalize the builder into an immutable [`PartitionedSpace`].
     pub fn build(self) -> PartitionedSpace<T> {
         PartitionedSpace {
             space_id: self.space_id,
@@ -217,6 +264,7 @@ pub struct PartitionedSpace<T: KernelScalar> {
 }
 
 impl<T: KernelScalar> PartitionedSpace<T> {
+    /// Create a new [`PartitionedSpaceBuilder`] with a fresh space identifier.
     pub fn builder() -> PartitionedSpaceBuilder<T> {
         PartitionedSpaceBuilder {
             space_id: NEXT_SPACE_ID.fetch_add(1, Ordering::Relaxed),
@@ -226,16 +274,19 @@ impl<T: KernelScalar> PartitionedSpace<T> {
         }
     }
 
+    /// Unique runtime identifier of this partitioned space.
     #[inline]
     pub fn id(&self) -> u64 {
         self.space_id
     }
 
+    /// Total number of scalar coordinates across all blocks.
     #[inline]
     pub fn dim(&self) -> usize {
         self.dim
     }
 
+    /// Slice of metadata describing all blocks in layout order.
     #[inline]
     pub fn blocks(&self) -> &[SpaceBlock] {
         &self.blocks
@@ -251,6 +302,11 @@ impl<T: KernelScalar> PartitionedSpace<T> {
     }
 
     /// Verify that `block` belongs to this space and matches its recorded type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `block` belongs to another space, or
+    /// [`OperatorError::IndexOutOfBounds`] if its block index is out of range.
     #[inline]
     pub fn validate_block<Q: PhysicalQuantity<T>>(
         &self,
@@ -281,6 +337,10 @@ impl<T: KernelScalar> PartitionedSpace<T> {
     }
 
     /// Allocate a zero vector with a checked capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::Shape`] if allocating the backing buffer fails.
     pub fn try_zeros(&self) -> Result<PartitionedVector<T>, OperatorError> {
         let mut data = Vec::new();
         data.try_reserve_exact(self.dim)
@@ -293,6 +353,10 @@ impl<T: KernelScalar> PartitionedSpace<T> {
     }
 
     /// Allocate sensitivities of objective `O` with respect to the blocks of this space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::Shape`] if allocating the backing buffer fails.
     pub fn dual_zeros<O: PhysicalQuantity<T>>(&self) -> Result<DualVector<T, O>, OperatorError> {
         Ok(DualVector {
             coordinates: self.try_zeros()?,
@@ -301,6 +365,10 @@ impl<T: KernelScalar> PartitionedSpace<T> {
     }
 
     /// Borrow a flat slice as a read-only [`PartitionedVectorView`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::LengthMismatch`] if `data.len()` does not equal [`Self::dim`].
     pub fn borrow<'a>(
         &'a self,
         data: &'a [T],
@@ -315,6 +383,10 @@ impl<T: KernelScalar> PartitionedSpace<T> {
     }
 
     /// Borrow a flat mutable slice as a [`PartitionedVectorViewMut`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::LengthMismatch`] if `data.len()` does not equal [`Self::dim`].
     pub fn borrow_mut<'a>(
         &'a self,
         data: &'a mut [T],
@@ -337,36 +409,43 @@ pub struct PartitionedVector<T: KernelScalar> {
 }
 
 impl<T: KernelScalar> PartitionedVector<T> {
+    /// Partitioned space describing this vector's layout.
     #[inline]
     pub fn space(&self) -> &PartitionedSpace<T> {
         &self.space
     }
 
+    /// Total number of scalar coordinates.
     #[inline]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
+    /// Returns `true` if this vector has zero coordinates.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
+    /// Reset every coordinate to zero.
     #[inline]
     pub fn fill_zero(&mut self) {
         self.data.fill(T::ZERO);
     }
 
+    /// Borrow the underlying flat canonical-SI scalar buffer.
     #[inline]
     pub fn as_raw(&self) -> &[T] {
         &self.data
     }
 
+    /// Mutably borrow the underlying flat canonical-SI scalar buffer.
     #[inline]
     pub fn as_raw_mut(&mut self) -> &mut [T] {
         &mut self.data
     }
 
+    /// Borrow an immutable [`PartitionedVectorView`] of this vector.
     #[inline]
     pub fn view(&self) -> PartitionedVectorView<'_, T> {
         PartitionedVectorView {
@@ -375,6 +454,7 @@ impl<T: KernelScalar> PartitionedVector<T> {
         }
     }
 
+    /// Borrow a mutable [`PartitionedVectorViewMut`] of this vector.
     #[inline]
     pub fn view_mut(&mut self) -> PartitionedVectorViewMut<'_, T> {
         PartitionedVectorViewMut {
@@ -398,6 +478,11 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// Fallible zero-copy read access to a typed physical block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this vector's space.
     #[inline]
     pub fn try_block<Q: PhysicalQuantity<T>>(
         &self,
@@ -408,6 +493,11 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// Fallible zero-copy mutable access to a typed physical block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this vector's space.
     #[inline]
     pub fn try_block_mut<Q: PhysicalQuantity<T>>(
         &mut self,
@@ -428,6 +518,11 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// Elementwise sum `self + rhs`, verifying both vectors belong to the same space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `rhs` belongs to another space, or
+    /// [`OperatorError::Shape`] if allocating the output fails.
     pub fn try_add(&self, rhs: &Self) -> Result<Self, OperatorError> {
         self.check_same_space(rhs)?;
         let mut out = self.space.try_zeros()?;
@@ -438,6 +533,11 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// Elementwise difference `self - rhs`, verifying both vectors belong to the same space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `rhs` belongs to another space, or
+    /// [`OperatorError::Shape`] if allocating the output fails.
     pub fn try_sub(&self, rhs: &Self) -> Result<Self, OperatorError> {
         self.check_same_space(rhs)?;
         let mut out = self.space.try_zeros()?;
@@ -448,6 +548,10 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// In-place addition `self += rhs`, verifying space compatibility before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `rhs` belongs to another space.
     pub fn add_assign_checked(&mut self, rhs: &Self) -> Result<(), OperatorError> {
         self.check_same_space(rhs)?;
         for (dst, &src) in self.data.iter_mut().zip(&rhs.data) {
@@ -457,6 +561,10 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// In-place subtraction `self -= rhs`, verifying space compatibility before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `rhs` belongs to another space.
     pub fn sub_assign_checked(&mut self, rhs: &Self) -> Result<(), OperatorError> {
         self.check_same_space(rhs)?;
         for (dst, &src) in self.data.iter_mut().zip(&rhs.data) {
@@ -466,6 +574,10 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// In-place AXPY `self += alpha * rhs`, verifying space compatibility before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `rhs` belongs to another space.
     pub fn axpy(&mut self, alpha: T, rhs: &Self) -> Result<(), OperatorError> {
         self.check_same_space(rhs)?;
         for (dst, &src) in self.data.iter_mut().zip(&rhs.data) {
@@ -482,6 +594,10 @@ impl<T: KernelScalar> PartitionedVector<T> {
     }
 
     /// Copy raw entries from `src`, verifying space compatibility before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if `src` belongs to another space.
     pub fn copy_from_checked(&mut self, src: &Self) -> Result<(), OperatorError> {
         self.check_same_space(src)?;
         self.data.copy_from_slice(&src.data);
@@ -506,27 +622,37 @@ impl<T: KernelScalar> Clone for PartitionedVectorView<'_, T> {
 }
 
 impl<'a, T: KernelScalar> PartitionedVectorView<'a, T> {
+    /// Partitioned space describing this view's layout.
     #[inline]
     pub fn space(self) -> &'a PartitionedSpace<T> {
         self.space
     }
 
+    /// Underlying flat canonical-SI scalar slice.
     #[inline]
     pub fn as_raw(self) -> &'a [T] {
         self.data
     }
 
+    /// View the raw canonical-SI slice as a [`VectorView`].
     #[inline]
     pub fn as_vector_view(self) -> VectorView<'a, T> {
         VectorView::from_slice(self.data)
     }
 
+    /// Zero-copy read access to a typed physical block (`&[Q]`).
     #[inline]
     pub fn block<Q: PhysicalQuantity<T>>(self, id: &BlockId<Q>) -> &'a [Q] {
         self.try_block(id)
             .expect("BlockId must belong to this PartitionedSpace")
     }
 
+    /// Fallible zero-copy read access to a typed physical block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this view's space.
     #[inline]
     pub fn try_block<Q: PhysicalQuantity<T>>(
         self,
@@ -545,11 +671,13 @@ pub struct PartitionedVectorViewMut<'a, T: KernelScalar> {
 }
 
 impl<'a, T: KernelScalar> PartitionedVectorViewMut<'a, T> {
+    /// Partitioned space describing this view's layout.
     #[inline]
     pub fn space(&self) -> &'a PartitionedSpace<T> {
         self.space
     }
 
+    /// Downgrade to a read-only [`PartitionedVectorView`].
     #[inline]
     pub fn as_view(&self) -> PartitionedVectorView<'_, T> {
         PartitionedVectorView {
@@ -558,6 +686,7 @@ impl<'a, T: KernelScalar> PartitionedVectorViewMut<'a, T> {
         }
     }
 
+    /// Reborrow this mutable view with a shorter lifetime.
     #[inline]
     pub fn reborrow(&mut self) -> PartitionedVectorViewMut<'_, T> {
         PartitionedVectorViewMut {
@@ -566,21 +695,30 @@ impl<'a, T: KernelScalar> PartitionedVectorViewMut<'a, T> {
         }
     }
 
+    /// Borrow the underlying flat canonical-SI scalar slice.
     #[inline]
     pub fn as_raw(&self) -> &[T] {
         self.data
     }
 
+    /// Mutably borrow the underlying flat canonical-SI scalar slice.
     #[inline]
     pub fn as_raw_mut(&mut self) -> &mut [T] {
         self.data
     }
 
+    /// View the raw canonical-SI slice as a mutable [`VectorViewMut`].
     #[inline]
     pub fn as_vector_view_mut(&mut self) -> VectorViewMut<'_, T> {
         VectorViewMut::from_slice(self.data)
     }
 
+    /// Fallible zero-copy read access to a typed physical block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this view's space.
     #[inline]
     pub fn try_block<Q: PhysicalQuantity<T>>(
         &self,
@@ -589,17 +727,25 @@ impl<'a, T: KernelScalar> PartitionedVectorViewMut<'a, T> {
         self.as_view().try_block(id)
     }
 
+    /// Zero-copy read access to a typed physical block (`&[Q]`).
     #[inline]
     pub fn block<Q: PhysicalQuantity<T>>(&self, id: &BlockId<Q>) -> &[Q] {
         self.as_view().block(id)
     }
 
+    /// Zero-copy mutable access to a typed physical block (`&mut [Q]`).
     #[inline]
     pub fn block_mut<Q: PhysicalQuantity<T>>(&mut self, id: &BlockId<Q>) -> &mut [Q] {
         self.try_block_mut(id)
             .expect("BlockId must belong to this PartitionedSpace")
     }
 
+    /// Fallible zero-copy mutable access to a typed physical block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this view's space.
     #[inline]
     pub fn try_block_mut<Q: PhysicalQuantity<T>>(
         &mut self,
@@ -638,18 +784,27 @@ pub struct DualVector<T: KernelScalar, O: PhysicalQuantity<T>> {
 }
 
 impl<T: KernelScalar, O: PhysicalQuantity<T>> DualVector<T, O> {
+    /// Primal [`PartitionedSpace`] over which sensitivities are stored.
     pub fn space(&self) -> &PartitionedSpace<T> {
         self.coordinates.space()
     }
 
+    /// Borrow the raw canonical-SI sensitivity coordinates.
     pub fn as_si(&self) -> &[T] {
         self.coordinates.as_raw()
     }
 
+    /// Mutably borrow the raw canonical-SI sensitivity coordinates.
     pub fn as_si_mut(&mut self) -> &mut [T] {
         self.coordinates.as_raw_mut()
     }
 
+    /// Fallible zero-copy read access to the sensitivity block in units of `O / Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this vector's space.
     pub fn try_block<Q: PhysicalQuantity<T>>(
         &self,
         id: &BlockId<Q>,
@@ -662,6 +817,12 @@ impl<T: KernelScalar, O: PhysicalQuantity<T>> DualVector<T, O> {
         Ok(reinterpret_slice(&self.as_si()[id.range()]))
     }
 
+    /// Fallible zero-copy mutable access to the sensitivity block in units of `O / Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `id`
+    /// is not valid for this vector's space.
     pub fn try_block_mut<Q: PhysicalQuantity<T>>(
         &mut self,
         id: &BlockId<Q>,

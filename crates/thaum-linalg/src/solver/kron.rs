@@ -31,6 +31,11 @@ impl<T: KernelScalar, I: SparseIndex> std::fmt::Debug for TypedKronWorkspace<T, 
 
 impl<T: KernelScalar, I: SparseIndex> TypedKronWorkspace<T, I> {
     /// Analyze a square CSC matrix pattern and partition it into `ports` and interior nodes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, or [`SolveError::Backend`] if
+    /// `ports` are invalid or symbolic analysis fails.
     pub fn analyze(mat: &TypedCompressedMat<T, I>, ports: &[usize]) -> Result<Self, SolveError> {
         let (rows, cols) = (mat.codomain().dim(), mat.domain().dim());
         if rows != cols {
@@ -46,6 +51,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedKronWorkspace<T, I> {
     }
 
     /// Analyze using every coordinate of a single typed port [`BlockId`] as the retained ports.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Operator`] if `port_block` does not belong to `mat`'s domain,
+    /// [`SolveError::NonSquare`] if `mat` is not square, or [`SolveError::Backend`] if symbolic
+    /// analysis fails.
     pub fn analyze_block<Q: PhysicalQuantity<T>>(
         mat: &TypedCompressedMat<T, I>,
         port_block: &BlockId<Q>,
@@ -55,12 +66,18 @@ impl<T: KernelScalar, I: SparseIndex> TypedKronWorkspace<T, I> {
         Self::analyze(mat, &ports)
     }
 
+    /// Global indices of the retained port coordinates in condensation order.
     #[inline]
     pub fn ports(&self) -> &[usize] {
         &self.ports
     }
 
     /// Factor the interior block and form the dense Schur complement `A_pp - A_pi A_ii⁻¹ A_ip`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError::Backend`] if the sparsity pattern does not match or interior factorization fails.
     pub fn condense<'a>(
         &'a mut self,
         mat: &'a TypedCompressedMat<T, I>,
@@ -87,6 +104,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedKronRef<'_, T, I> {
 
     /// Materialize the reduced `p × p` port matrix as a typed [`DynamicMatrix<Q>`], verifying
     /// that `Q * domain[port_col] == codomain[port_row]` for every port pair.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Operator`] if any port index is out of bounds or `Q` is dimensionally
+    /// incompatible with a port pair, or [`SolveError::Backend`] if matrix allocation fails.
     pub fn schur_typed<Q: PhysicalQuantity<T>>(&self) -> Result<DynamicMatrix<Q>, SolveError> {
         for &row in self.ports {
             let row_block =
@@ -120,6 +142,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedKronRef<'_, T, I> {
     }
 
     /// Reduce a full partitioned load vector to `b_p - A_pi A_ii⁻¹ b_i` in canonical SI port order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to another codomain space, or
+    /// [`SolveError::Backend`] if `out` length does not match the port count or reduction fails.
     pub fn reduce_rhs(
         &mut self,
         rhs: PartitionedVectorView<'_, T>,
@@ -134,6 +161,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedKronRef<'_, T, I> {
     }
 
     /// Recover the complete physical solution from the full load `rhs` and solved port vector `ports`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `out` belongs to the wrong space, or
+    /// [`SolveError::Backend`] if `ports` length does not match or interior recovery fails.
     pub fn recover(
         &mut self,
         rhs: PartitionedVectorView<'_, T>,

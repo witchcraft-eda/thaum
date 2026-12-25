@@ -119,6 +119,10 @@ fn parse(
 
 /// Resolve a scale with the same dimension and named-kind checks as `Q`'s parser.
 /// A valid unit with no certified scale returns `Ok(None)`.
+///
+/// # Errors
+/// Returns [`ParseQuantityError`] if `text` is not a valid unit expression or its dimension or
+/// nominal kind does not match `Q`.
 #[cfg(feature = "alloc")]
 pub fn resolve_for<Q: crate::PrefixedUnit>(
     text: &str,
@@ -131,6 +135,9 @@ pub fn resolve_for<Q: crate::PrefixedUnit>(
 
 /// Resolve a linear unit expression, preserving the distinction between an
 /// approximate scale and an invalid expression.
+///
+/// # Errors
+/// Returns [`ParseQuantityError`] if `text` cannot be parsed as a linear unit expression.
 #[cfg(feature = "alloc")]
 pub fn resolve(
     text: &str,
@@ -141,6 +148,9 @@ pub fn resolve(
 }
 
 /// Resolve the exact scale and offset of a temperature point.
+///
+/// # Errors
+/// Returns [`ParseQuantityError`] if `text` is not a recognized temperature point unit.
 #[cfg(feature = "alloc")]
 pub fn temperature(text: &str) -> Result<Option<(Scale, Scale)>, ParseQuantityError> {
     let (unit, _) = crate::parsing::temperature_unit(text)?;

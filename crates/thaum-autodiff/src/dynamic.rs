@@ -8,9 +8,11 @@ use thaum::{Coordinate, One, QuantitySpace, RealScalar, Zero};
 /// Primal output vector and row-major canonical-SI Jacobian for a runtime-sized typed model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DynamicLinearization<Q: Coordinate, R: Coordinate<Scalar = Q::Scalar>> {
+    /// Model output vector evaluated at the linearization point.
     pub value: Vec<R>,
     /// Row-major `nrows × ncols` Jacobian in canonical SI units (`nrows = value.len()`, `ncols = state.len()`).
     pub jacobian_si: Vec<Q::Scalar>,
+    /// Number of model evaluations performed to build this linearization.
     pub evaluations: usize,
     ncols: usize,
 }
@@ -19,11 +21,13 @@ impl<Q: Coordinate, R: Coordinate<Scalar = Q::Scalar>> DynamicLinearization<Q, R
 where
     Q::Scalar: RealScalar,
 {
+    /// Number of output elements (Jacobian rows).
     #[inline]
     pub fn nrows(&self) -> usize {
         self.value.len()
     }
 
+    /// Number of input elements (Jacobian columns).
     #[inline]
     pub fn ncols(&self) -> usize {
         self.ncols
@@ -43,6 +47,10 @@ where
     }
 
     /// Apply the Jacobian to an input displacement slice, returning the typed output displacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::DifferentiationError::InvalidStep`] if `direction.len() != self.ncols()`.
     pub fn apply(&self, direction: &[Q]) -> Result<Vec<R>, Error> {
         if direction.len() != self.ncols {
             return Err(Error::InvalidStep);
@@ -62,6 +70,13 @@ where
 
 /// Differentiate a runtime-sized typed model `f(&[Q::Seeded]) -> Vec<O>` by seeding
 /// one canonical SI basis direction per input element.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `state` is empty,
+/// [`crate::DifferentiationError::NonFinite`] if any input, primal output, or
+/// derivative is non-finite, or [`crate::DifferentiationError::InconsistentModel`]
+/// if the model returns differing primal lengths or values across basis passes.
 pub fn linearize_dynamic<Q, O>(
     model: impl Fn(&[Q::Seeded]) -> Vec<O>,
     state: &[Q],
@@ -81,6 +96,12 @@ where
 }
 
 /// Fallible runtime-sized forward-mode linearization.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] if `state` is empty, any input,
+/// primal output, or derivative is non-finite, or primal outputs disagree across passes.
 pub fn try_linearize_dynamic<Q, O, E>(
     model: impl Fn(&[Q::Seeded]) -> Result<Vec<O>, E>,
     state: &[Q],
@@ -153,6 +174,13 @@ where
 }
 
 /// Single-pass directional derivative of a runtime-sized typed slice model.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::InvalidStep`] if `state.len() != direction.len()`,
+/// [`crate::DifferentiationError::EmptySpace`] if `state` is empty, or
+/// [`crate::DifferentiationError::NonFinite`] if any input, direction, primal
+/// output, or derivative is non-finite.
 pub fn directional_derivative_dynamic<Q, O>(
     model: impl FnOnce(&[Q::Seeded]) -> Vec<O>,
     state: &[Q],
@@ -174,6 +202,12 @@ where
 }
 
 /// Fallible single-pass directional derivative of a runtime-sized typed slice model.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` fails, or
+/// [`LinearizationError::Differentiation`] if `state` and `direction` differ in
+/// length, `state` is empty, or any input, direction, primal output, or derivative is non-finite.
 pub fn try_directional_derivative_dynamic<Q, O, E>(
     model: impl FnOnce(&[Q::Seeded]) -> Result<Vec<O>, E>,
     state: &[Q],

@@ -101,6 +101,10 @@ impl<Q: Eq, B: Deref> Eq for DynamicMatrix<Q, B> where B::Target: AsRef<[Q]> {}
 
 impl<Q> DynamicMatrix<Q> {
     /// Build a packed column-major matrix, calling `f(row, col)` down each column.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or buffer allocation fails.
     pub fn try_from_fn(
         rows: usize,
         cols: usize,
@@ -114,6 +118,11 @@ impl<Q> DynamicMatrix<Q> {
 
     /// Initialize the complete physical buffer, then visit logical entries once
     /// in row-major order. Padding and prefixes are initialized with `padding`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if allocating `layout.buffer_len()` elements fails or
+    /// indexing the layout fails.
     pub fn from_fn_with_layout(
         layout: MatrixLayout,
         padding: Q,
@@ -136,11 +145,19 @@ impl<Q> DynamicMatrix<Q> {
     }
 
     /// Adopt packed row-major data, with consecutive columns in each row.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or `data.len() != rows * cols`.
     pub fn from_row_major_vec(rows: usize, cols: usize, data: Vec<Q>) -> Result<Self, ShapeError> {
         Self::from_row_major_boxed_slice(rows, cols, data.into_boxed_slice())
     }
 
     /// Adopt a packed row-major allocation without copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or `data.len() != rows * cols`.
     pub fn from_row_major_boxed_slice(
         rows: usize,
         cols: usize,
@@ -150,6 +167,10 @@ impl<Q> DynamicMatrix<Q> {
     }
 
     /// Adopt packed column-major data, with consecutive rows in each column.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or `data.len() != rows * cols`.
     pub fn from_col_major_vec(rows: usize, cols: usize, data: Vec<Q>) -> Result<Self, ShapeError> {
         let layout = MatrixLayout::packed_col_major(rows, cols)?;
         Self::from_packed(layout, data.into_boxed_slice())
@@ -167,6 +188,10 @@ impl<Q> DynamicMatrix<Q> {
 
     /// Attach a checked layout without packing or moving elements. Additional
     /// backing elements outside the layout are retained as physical storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `data` is shorter than `layout.buffer_len()`.
     pub fn from_parts(layout: MatrixLayout, data: Box<[Q]>) -> Result<Self, ShapeError> {
         Self::from_buffer(layout, data)
     }
@@ -203,11 +228,16 @@ impl<Q> DynamicMatrix<Q> {
         self.storage.as_col_major_slice_mut()
     }
 
+    /// Borrow a mutable view of this matrix.
     pub fn view_mut(&mut self) -> MatrixViewMut<'_, Q> {
         self.storage.view_mut()
     }
 
     /// Borrow a mutable submatrix view over `rows × cols`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows` or `cols` is inverted or exceeds the matrix dimensions.
     pub fn slice_mut(
         &mut self,
         rows: Range<usize>,
@@ -217,6 +247,10 @@ impl<Q> DynamicMatrix<Q> {
     }
 
     /// Add `rhs` elementwise into `self`. Rejects shape mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != rhs.shape()`.
     pub fn try_add_assign<R, C>(&mut self, rhs: &DynamicMatrix<R, C>) -> Result<(), ShapeError>
     where
         Q: Copy + Add<R, Output = Q>,
@@ -236,6 +270,10 @@ impl<Q> DynamicMatrix<Q> {
     }
 
     /// Subtract `rhs` elementwise from `self`. Rejects shape mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != rhs.shape()`.
     pub fn try_sub_assign<R, C>(&mut self, rhs: &DynamicMatrix<R, C>) -> Result<(), ShapeError>
     where
         Q: Copy + Sub<R, Output = Q>,
@@ -255,6 +293,10 @@ impl<Q> DynamicMatrix<Q> {
     }
 
     /// Compute `self += alpha * rhs` in place. Rejects shape mismatches before mutating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != rhs.shape()`.
     pub fn axpy<S, R, C>(&mut self, alpha: S, rhs: &DynamicMatrix<R, C>) -> Result<(), ShapeError>
     where
         S: Copy + Mul<R>,
@@ -354,10 +396,19 @@ impl<Q> DynamicMatrix<Q> {
 
 impl<Q: Zero + Clone> DynamicMatrix<Q> {
     /// Allocate a packed column-major matrix of zeros.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or buffer allocation fails.
     pub fn try_zeros(rows: usize, cols: usize) -> Result<Self, ShapeError> {
         Self::try_from_fn(rows, cols, |_, _| Q::zero())
     }
 
+    /// Allocate a matrix of zeros (including padding) matching `layout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if buffer allocation fails or layout indexing fails.
     pub fn zeros_with_layout(layout: MatrixLayout) -> Result<Self, ShapeError> {
         Self::from_fn_with_layout(layout, Q::zero(), |_, _| Q::zero())
     }
@@ -373,22 +424,27 @@ where
         })
     }
 
+    /// Physical layout descriptor (dimensions, strides, and offset).
     pub fn layout(&self) -> MatrixLayout {
         self.storage.layout()
     }
 
+    /// Number of logical rows.
     pub fn nrows(&self) -> usize {
         self.storage.layout().layout().rows()
     }
 
+    /// Number of logical columns.
     pub fn ncols(&self) -> usize {
         self.storage.layout().layout().cols()
     }
 
+    /// Logical dimensions as `(nrows, ncols)`.
     pub fn shape(&self) -> (usize, usize) {
         self.storage.layout().shape()
     }
 
+    /// Element strides as `(row_stride, col_stride)`.
     pub fn strides(&self) -> (usize, usize) {
         self.storage.layout().strides()
     }
@@ -398,6 +454,7 @@ where
         self.storage.layout().len()
     }
 
+    /// Returns `true` if the matrix has zero logical entries.
     pub fn is_empty(&self) -> bool {
         self.storage.layout().is_empty()
     }
@@ -417,11 +474,16 @@ where
         self.view().as_col_major_slice()
     }
 
+    /// Borrow an immutable view of this matrix.
     pub fn view(&self) -> MatrixView<'_, Q> {
         self.storage.view()
     }
 
     /// Borrow a submatrix view over `rows × cols`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows` or `cols` is inverted or exceeds the matrix dimensions.
     pub fn slice(
         &self,
         rows: Range<usize>,
@@ -431,6 +493,10 @@ where
     }
 
     /// Elementwise sum `self + rhs`, validating shapes before allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != rhs.shape()` or output allocation fails.
     pub fn try_add<R, C>(
         &self,
         rhs: &DynamicMatrix<R, C>,
@@ -447,6 +513,10 @@ where
     }
 
     /// Elementwise difference `self - rhs`, validating shapes before allocating.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != rhs.shape()` or output allocation fails.
     pub fn try_sub<R, C>(
         &self,
         rhs: &DynamicMatrix<R, C>,
@@ -467,6 +537,11 @@ where
         self.storage.into_parts()
     }
 
+    /// Copy this matrix into a fixed-size [`Matrix`] when its shape matches `(R, C)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != (R, C)`.
     pub fn try_to_fixed<const R: usize, const C: usize>(
         &self,
     ) -> Result<Matrix<Q, R, C>, ShapeError>
@@ -479,6 +554,11 @@ where
 }
 
 impl<Q> SharedMatrix<Q> {
+    /// Wrap a packed row-major shared buffer with the given dimensions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows * cols` overflows or `data.len() != rows * cols`.
     pub fn from_row_major_arc(
         rows: usize,
         cols: usize,
@@ -494,6 +574,11 @@ impl<Q> SharedMatrix<Q> {
         Self::from_arc_with_layout(MatrixLayout::packed_row_major(rows, cols)?, data)
     }
 
+    /// Wrap a shared buffer with an explicit checked [`MatrixLayout`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `data` is shorter than `layout.buffer_len()`.
     pub fn from_arc_with_layout(
         layout: MatrixLayout,
         data: Arc<Box<[Q]>>,
@@ -501,16 +586,26 @@ impl<Q> SharedMatrix<Q> {
         Self::from_buffer(layout, data)
     }
 
+    /// Unwrap the underlying shared buffer handle, discarding layout metadata.
     pub fn into_arc(self) -> Arc<Box<[Q]>> {
         self.into_parts().1
     }
 
     /// Share a submatrix without packing. Retains the parent's allocation,
     /// physical strides, and leading dimension after the parent is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows` or `cols` is inverted or exceeds the matrix dimensions.
     pub fn submatrix(&self, rows: Range<usize>, cols: Range<usize>) -> Result<Self, ShapeError> {
         self.clone().into_submatrix(rows, cols)
     }
 
+    /// Restrict this shared matrix in place to the submatrix `rows × cols`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `rows` or `cols` is inverted or exceeds the matrix dimensions.
     pub fn into_submatrix(
         self,
         rows: Range<usize>,
@@ -523,6 +618,10 @@ impl<Q> SharedMatrix<Q> {
 
     /// Recover the complete boxed buffer and selected layout without moving
     /// elements. Fails only while another strong owner exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` if another strong `Arc` handle references the backing buffer.
     pub fn try_into_owned(self) -> Result<DynamicMatrix<Q>, Self> {
         let (layout, data) = self.into_parts();
         match Arc::try_unwrap(data) {

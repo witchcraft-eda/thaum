@@ -8,6 +8,11 @@ impl Decibel {
     }
 
     /// Checked amplitude ratio conversion rejecting non-positive or non-finite inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_amplitude_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, ratio).map(Self)
@@ -20,6 +25,11 @@ impl Decibel {
     }
 
     /// Checked power ratio conversion rejecting non-positive or non-finite inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(10.0, ratio).map(Self)
@@ -32,6 +42,11 @@ impl Decibel {
     }
 
     /// Checked conversion to a finite, non-underflowing linear amplitude ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_amplitude_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 20.0)
@@ -44,6 +59,11 @@ impl Decibel {
     }
 
     /// Checked conversion to a finite, non-underflowing linear power ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_power_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 10.0)
@@ -69,6 +89,12 @@ impl Decibel {
     }
 
     /// Checked magnitude in decibels of a nonzero finite complex amplitude.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if either component of `z` is not finite,
+    /// [`LogError::NonPositiveInput`] if `|z|` is zero or overflows to infinity,
+    /// or [`LogError::Overflow`] if the resulting decibel value is not finite.
     #[cfg(feature = "linear")]
     #[inline]
     pub fn try_from_complex_amplitude(z: thaum::Complex<f64>) -> Result<Self, LogError> {
@@ -87,6 +113,11 @@ impl Dbm {
     }
 
     /// Checked conversion from a finite positive [`Power`] to `dBm`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `power` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power(power: Power) -> Result<Self, LogError> {
         let p = power.in_unit(watt);
@@ -104,6 +135,11 @@ impl Dbm {
     }
 
     /// Checked conversion from `dBm` to a finite, nonzero [`Power`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting power overflows or underflows to zero.
     #[inline]
     pub fn try_to_power(self) -> Result<Power, LogError> {
         checked_pow10((self.0 - 30.0) / 10.0).map(|w| w * watt)
@@ -130,6 +166,12 @@ impl Dbm {
     }
 
     /// Checked RMS [`Voltage`] and load [`Resistance`] to `dBm`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonPositiveInput`] if `v_rms` is zero or non-finite, or [`LogError::Overflow`]
+    /// if the result is not finite.
     #[inline]
     pub fn try_from_rms_voltage(v_rms: Voltage, impedance: Resistance) -> Result<Self, LogError> {
         let r = impedance.in_unit(ohm);
@@ -152,6 +194,12 @@ impl Dbm {
     }
 
     /// Checked conversion to RMS [`Voltage`] across positive `impedance`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`] if the
+    /// resulting voltage overflows or underflows to zero.
     #[inline]
     pub fn try_to_rms_voltage(self, impedance: Resistance) -> Result<Voltage, LogError> {
         let r = impedance.in_unit(ohm);
@@ -206,6 +254,11 @@ impl Dbw {
     }
 
     /// Checked conversion from a finite positive [`Power`] to `dBW`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `power` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power(power: Power) -> Result<Self, LogError> {
         checked_log10_scaled(10.0, power.in_unit(watt)).map(Self)
@@ -218,16 +271,23 @@ impl Dbw {
     }
 
     /// Checked conversion from `dBW` to a finite, nonzero [`Power`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting power overflows or underflows to zero.
     #[inline]
     pub fn try_to_power(self) -> Result<Power, LogError> {
         checked_pow10(self.0 / 10.0).map(|w| w * watt)
     }
 
+    /// Convert from [`Dbm`] (`0 dBm = -30 dBW`).
     #[inline]
     pub fn from_dbm(dbm: Dbm) -> Self {
         dbm.to_dbw()
     }
 
+    /// Convert to [`Dbm`] (`0 dBW = 30 dBm`).
     #[inline]
     pub fn to_dbm(self) -> Dbm {
         Dbm::from_dbw(self)
@@ -248,6 +308,11 @@ impl Dbv {
     }
 
     /// Checked conversion from a finite nonzero [`Voltage`] to `dBV`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `v` is zero or non-finite,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_voltage(v: Voltage) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, v.in_unit(volt).abs()).map(Self)
@@ -260,26 +325,35 @@ impl Dbv {
     }
 
     /// Checked conversion from `dBV` to a finite nonzero [`Voltage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting voltage overflows or underflows to zero.
     #[inline]
     pub fn try_to_voltage(self) -> Result<Voltage, LogError> {
         checked_pow10(self.0 / 20.0).map(|v| v * volt)
     }
 
+    /// Convert from [`Dbuv`] (`0 dBuV = -120 dBV`).
     #[inline]
     pub fn from_dbuv(dbuv: Dbuv) -> Self {
         Self(dbuv.0 - 120.0)
     }
 
+    /// Convert to [`Dbuv`] (`0 dBV = 120 dBuV`).
     #[inline]
     pub fn to_dbuv(self) -> Dbuv {
         Dbuv(self.0 + 120.0)
     }
 
+    /// Convert from [`Dbu`] (`0 dBu ≈ -2.2185 dBV`).
     #[inline]
     pub fn from_dbu(dbu: Dbu) -> Self {
         Self(dbu.0 + 20.0 * DBU_REF_VOLT.log10())
     }
 
+    /// Convert to [`Dbu`] (`0 dBV ≈ +2.2185 dBu`).
     #[inline]
     pub fn to_dbu(self) -> Dbu {
         Dbu(self.0 - 20.0 * DBU_REF_VOLT.log10())
@@ -341,6 +415,12 @@ impl Dbuv {
         Self(20.0 * v.in_unit(volt).abs().log10() + 120.0)
     }
 
+    /// Checked conversion from a finite nonzero [`Voltage`] to `dBuV`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `v` is zero or non-finite,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_voltage(v: Voltage) -> Result<Self, LogError> {
         Dbv::try_from_voltage(v).map(Dbv::to_dbuv)
@@ -352,16 +432,24 @@ impl Dbuv {
         10.0_f64.powf((self.0 - 120.0) / 20.0) * volt
     }
 
+    /// Checked conversion from `dBuV` to a finite nonzero [`Voltage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting voltage overflows or underflows to zero.
     #[inline]
     pub fn try_to_voltage(self) -> Result<Voltage, LogError> {
         checked_pow10((self.0 - 120.0) / 20.0).map(|v| v * volt)
     }
 
+    /// Convert from [`Dbv`] (`0 dBV = 120 dBuV`).
     #[inline]
     pub fn from_dbv(dbv: Dbv) -> Self {
         dbv.to_dbuv()
     }
 
+    /// Convert to [`Dbv`] (`0 dBuV = -120 dBV`).
     #[inline]
     pub fn to_dbv(self) -> Dbv {
         Dbv::from_dbuv(self)
@@ -375,6 +463,13 @@ impl Dbu {
         Self(20.0 * (v.in_unit(volt).abs() / DBU_REF_VOLT).log10())
     }
 
+    /// Checked conversion from a finite nonzero [`Voltage`] to `dBu`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `v` is zero, non-finite, or overflows
+    /// when scaled by the `dBu` reference voltage, or [`LogError::Overflow`] if the
+    /// result is not finite.
     #[inline]
     pub fn try_from_voltage(v: Voltage) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, v.in_unit(volt).abs() / DBU_REF_VOLT).map(Self)
@@ -386,6 +481,12 @@ impl Dbu {
         (10.0_f64.powf(self.0 / 20.0) * DBU_REF_VOLT) * volt
     }
 
+    /// Checked conversion from `dBu` to a finite nonzero [`Voltage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting voltage overflows or underflows to zero.
     #[inline]
     pub fn try_to_voltage(self) -> Result<Voltage, LogError> {
         let v = checked_pow10(self.0 / 20.0)? * DBU_REF_VOLT;
@@ -395,11 +496,13 @@ impl Dbu {
         Ok(v * volt)
     }
 
+    /// Convert from [`Dbv`].
     #[inline]
     pub fn from_dbv(dbv: Dbv) -> Self {
         dbv.to_dbu()
     }
 
+    /// Convert to [`Dbv`].
     #[inline]
     pub fn to_dbv(self) -> Dbv {
         Dbv::from_dbu(self)
@@ -413,6 +516,12 @@ impl Dbfs {
         Self(20.0 * ratio.abs().log10())
     }
 
+    /// Checked conversion from a linear full-scale amplitude ratio to `dBFS`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_amplitude_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, ratio).map(Self)
@@ -424,31 +533,52 @@ impl Dbfs {
         Self(10.0 * ratio.log10())
     }
 
+    /// Checked conversion from a linear full-scale power ratio to `dBFS`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(10.0, ratio).map(Self)
     }
 
+    /// Convert back to a linear full-scale amplitude ratio: `10^(dBFS / 20)`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
         10.0_f64.powf(self.0 / 20.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing linear full-scale amplitude ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_amplitude_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 20.0)
     }
 
+    /// Convert back to a linear full-scale power ratio: `10^(dBFS / 10)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
         10.0_f64.powf(self.0 / 10.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing linear full-scale power ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_power_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 10.0)
     }
 
+    /// Return the absolute value of `self`.
     #[inline]
     pub fn abs(self) -> Self {
         Self(self.0.abs())
@@ -462,6 +592,12 @@ impl DbOhm {
         Self(20.0 * r.in_unit(ohm).abs().log10())
     }
 
+    /// Checked conversion from a finite positive [`Resistance`] to `dBΩ`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `r` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_resistance(r: Resistance) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, r.in_unit(ohm)).map(Self)
@@ -473,6 +609,12 @@ impl DbOhm {
         10.0_f64.powf(self.0 / 20.0) * ohm
     }
 
+    /// Checked conversion from `dBΩ` to a finite nonzero [`Resistance`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting resistance overflows or underflows to zero.
     #[inline]
     pub fn try_to_resistance(self) -> Result<Resistance, LogError> {
         checked_pow10(self.0 / 20.0).map(|r| r * ohm)
@@ -494,6 +636,12 @@ impl Dbc {
         Self(20.0 * ratio.abs().log10())
     }
 
+    /// Checked conversion from a linear carrier-relative amplitude ratio to `dBc`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_amplitude_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(20.0, ratio).map(Self)
@@ -505,6 +653,12 @@ impl Dbc {
         Self(10.0 * ratio.log10())
     }
 
+    /// Checked conversion from a linear carrier-relative power ratio to `dBc`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(10.0, ratio).map(Self)
@@ -516,6 +670,12 @@ impl Dbc {
         10.0_f64.powf(self.0 / 20.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing carrier-relative amplitude ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_amplitude_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 20.0)
@@ -527,11 +687,18 @@ impl Dbc {
         10.0_f64.powf(self.0 / 10.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing carrier-relative power ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear ratio overflows or underflows to zero.
     #[inline]
     pub fn try_to_power_ratio(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 10.0)
     }
 
+    /// Return the absolute value of `self`.
     #[inline]
     pub fn abs(self) -> Self {
         Self(self.0.abs())
@@ -545,6 +712,12 @@ impl DbcPerHz {
         Self(10.0 * ratio_per_hz.log10())
     }
 
+    /// Checked conversion from a linear SSB noise-to-carrier power density (`1/Hz`) to `dBc/Hz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio_per_hz` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_power_ratio_per_hz(ratio_per_hz: f64) -> Result<Self, LogError> {
         checked_log10_scaled(10.0, ratio_per_hz).map(Self)
@@ -556,6 +729,12 @@ impl DbcPerHz {
         10.0_f64.powf(self.0 / 10.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing linear SSB noise-to-carrier power density (`1/Hz`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear density overflows or underflows to zero.
     #[inline]
     pub fn try_to_power_ratio_per_hz(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 10.0)
@@ -569,6 +748,12 @@ impl DbmPerHz {
         Self(10.0 * w_per_hz.log10() + 30.0)
     }
 
+    /// Checked conversion from linear power spectral density in `W/Hz` to `dBm/Hz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `w_per_hz` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_w_per_hz(w_per_hz: f64) -> Result<Self, LogError> {
         let out = checked_log10_scaled(10.0, w_per_hz)? + 30.0;
@@ -583,6 +768,12 @@ impl DbmPerHz {
         10.0_f64.powf((self.0 - 30.0) / 10.0)
     }
 
+    /// Checked conversion to a finite, non-underflowing linear power spectral density in `W/Hz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the linear density overflows or underflows to zero.
     #[inline]
     pub fn try_to_w_per_hz(self) -> Result<f64, LogError> {
         checked_pow10((self.0 - 30.0) / 10.0)
@@ -595,6 +786,12 @@ impl DbmPerHz {
     }
 
     /// Checked integration of a flat PSD over positive bandwidth `B`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, [`LogError::NonPositiveInput`]
+    /// if `bandwidth` is not finite and strictly positive, or [`LogError::Overflow`] if the
+    /// integrated power level is not finite.
     #[inline]
     pub fn try_integrated_power(self, bandwidth: Frequency) -> Result<Dbm, LogError> {
         if !self.0.is_finite() {
@@ -662,6 +859,10 @@ impl NoiseFigure {
     }
 
     /// Checked construction from linear noise factor `F >= 1.0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidNoiseFactor`] if `factor` is not finite or is less than `1.0`.
     #[inline]
     pub fn try_from_noise_factor(factor: f64) -> Result<Self, LogError> {
         if !factor.is_finite() || factor < 1.0 {
@@ -690,6 +891,13 @@ impl NoiseFigure {
 
     /// Friis cascade formula `F_tot = F_1 + (F_2 - 1)/G_1 + (F_3 - 1)/(G_1 G_2) + ...`
     /// where each stage is `(noise_figure, available_power_gain_db)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidNoiseFactor`] if any stage noise figure corresponds to a
+    /// non-finite noise factor or one below `1.0`, [`LogError::NonFinite`] if any stage gain
+    /// is not finite, or [`LogError::Overflow`] if cumulative gain or the cascaded noise
+    /// factor overflows or underflows.
     pub fn friis_cascade(stages: &[(NoiseFigure, Decibel)]) -> Result<Self, LogError> {
         if stages.is_empty() {
             return Ok(Self::ZERO);
@@ -724,6 +932,11 @@ impl Neper {
         Self(ratio.abs().ln())
     }
 
+    /// Checked conversion from a positive finite linear amplitude ratio to [`Neper`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive.
     #[inline]
     pub fn try_from_amplitude_ratio(ratio: f64) -> Result<Self, LogError> {
         if !ratio.is_finite() || ratio <= 0.0 {
@@ -738,21 +951,25 @@ impl Neper {
         Self(0.5 * ratio.ln())
     }
 
+    /// Convert back to a linear amplitude ratio: `e^Np`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
         self.0.exp()
     }
 
+    /// Convert back to a linear power ratio: `e^(2 Np)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
         (2.0 * self.0).exp()
     }
 
+    /// Convert from [`Decibel`] (`1 Np = 20 / ln(10) dB`).
     #[inline]
     pub fn from_decibel(db: Decibel) -> Self {
         db.to_neper()
     }
 
+    /// Convert to [`Decibel`] (`1 Np = 20 / ln(10) dB`).
     #[inline]
     pub fn to_decibel(self) -> Decibel {
         Decibel::from_neper(self)
@@ -780,11 +997,17 @@ impl Octave {
         Self((f2.in_unit(hertz) / f1.in_unit(hertz)).log2())
     }
 
+    /// Construct from a linear frequency ratio: `log2(ratio)`.
     #[inline]
     pub fn from_frequency_ratio(ratio: f64) -> Self {
         Self(ratio.log2())
     }
 
+    /// Checked conversion from a positive finite frequency ratio to [`Octave`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive.
     #[inline]
     pub fn try_from_frequency_ratio(ratio: f64) -> Result<Self, LogError> {
         if !ratio.is_finite() || ratio <= 0.0 {
@@ -793,11 +1016,13 @@ impl Octave {
         Ok(Self(ratio.log2()))
     }
 
+    /// Convert back to a linear frequency ratio: `2^oct`.
     #[inline]
     pub fn to_frequency_ratio(self) -> f64 {
         self.0.exp2()
     }
 
+    /// Convert to [`Decade`] (`1 dec = log2(10) oct`).
     #[inline]
     pub fn to_decades(self) -> Decade {
         Decade(self.0 / OCTAVES_PER_DECADE)
@@ -811,21 +1036,30 @@ impl Decade {
         Self((f2.in_unit(hertz) / f1.in_unit(hertz)).log10())
     }
 
+    /// Construct from a linear frequency ratio: `log10(ratio)`.
     #[inline]
     pub fn from_frequency_ratio(ratio: f64) -> Self {
         Self(ratio.log10())
     }
 
+    /// Checked conversion from a positive finite frequency ratio to [`Decade`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `ratio` is not finite and strictly positive,
+    /// or [`LogError::Overflow`] if the result is not finite.
     #[inline]
     pub fn try_from_frequency_ratio(ratio: f64) -> Result<Self, LogError> {
         checked_log10_scaled(1.0, ratio).map(Self)
     }
 
+    /// Convert back to a linear frequency ratio: `10^dec`.
     #[inline]
     pub fn to_frequency_ratio(self) -> f64 {
         10.0_f64.powf(self.0)
     }
 
+    /// Convert to [`Octave`] (`1 dec = log2(10) oct`).
     #[inline]
     pub fn to_octaves(self) -> Octave {
         Octave(self.0 * OCTAVES_PER_DECADE)

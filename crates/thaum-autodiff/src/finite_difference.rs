@@ -85,6 +85,14 @@ macro_rules! check_scaled_derivative {
 /// Unlike AD, this works with concrete callbacks and ordinary `QuantitySpace`
 /// structs. For affine/manifold states (including `Temperature`), use
 /// [`finite_difference_state`].
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `A` has zero dimension,
+/// [`crate::DifferentiationError::InvalidStep`] if any step is non-positive or non-finite,
+/// [`crate::DifferentiationError::UnresolvedStep`] if `x + h == x` or `x - h == x`, or
+/// [`crate::DifferentiationError::NonFinite`] if `state`, perturbed inputs, model outputs,
+/// or computed derivatives are non-finite (or underflow a nonzero scaled quotient to zero).
 pub fn finite_difference<A, B>(
     model: impl Fn(A) -> B,
     state: A,
@@ -105,6 +113,12 @@ where
 
 /// Fallible version of [`finite_difference`]. A model error is propagated without
 /// evaluating further samples.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] on empty input space, invalid or
+/// unresolved steps, or non-finite inputs, outputs, or derivatives.
 pub fn try_finite_difference<A, B, E>(
     model: impl Fn(A) -> Result<B, E>,
     state: A,
@@ -182,6 +196,14 @@ where
 
 /// Approximate a Jacobian using one-sided forward differences (`x + h`),
 /// calling the model `dimension + 1` times.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `A` has zero dimension,
+/// [`crate::DifferentiationError::InvalidStep`] if any step is non-positive or non-finite,
+/// [`crate::DifferentiationError::UnresolvedStep`] if `x + h == x`, or
+/// [`crate::DifferentiationError::NonFinite`] if `state`, perturbed inputs, outputs,
+/// or computed derivatives are non-finite (or underflow a nonzero scaled quotient to zero).
 pub fn forward_difference<A, B>(
     model: impl Fn(A) -> B,
     state: A,
@@ -201,6 +223,12 @@ where
 }
 
 /// Fallible one-sided forward-difference Jacobian (`dimension + 1` evaluations).
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] on empty input space, invalid or
+/// unresolved steps, or non-finite inputs, outputs, or derivatives.
 pub fn try_forward_difference<A, B, E>(
     model: impl Fn(A) -> Result<B, E>,
     state: A,
@@ -262,6 +290,14 @@ where
 /// Approximate the local Jacobian of a [`StateSpace`] model (including affine points
 /// such as `Temperature`, `state_space!` records, and manifold poses) using central
 /// differences in the input and output charts. Calls the model `2 * dimension + 1` times.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `A::Increment` has zero dimension,
+/// [`crate::DifferentiationError::InvalidStep`] if a step is non-positive, non-finite, or
+/// fails chart retraction, [`crate::DifferentiationError::UnresolvedStep`] if the realized
+/// chart offset is non-positive, or [`crate::DifferentiationError::NonFinite`] if any state,
+/// chart difference, or computed derivative is non-finite.
 pub fn finite_difference_state<A, B, C, D>(
     model: impl Fn(A) -> B,
     state: A,
@@ -282,6 +318,12 @@ where
 }
 
 /// Fallible version of [`finite_difference_state`].
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] on empty input space, invalid or
+/// unresolved chart steps, or non-finite states, differences, or derivatives.
 pub fn try_finite_difference_state<A, B, E, C, D>(
     model: impl Fn(A) -> Result<B, E>,
     state: A,

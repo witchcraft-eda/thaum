@@ -13,7 +13,9 @@ use crate::{DisplayUnit, ParseQuantityError, PrefixedUnit, RuntimeQuantity, Runt
 /// A coordinate for grids and sampled data. Quantities use SI and readings
 /// use the original scale. The step always uses the same scale as the point.
 pub trait SampleValue: Copy {
+    /// Backing floating-point precision for this coordinate.
     type Precision: RealScalar;
+    /// Step coordinate type expressed in the same scale as `Self`.
     type Step: SampleValue<Precision = Self::Precision>;
     /// The physical quantity of a step, independent of its display scale.
     type StepQuantity: Coordinate<Scalar = Self::Precision>;
@@ -23,7 +25,10 @@ pub trait SampleValue: Copy {
         LinearScale::Multiply(1.0)
     }
 
+    /// Extract the numeric sample coordinate as `f64` (SI for quantities, raw units for readings).
     fn sample_value(self) -> f64;
+
+    /// Reconstruct a sample value from its `f64` coordinate, returning `None` if outside the valid domain.
     fn try_from_sample(value: f64) -> Option<Self>;
 }
 
@@ -35,12 +40,20 @@ pub struct Slope<X, Y>(f64, PhantomData<fn(X) -> Y>);
 
 impl<X: SampleValue, Y: SampleValue> Slope<X, Y> {
     /// Convert a derivative calculated on the original sample coordinates.
+    ///
+    /// # Errors
+    /// Returns [`ReadingError`] if `value` is non-finite or converting between the `X` and `Y`
+    /// step scales overflows or underflows a nonzero value to zero.
     pub fn try_from_native(value: f64) -> Result<Self, ReadingError> {
         let si = Y::step_scale().try_convert_to(value, X::step_scale())?;
         Ok(Self(si, PhantomData))
     }
 
     /// Apply both physical scales before narrowing an extended-range secant.
+    ///
+    /// # Errors
+    /// Returns [`ReadingError`] if `value` is non-finite or scaling to SI overflows or underflows
+    /// a nonzero value to zero.
     pub fn try_from_scaled(value: broomstick_core::Scaled<f64>) -> Result<Self, ReadingError> {
         use broomstick_core::Scaled;
         if !value.is_finite() {
@@ -63,6 +76,9 @@ impl<X: SampleValue, Y: SampleValue> Slope<X, Y> {
     }
 
     /// Construct a finite derivative already expressed in SI.
+    ///
+    /// # Errors
+    /// Returns [`ReadingError::NonFinite`] if `value` is not finite.
     pub fn try_from_si(value: f64) -> Result<Self, ReadingError> {
         ReadingError::check(value, value)?;
         Ok(Self(value, PhantomData))
@@ -80,6 +96,10 @@ impl<X: SampleValue, Y: SampleValue> Slope<X, Y> {
     }
 
     /// Convert to a named quantity when the physical quotient is defined.
+    ///
+    /// # Errors
+    /// Returns [`ReadingError`] if the SI slope is non-finite or overflows or underflows to zero
+    /// when narrowed to `Z::Scalar`.
     pub fn try_quantity<Z: Coordinate>(self) -> Result<Z, ReadingError>
     where
         Y::StepQuantity: Div<X::StepQuantity, Output = Z>,
@@ -146,13 +166,28 @@ impl<F: RealScalar, S: TemperatureScale> SampleValue for Reading<Temperature<F>,
 /// Native readings keep their scale. Local symbols use a coherent SI header.
 #[cfg(feature = "alloc")]
 pub trait SeriesSample: SampleValue {
+    /// Canonical runtime quantity type corresponding to this series sample.
     type Quantity: RuntimeQuantity;
+    /// Whether samples are stored directly in their native non-SI unit scale.
     const NATIVE: bool = false;
 
+    /// Return the portable ASCII unit header label for a series of these samples.
     fn sample_unit() -> Cow<'static, str>;
+
+    /// Convert this sample into the `f64` value stored under [`Self::sample_unit`].
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if converting a local-unit reading to coherent SI
+    /// overflows, underflows, or encounters a non-finite value.
     fn stored_value(self) -> Result<f64, ParseQuantityError> {
         Ok(self.sample_value())
     }
+
+    /// Reconstruct a sample from a validated [`RuntimeReading`].
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `value` has an incompatible unit or falls outside the
+    /// representable range of `Self`.
     fn from_reading(value: RuntimeReading<'_>) -> Result<Self, ParseQuantityError>;
 }
 

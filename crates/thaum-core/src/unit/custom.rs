@@ -91,6 +91,7 @@ macro_rules! define_unit {
     };
 }
 
+/// Compute and validate a static `RuntimeScale` for a custom linear unit defined by `define_unit!`.
 pub const fn custom_scale<Q, S: StaticUnit>(
     _: Unit<Q, S>,
     factor: f64,
@@ -117,6 +118,7 @@ pub const fn custom_scale<Q, S: StaticUnit>(
     }
 }
 
+/// Construct a validated custom unit constant from its generated `Entry` marker.
 pub const fn custom_unit<E: Entry>() -> Unit<E::Double, Named<E>> {
     // Force validation even if no readings are constructed.
     let _ = E::SCALE;
@@ -133,6 +135,9 @@ impl<E: Entry> Unit<E::Double, Named<E>> {
 #[cfg(feature = "alloc")]
 impl<Q: CatalogUnit, E: Entry> Unit<Q, Named<E>> {
     /// Create a runtime catalog entry using the named unit's symbol and scale.
+    ///
+    /// # Errors
+    /// Returns [`CatalogError`] if `name` is invalid or the unit's symbol or scale fails catalog validation.
     pub fn definition(self, name: &str) -> Result<UnitDefinition<Q>, CatalogError> {
         UnitDefinition::scaled(E::SYMBOL, name, 1.0, self)
     }

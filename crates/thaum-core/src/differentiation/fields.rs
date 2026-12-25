@@ -7,14 +7,19 @@ use crate::{Coordinate, QuantitySpace, Vector};
 /// Implementations must preserve coordinate count and order between values and
 /// perturbations. Scalars, vectors, and `quantity_space!` records implement it.
 pub trait DifferentiableSpace: QuantitySpace + Copy {
+    /// Seeded dual representation paired with this space.
     type Seeded: SeededSpace<Values = Self>;
+
+    /// Attach a typed perturbation `direction` to `self`.
     fn seed(self, direction: Self) -> Self::Seeded;
 }
 
 /// Splits a seeded scalar, vector, or record into its value and typed change.
 pub trait SeededSpace {
+    /// Underlying primal [`DifferentiableSpace`] type.
     type Values: DifferentiableSpace<Seeded = Self>;
 
+    /// Separate `self` into its primal value and directional tangent.
     fn split(self) -> (Self::Values, Self::Values);
 }
 

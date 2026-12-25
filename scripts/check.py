@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification matrix for the 13-crate `thaum` ecosystem.
+"""Verification matrix for the 14-crate `thaum` ecosystem.
 
 Checks:
   0. Workspace-scoped `cargo fmt --check` (never touches sibling path deps).
@@ -30,6 +30,7 @@ ALL_THAUM_CRATES = [
     "thaum-macros",
     "thaum-arrays",
     "thaum-autodiff",
+    "thaum-geometry",
     "thaum-interval",
     "thaum-linalg",
     "thaum-tables",
@@ -60,6 +61,9 @@ UMBRELLA_FEATURES = [
     "num-traits",
     "arrays",
     "autodiff",
+    "geometry",
+    "euclid",
+    "nalgebra",
     "interval",
     "linalg-dense",
     "linalg-sparse",
@@ -74,7 +78,7 @@ UMBRELLA_FEATURES = [
 
 INTERNAL_CRATE_RE = re.compile(
     r"\b(?:use|extern\s+crate)\s+thaum_(?:core|model|macros|arrays|autodiff|"
-    r"interval|linalg|tables|series|signals|simd|uncertainty)\b"
+    r"geometry|interval|linalg|tables|series|signals|simd|uncertainty)\b"
 )
 
 

@@ -509,7 +509,7 @@ macro_rules! thermal_quotient {
     ($precision:ident, $tolerance:expr) => {{
         use thaum::$precision::*;
         use thaum::{QuantityFamily, quantity_space};
-        use thaum_autodiff::directional_derivative;
+        use thaum_autodiff::{Dual, directional_derivative};
 
         quantity_space! { struct ThermalInput { energy: Energy, change: TemperatureDifference } }
         fn capacity<Q: QuantityFamily>(state: ThermalInput<Q>) -> Q::HeatCapacity {
@@ -527,7 +527,6 @@ macro_rules! thermal_quotient {
         let derivative = directional_derivative(capacity, state, direction).unwrap();
         assert!((derivative.in_unit(joule / delta_kelvin) - 0.01).abs() < $tolerance);
 
-        use thaum_autodiff::Dual;
         let numerator = Dual::new(600.0 * joule, 9.0 * joule);
         let kelvin_result = numerator / Dual::new(kelvin.at(300.0), 3.0 * delta_kelvin);
         let celsius_result = numerator / Dual::new(celsius.at(26.85), 3.0 * delta_celsius);

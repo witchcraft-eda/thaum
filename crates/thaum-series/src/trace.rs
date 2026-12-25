@@ -74,10 +74,24 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Samples<1>
 }
 
 impl<X: SampleValue, Y: SampleValue> Trace<X, Y> {
+    /// Construct an owned trace from matching `axis` and `values` vectors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `axis` and `values` differ in length, have fewer than
+    /// two points, contain non-finite values, or if `axis` is not strictly increasing
+    /// or spans a non-finite width.
     pub fn new(axis: Vec<X>, values: Vec<Y>) -> Result<Self, TraceError> {
         Self::build(axis, values)
     }
 
+    /// Borrow `axis` and `values` slices as a validated zero-copy [`TraceRef`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `axis` and `values` differ in length, have fewer than
+    /// two points, contain non-finite values, or if `axis` is not strictly increasing
+    /// or spans a non-finite width.
     pub fn from_slices<'a>(
         axis: &'a [X],
         values: &'a [Y],
@@ -86,6 +100,11 @@ impl<X: SampleValue, Y: SampleValue> Trace<X, Y> {
     }
 
     /// Build a typed [`Trace`] from a pair of [`PrefixedSeries`] columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if the converted columns differ in length, have fewer than
+    /// two points, contain non-finite values, or if `axis` is not strictly increasing.
     pub fn from_prefixed(
         axis: &PrefixedSeries<X>,
         values: &PrefixedSeries<Y>,
@@ -100,6 +119,12 @@ impl<X: SampleValue, Y: SampleValue> Trace<X, Y> {
 
 impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A, B> {
     /// Construct a trace over arbitrary `AsRef` containers (e.g. `Arc<[X]>` and `Vec<Y>`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `axis` and `values` differ in length, have fewer than
+    /// two points, contain non-finite values, or if `axis` is not strictly increasing
+    /// or spans a non-finite width.
     pub fn from_columns(axis: A, values: B) -> Result<Self, TraceError> {
         Self::build(axis, values)
     }
@@ -127,11 +152,13 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
         self.axis().is_empty()
     }
 
+    /// Borrow the independent axis coordinates.
     #[inline]
     pub fn axis(&self) -> &[X] {
         self.curve.data().axis.as_ref()
     }
 
+    /// Borrow the dependent sample values.
     #[inline]
     pub fn values(&self) -> &[Y] {
         self.curve.data().values.as_ref()
@@ -157,6 +184,7 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
         (x[0], x[x.len() - 1])
     }
 
+    /// Iterate over `(x, y)` sample pairs in axis order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (X, Y)> + ExactSizeIterator + '_ {
         self.axis()
             .iter()
@@ -235,12 +263,23 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
         Y::StepQuantity::from_si(Y::Precision::from_f64(si))
     }
 
+    /// Linearly interpolate the trace at `coordinate`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `coordinate` is non-finite, lies outside [`Self::domain`],
+    /// or if the interpolated value is non-finite or cannot be reconstructed as `Y`.
     pub fn interpolate(&self, coordinate: X) -> Result<Y, TraceError> {
         let value = self.curve.sample(coordinate.sample_value())?;
         reconstruct_sample(value)
     }
 
     /// Interpolate at `coordinate`, reusing a caller-owned segment hint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `coordinate` is non-finite, lies outside [`Self::domain`],
+    /// or if the interpolated value is non-finite or cannot be reconstructed as `Y`.
     pub fn interpolate_with_cursor(
         &self,
         coordinate: X,
@@ -272,6 +311,10 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     }
 
     /// Borrow a contiguous sub-range of samples as a zero-copy [`TraceRef`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `range` is out of bounds or selects fewer than two samples.
     pub fn slice(&self, range: Range<usize>) -> Result<TraceRef<'_, X, Y>, TraceError> {
         let x = self.axis().get(range.clone()).ok_or(TraceError::Outside)?;
         let y = self.values().get(range).ok_or(TraceError::Outside)?;
@@ -280,6 +323,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
 
     /// Extract a sub-trace on `[start, end]`, interpolating endpoints onto `start` and `end`
     /// when they lie strictly between stored knots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `start` or `end` is non-finite, if `start >= end`,
+    /// if either bound lies outside [`Self::domain`], or if endpoint interpolation fails.
     pub fn window(&self, start: X, end: X) -> Result<Trace<X, Y>, TraceError> {
         let s = start.sample_value();
         let e = end.sample_value();
@@ -309,6 +357,10 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     }
 
     /// Transform sample values while keeping the validated independent axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if any mapped value is non-finite or fails trace validation.
     pub fn map_values<Z: SampleValue>(
         &self,
         mut f: impl FnMut(Y) -> Z,
@@ -348,6 +400,11 @@ time_trace!(thaum::f64::Time);
 #[cfg(feature = "tables")]
 impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A, B> {
     /// Copy the samples into a reusable table with a chosen boundary policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if constructing the [`thaum_tables::Curve`] fails for
+    /// the requested `boundary` and `interpolation`.
     pub fn to_curve(
         &self,
         boundary: Boundary,

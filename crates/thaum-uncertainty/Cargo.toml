@@ -13,6 +13,9 @@ description = "Correlated measurement uncertainty and variance budgets for physi
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [features]
 default = []
 serde = ["dep:serde", "thaum/serde"]

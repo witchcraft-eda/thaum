@@ -77,11 +77,17 @@ pub mod markers {
     include!(concat!(env!("OUT_DIR"), "/unit_definitions.rs"));
 }
 
+/// Static metadata describing a named catalog or custom unit.
 pub trait Entry: 'static {
+    /// Whether the unit symbol is local to a user catalog rather than built-in SI.
     const LOCAL: bool = false;
+    /// Single-precision (`f32`) quantity type associated with this unit.
     type Single;
+    /// Double-precision (`f64`) quantity type associated with this unit.
     type Double;
+    /// Canonical symbol used to format and parse this unit.
     const SYMBOL: &'static str;
+    /// Conversion scale to canonical SI units.
     const SCALE: RuntimeScale;
 }
 

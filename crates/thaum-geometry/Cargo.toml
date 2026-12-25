@@ -1,0 +1,39 @@
+[package]
+name = "thaum-geometry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "geometry", "frames", "rotations", "transforms"]
+categories.workspace = true
+description = "Frame-checked points, rotations and rigid transforms for physical quantities"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+autodiff = ["thaum/autodiff"]
+serde = ["thaum/serde", "dep:serde"]
+euclid = ["dep:euclid"]
+nalgebra = ["dep:nalgebra", "thaum/num-traits"]
+
+[dependencies]
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["model"] }
+serde = { workspace = true, optional = true }
+euclid = { version = "0.22", optional = true, default-features = false, features = ["std"] }
+nalgebra = { version = "0.35", optional = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+thaum-autodiff.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[[example]]
+name = "framed_sensor_jacobian"
+required-features = ["autodiff"]

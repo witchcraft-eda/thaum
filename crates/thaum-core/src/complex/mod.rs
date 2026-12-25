@@ -37,6 +37,7 @@ pub use broomstick_complex::Complex;
 
 /// Relates a real precision to its typed angle for complex polar coordinates.
 pub trait AngleScalar: RealScalar {
+    /// Typed angle quantity in this precision (e.g. `thaum::f64::Angle`).
     type Angle: Coordinate<Scalar = Self>;
 }
 
@@ -58,10 +59,12 @@ where
     where
         Q::Scalar: AngleScalar;
 
+    /// Return the principal argument (phase angle) in `[-π, π]`.
     fn phase(self) -> <Q::Scalar as AngleScalar>::Angle
     where
         Q::Scalar: AngleScalar;
 
+    /// Extract both real and imaginary parts in a compatible measurement unit.
     fn in_unit<O, S: crate::UnitSpec>(self, unit: Unit<Q, S>) -> Complex<Q::Scalar>
     where
         Q: Div<Unit<Q, S>, Output = O>,

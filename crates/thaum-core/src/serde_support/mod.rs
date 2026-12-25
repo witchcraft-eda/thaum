@@ -6,6 +6,11 @@ pub mod prefixed;
 #[cfg(feature = "linear")]
 mod shapes;
 
+/// Deserialize a string value using `Q`'s [`FromStr`] implementation.
+///
+/// # Errors
+///
+/// Returns a deserializer error if the input is not a string or fails to parse as `Q`.
 pub fn deserialize<'de, Q, D>(deserializer: D, quantity: &'static str) -> Result<Q, D::Error>
 where
     Q: FromStr,
@@ -19,6 +24,11 @@ where
     )
 }
 
+/// Deserialize a string value using a custom parser closure and expectation message.
+///
+/// # Errors
+///
+/// Returns a deserializer error if the input is not a string or `parse` returns an error.
 pub fn deserialize_with<'de, Q, E: fmt::Display, D: serde::Deserializer<'de>>(
     deserializer: D,
     expectation: impl fmt::Display,

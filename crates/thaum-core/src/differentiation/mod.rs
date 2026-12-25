@@ -46,12 +46,19 @@ pub use broomstick_differentiation::{Dual as ScalarDual, Jet};
 /// Failures in checked first-order differentiation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DifferentiationError {
+    /// A model input, value, or derivative was `NaN` or infinite.
     NonFinite,
+    /// The primal model value changed between derivative seeds.
     InconsistentModel,
+    /// Attempted to linearize an empty (zero-dimensional) input space.
     EmptySpace,
+    /// A finite-difference step was non-finite or not strictly positive.
     InvalidStep,
+    /// A finite-difference perturbation rounded back to the unperturbed input.
     UnresolvedStep,
+    /// No derivative rule applies at this branch boundary or singular point.
     Nondifferentiable,
+    /// An input lies outside the supported derivative domain.
     OutsideDomain,
 }
 

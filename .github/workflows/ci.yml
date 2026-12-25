@@ -35,7 +35,24 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts
           python3 -B scripts/check.py
+          cargo test --workspace --examples --all-features
           cargo test -p thaum-renamed-dependency-tests
+
+  wasm:
+    name: WebAssembly no_std + alloc check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check wasm32-unknown-unknown no_std + alloc
+        run: |
+          cargo check -p thaum-core --target wasm32-unknown-unknown --no-default-features --features alloc
+          cargo check -p thaum --target wasm32-unknown-unknown --no-default-features --features alloc
 
   msrv:
     name: MSRV check (1.100.1)

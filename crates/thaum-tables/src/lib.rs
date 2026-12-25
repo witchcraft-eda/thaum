@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
 //! # Compile-time safety
 //!
 //! Axis and value quantity kinds are checked at compile time:
@@ -94,6 +95,11 @@ pub enum TypedSplineBoundary<X, V> {
 
 impl<X: Value, V: Value> TypedSplineBoundary<X, V> {
     /// Convert into native-coordinate [`SplineBoundary`] for the backing interpolator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if converting a clamped endpoint slope into native
+    /// sample coordinates overflows or produces a non-finite value.
     pub fn into_native(self) -> Result<SplineBoundary, Error> {
         match self {
             Self::Natural => Ok(SplineBoundary::Natural),
@@ -119,11 +125,15 @@ impl<X: Value, V: Value> TypedSplineBoundary<X, V> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Axis<X> {
+    /// Strictly increasing finite knot coordinates.
     pub knots: Vec<X>,
+    /// Boundary policy applied outside the knot domain.
     pub boundary: Boundary,
 }
 
 impl<X: Value> Axis<X> {
+    /// Create an owned axis from knot coordinates and a boundary policy; invariants are
+    /// validated when constructing a curve or grid.
     pub fn new(knots: Vec<X>, boundary: Boundary) -> Self {
         Self { knots, boundary }
     }
@@ -132,11 +142,15 @@ impl<X: Value> Axis<X> {
 /// Borrowed rectilinear axis without copying knot storage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SliceAxis<'a, X> {
+    /// Borrowed strictly increasing finite knot coordinates.
     pub knots: &'a [X],
+    /// Boundary policy applied outside the knot domain.
     pub boundary: Boundary,
 }
 
 impl<'a, X: Value> SliceAxis<'a, X> {
+    /// Pair borrowed knot coordinates with a boundary policy; invariants are validated
+    /// when constructing a curve or grid.
     pub const fn new(knots: &'a [X], boundary: Boundary) -> Self {
         Self { knots, boundary }
     }
@@ -148,14 +162,18 @@ impl<'a, X: Value> SliceAxis<'a, X> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Data<A, V> {
+    /// Rectilinear grid axes.
     pub axes: A,
+    /// Flattened sample values with the last axis varying fastest.
     pub values: Vec<V>,
 }
 
 /// Borrowed grid inputs referencing caller-owned knot and value slices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliceData<'a, A, V> {
+    /// Borrowed rectilinear grid axes.
     pub axes: A,
+    /// Borrowed flattened sample values with the last axis varying fastest.
     pub values: &'a [V],
 }
 
@@ -164,16 +182,22 @@ pub struct SliceData<'a, A, V> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct CurveData<X, V> {
+    /// Independent coordinate axis.
     pub axis: Axis<X>,
+    /// Dependent sample values aligned with `axis.knots`.
     pub values: Vec<V>,
+    /// Interpolation scheme used between adjacent knots.
     pub interpolation: Interpolation,
 }
 
 /// Borrowed 1D curve inputs referencing caller-owned slices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliceCurveData<'a, X, V> {
+    /// Borrowed independent coordinate axis.
     pub axis: SliceAxis<'a, X>,
+    /// Borrowed dependent sample values aligned with `axis.knots`.
     pub values: &'a [V],
+    /// Interpolation scheme used between adjacent knots.
     pub interpolation: Interpolation,
 }
 
@@ -182,8 +206,11 @@ pub struct SliceCurveData<'a, X, V> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct BicubicData<X, Y, V> {
+    /// Owned `(x, y)` rectilinear grid axes.
     pub axes: (Axis<X>, Axis<Y>),
+    /// Flattened sample values with the `y` axis varying fastest.
     pub values: Vec<V>,
+    /// Optional $C^2$ cubic spline boundary condition; `None` selects shape-preserving $C^1$ PCHIP derivatives.
     pub spline: Option<SplineBoundary>,
 }
 
@@ -262,6 +289,12 @@ impl<X: Value, V: Value> TryFrom<CurveData<X, V>> for Curve<X, V> {
 
 impl<X: Value, V: Value> Curve<X, V> {
     /// Construct an owned 1D curve with the requested interpolation mode.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes (fewer than two knots, non-finite or non-increasing knots, or
+    /// overflowing span), mismatched sample counts, non-finite samples, open periodic seams,
+    /// or non-finite cubic spline endpoint slopes.
     pub fn new(axis: Axis<X>, values: Vec<V>, interpolation: Interpolation) -> Result<Self, Error> {
         CurveData {
             axis,
@@ -272,6 +305,11 @@ impl<X: Value, V: Value> Curve<X, V> {
     }
 
     /// Construct an owned $C^2$ cubic spline using physical SI endpoint slopes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if converting clamped endpoint slopes overflows, or any
+    /// validation error from [`Self::new`].
     pub fn new_with_typed_spline(
         axis: Axis<X>,
         values: Vec<V>,
@@ -282,6 +320,11 @@ impl<X: Value, V: Value> Curve<X, V> {
     }
 
     /// Construct a zero-copy borrowed curve referencing caller-owned knot and value slices.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, mismatched sample counts, non-finite samples, open periodic
+    /// seams, or non-finite cubic spline endpoint slopes.
     pub fn from_slices<'a>(
         knots: &'a [X],
         values: &'a [V],
@@ -300,6 +343,11 @@ impl<X: Value, V: Value> Curve<X, V> {
     }
 
     /// Construct a zero-copy borrowed $C^2$ cubic spline using physical SI endpoint slopes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if converting clamped endpoint slopes overflows, or any
+    /// validation error from [`Self::from_slices`].
     pub fn from_slices_with_typed_spline<'a>(
         knots: &'a [X],
         values: &'a [V],
@@ -312,6 +360,7 @@ impl<X: Value, V: Value> Curve<X, V> {
 }
 
 impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
+    /// Borrow the underlying 1D sample storage.
     pub fn data(&self) -> &D {
         self.inner.data()
     }
@@ -331,16 +380,34 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
         )
     }
 
+    /// Interpolate the curve value at `x`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `x` lies outside the
+    /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample(&self, x: X) -> Result<V, Error> {
         reconstruct_value(self.inner.sample(x.sample_value())?)
     }
 
     /// Interpolate only the value, reusing a caller-owned segment cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `x` lies outside the
+    /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_cursor(&self, x: X, cursor: &mut Cursor) -> Result<V, Error> {
         reconstruct_value(self.inner.sample_with_cursor(x.sample_value(), cursor)?)
     }
 
     /// Interpolate a batch of typed coordinates into `out`, reusing a single cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error
+    /// from [`Self::sample`].
     pub fn sample_many(&self, xs: &[X], out: &mut [V]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {
@@ -355,11 +422,26 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
         Ok(())
     }
 
+    /// Interpolate the curve value and physical derivative at `x`.
+    ///
+    /// At interior linear knots, returns the right derivative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, the interpolated value, or the physical slope
+    /// is non-finite or overflows, or [`Error::Outside`] if `x` lies outside the domain
+    /// under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_slope(&self, x: X) -> Result<(V, Slope<X, V>), Error> {
         self.sample_with_slope_and_cursor(x, &mut Cursor::default())
     }
 
     /// Propagate a physical input step, even when the point uses a native scale.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if the input, interpolated value, slope, or propagated
+    /// tangent is non-finite, or [`Error::Outside`] if `x.value` lies outside the domain
+    /// under [`Boundary::Reject`] or the value violates the domain of `V`.
     #[cfg(feature = "autodiff")]
     pub fn sample_dual(
         &self,
@@ -373,7 +455,15 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
         Ok(Dual::new(v, tangent))
     }
 
-    /// At interior linear knots return the right derivative.
+    /// Interpolate the curve value and physical derivative at `x`, reusing a segment cursor.
+    ///
+    /// At interior linear knots, returns the right derivative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, the interpolated value, or the physical slope
+    /// is non-finite or overflows, or [`Error::Outside`] if `x` lies outside the domain
+    /// under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_slope_and_cursor(
         &self,
         x: X,
@@ -405,6 +495,11 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
 
     /// Integrate the piecewise-linear or cubic Hermite curve over its exact domain,
     /// applying physical step scales in extended range before narrowing to `Z`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if the integral is non-finite or overflows the scalar
+    /// precision of `Z`.
     pub fn integrate<Z: Coordinate>(&self) -> Result<Z, Error>
     where
         V: Value<Step = V>,
@@ -449,10 +544,14 @@ pub struct Grid<A, V, const N: usize = 2, D = Data<A, V>> {
     marker: PhantomData<fn(A) -> V>,
 }
 
+/// Owned 2D bilinear lookup table with the `Y` axis varying fastest.
 pub type Table2<X, Y, V> = Grid<(Axis<X>, Axis<Y>), V, 2>;
+/// Owned 3D trilinear lookup table with the `Z` axis varying fastest.
 pub type Table3<X, Y, Z, V> = Grid<(Axis<X>, Axis<Y>, Axis<Z>), V, 3>;
+/// Zero-copy borrowed 2D bilinear lookup table over caller-owned slices.
 pub type Table2Ref<'a, X, Y, V> =
     Grid<(Axis<X>, Axis<Y>), V, 2, SliceData<'a, (SliceAxis<'a, X>, SliceAxis<'a, Y>), V>>;
+/// Zero-copy borrowed 3D trilinear lookup table over caller-owned slices.
 pub type Table3Ref<'a, X, Y, Z, V> = Grid<
     (Axis<X>, Axis<Y>, Axis<Z>),
     V,
@@ -467,6 +566,7 @@ impl<A, V, const N: usize, D: PartialEq> PartialEq for Grid<A, V, N, D> {
 }
 
 impl<A, V, const N: usize, D> Grid<A, V, N, D> {
+    /// Borrow the underlying grid sample storage.
     pub fn data(&self) -> &D {
         self.inner.data()
     }
@@ -539,11 +639,21 @@ macro_rules! grid {
 
         impl<$($a: Value,)+ V: Value> Grid<($(Axis<$a>,)+), V, $n> {
             /// Supply owned samples with the final axis varying fastest.
+            ///
+            /// # Errors
+            ///
+            /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite
+            /// samples, or open periodic seams.
             pub fn new($($x: Axis<$a>,)+ values: Vec<V>) -> Result<Self, Error> {
                 Data { axes: ($($x,)+), values }.try_into()
             }
 
             /// Borrow axis knots and flattened sample values directly without copying.
+            ///
+            /// # Errors
+            ///
+            /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite
+            /// samples, or open periodic seams.
             pub fn from_slices<'a>(
                 $($x: SliceAxis<'a, $a>,)+
                 values: &'a [V],
@@ -568,11 +678,26 @@ macro_rules! grid {
                 )+)
             }
 
+            /// Interpolate the grid value at the given coordinates.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NonFinite`] if any coordinate or interpolated value is
+            /// non-finite or overflows the precision of `V`, or [`Error::Outside`] if a
+            /// coordinate lies outside its axis domain under [`Boundary::Reject`] or the
+            /// value violates the domain of `V`.
             pub fn sample(&self, $($x: $a),+) -> Result<V, Error> {
                 reconstruct_value(self.inner.sample([$($x.sample_value()),+])?)
             }
 
             /// Interpolate only the value, reusing caller-owned cell hints.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NonFinite`] if any coordinate or interpolated value is
+            /// non-finite or overflows the precision of `V`, or [`Error::Outside`] if a
+            /// coordinate lies outside its axis domain under [`Boundary::Reject`] or the
+            /// value violates the domain of `V`.
             pub fn sample_with_cursor(
                 &self,
                 $($x: $a,)+
@@ -584,6 +709,11 @@ macro_rules! grid {
             }
 
             /// Interpolate a batch of typed points into `out`, reusing a single cell cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::SampleCount`] if `points.len() != out.len()`, or any lookup
+            /// error from `sample`.
             pub fn sample_many(&self, points: &[($($a,)+)], out: &mut [V]) -> Result<(), Error> {
                 if points.len() != out.len() {
                     return Err(Error::SampleCount {
@@ -599,13 +729,27 @@ macro_rules! grid {
             }
 
             /// Return the interpolated value followed by partials in axis order.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NonFinite`] if any coordinate, interpolated value, or partial
+            /// derivative is non-finite or overflows, or [`Error::Outside`] if a coordinate
+            /// lies outside its axis domain under [`Boundary::Reject`] or the value violates
+            /// the domain of `V`.
             pub fn sample_with_gradient(
                 &self, $($x: $a),+
             ) -> Result<(V, $(Slope<$a, V>),+), Error> {
                 self.sample_with_gradient_and_cursor($($x,)+ &mut Cursor::default())
             }
 
-            /// Cache each axis interval in caller-owned storage.
+            /// Cache each axis interval in caller-owned storage while evaluating value and gradient.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NonFinite`] if any coordinate, interpolated value, or partial
+            /// derivative is non-finite or overflows, or [`Error::Outside`] if a coordinate
+            /// lies outside its axis domain under [`Boundary::Reject`] or the value violates
+            /// the domain of `V`.
             pub fn sample_with_gradient_and_cursor(
                 &self, $($x: $a,)+ cursor: &mut Cursor<$n>
             ) -> Result<(V, $(Slope<$a, V>),+), Error> {
@@ -620,6 +764,14 @@ macro_rules! grid {
                 Ok((value, $(slope(gradient[$i])?),+))
             }
 
+            /// Propagate physical input perturbations through the grid gradient.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NonFinite`] if any coordinate, interpolated value, partial
+            /// derivative, or propagated tangent is non-finite, or [`Error::Outside`] if a
+            /// coordinate lies outside its axis domain under [`Boundary::Reject`] or the
+            /// value violates the domain of `V`.
             #[cfg(feature = "autodiff")]
             pub fn sample_dual(
                 &self, $($x: Dual<$a, $a::StepQuantity>),+
@@ -687,6 +839,11 @@ impl<X: Value, Y: Value, V: Value> TryFrom<BicubicData<X, Y, V>> for BicubicGrid
 
 impl<X: Value, Y: Value, V: Value> BicubicGrid<X, Y, V> {
     /// Construct a $C^1$ shape-preserving bicubic Hermite surface using PCHIP derivatives.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite samples
+    /// or derivatives, or open periodic seams.
     pub fn new(x: Axis<X>, y: Axis<Y>, values: Vec<V>) -> Result<Self, Error> {
         BicubicData {
             axes: (x, y),
@@ -697,6 +854,11 @@ impl<X: Value, Y: Value, V: Value> BicubicGrid<X, Y, V> {
     }
 
     /// Construct a $C^2$ bicubic spline surface with the given [`SplineBoundary`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite samples
+    /// or derivatives, open periodic seams, or non-finite spline boundary slopes.
     pub fn with_spline(
         x: Axis<X>,
         y: Axis<Y>,
@@ -712,6 +874,11 @@ impl<X: Value, Y: Value, V: Value> BicubicGrid<X, Y, V> {
     }
 
     /// Borrow axis knots and flattened sample values directly and build $C^1$ PCHIP derivatives.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite samples
+    /// or derivatives, or open periodic seams.
     pub fn from_slices<'a>(
         x: SliceAxis<'a, X>,
         y: SliceAxis<'a, Y>,
@@ -729,6 +896,11 @@ impl<X: Value, Y: Value, V: Value> BicubicGrid<X, Y, V> {
     }
 
     /// Borrow axis knots and flattened sample values directly and build $C^2$ spline derivatives.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, shape overflow, mismatched sample counts, non-finite samples
+    /// or derivatives, open periodic seams, or non-finite spline boundary slopes.
     pub fn from_slices_with_spline<'a>(
         x: SliceAxis<'a, X>,
         y: SliceAxis<'a, Y>,
@@ -748,14 +920,17 @@ impl<X: Value, Y: Value, V: Value> BicubicGrid<X, Y, V> {
 }
 
 impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
+    /// Borrow the underlying 2D sample storage.
     pub fn data(&self) -> &D {
         self.inner.data()
     }
 
+    /// Return the $C^2$ [`SplineBoundary`] if built as a bicubic spline, or `None` for $C^1$ PCHIP.
     pub fn spline_boundary(&self) -> Option<SplineBoundary> {
         self.spline
     }
 
+    /// Inclusive `(min, max)` knot range for the `X` and `Y` axes.
     pub fn domains(&self) -> ((X, X), (Y, Y)) {
         let d = self.inner.domains();
         (
@@ -770,10 +945,24 @@ impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
         )
     }
 
+    /// Interpolate the surface value at `(x, y)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, `y`, or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `(x, y)` lies outside the
+    /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample(&self, x: X, y: Y) -> Result<V, Error> {
         reconstruct_value(self.inner.sample([x.sample_value(), y.sample_value()])?)
     }
 
+    /// Interpolate the surface value at `(x, y)`, reusing a 2D cell cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, `y`, or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `(x, y)` lies outside the
+    /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_cursor(&self, x: X, y: Y, cursor: &mut Cursor<2>) -> Result<V, Error> {
         reconstruct_value(
             self.inner
@@ -781,6 +970,12 @@ impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
         )
     }
 
+    /// Interpolate a batch of 2D points into `out`, reusing a single 2D cell cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `points.len() != out.len()`, or any lookup error
+    /// from [`Self::sample`].
     pub fn sample_many(&self, points: &[(X, Y)], out: &mut [V]) -> Result<(), Error> {
         if points.len() != out.len() {
             return Err(Error::SampleCount {
@@ -795,10 +990,24 @@ impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
         Ok(())
     }
 
+    /// Interpolate the surface value and analytical physical gradient `(v, ∂v/∂x, ∂v/∂y)` at `(x, y)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, `y`, the interpolated value, or either partial
+    /// derivative is non-finite or overflows, or [`Error::Outside`] if `(x, y)` lies outside
+    /// the domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_gradient(&self, x: X, y: Y) -> Result<SurfaceGradient<X, Y, V>, Error> {
         self.sample_with_gradient_and_cursor(x, y, &mut Cursor::default())
     }
 
+    /// Interpolate the surface value and analytical physical gradient at `(x, y)`, reusing a 2D cell cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, `y`, the interpolated value, or either partial
+    /// derivative is non-finite or overflows, or [`Error::Outside`] if `(x, y)` lies outside
+    /// the domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_gradient_and_cursor(
         &self,
         x: X,
@@ -815,6 +1024,13 @@ impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
         ))
     }
 
+    /// Propagate physical input perturbations through the analytical surface gradient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if any coordinate, interpolated value, partial
+    /// derivative, or propagated tangent is non-finite, or [`Error::Outside`] if `(x, y)`
+    /// lies outside the domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     #[cfg(feature = "autodiff")]
     pub fn sample_dual(
         &self,
@@ -842,6 +1058,12 @@ pub struct LogCurve<X, V> {
 }
 
 impl<X: Value, V: Value> LogCurve<X, V> {
+    /// Construct a logarithmic-axis 1D curve from an owned axis and sample values.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots, non-positive samples when
+    /// `y_scale == LogScale::Log`, mismatched counts, non-finite inputs, and open periodic seams.
     pub fn new(
         axis: Axis<X>,
         values: Vec<V>,
@@ -851,6 +1073,12 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         Self::from_slices(&axis.knots, &values, axis.boundary, y_scale, interpolation)
     }
 
+    /// Construct a logarithmic-axis 1D curve from borrowed knot and value slices.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots, non-positive samples when
+    /// `y_scale == LogScale::Log`, mismatched counts, non-finite inputs, and open periodic seams.
     pub fn from_slices(
         knots: &[X],
         values: &[V],
@@ -872,6 +1100,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         })
     }
 
+    /// Inclusive `(min, max)` domain of the positive independent axis.
     pub fn domain(&self) -> (X, X) {
         let (lo, hi) = self.inner.domain();
         (
@@ -880,24 +1109,46 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         )
     }
 
+    /// Scaling mode used for the ordinate ([`LogScale::Linear`] or [`LogScale::Log`]).
     #[inline]
     pub fn y_scale(&self) -> LogScale {
         self.inner.y_scale()
     }
 
+    /// Interpolation mode used in transformed coordinates.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
         self.inner.interpolation()
     }
 
+    /// Interpolate the curve value at a positive coordinate `x`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `x` is non-positive,
+    /// lies outside the domain under [`Boundary::Reject`], or the value violates the domain of `V`.
     pub fn sample(&self, x: X) -> Result<V, Error> {
         reconstruct_value(self.inner.sample(x.sample_value())?)
     }
 
+    /// Interpolate the curve value at a positive coordinate `x`, reusing a segment cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or the interpolated value is non-finite or
+    /// overflows the precision of `V`, or [`Error::Outside`] if `x` is non-positive,
+    /// lies outside the domain under [`Boundary::Reject`], or the value violates the domain of `V`.
     pub fn sample_with_cursor(&self, x: X, cursor: &mut Cursor) -> Result<V, Error> {
         reconstruct_value(self.inner.sample_with_cursor(x.sample_value(), cursor)?)
     }
 
+    /// Interpolate a batch of positive coordinates into `out`, reusing a single cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error
+    /// from [`Self::sample`].
     pub fn sample_many(&self, xs: &[X], out: &mut [V]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {
@@ -912,6 +1163,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         Ok(())
     }
 
+    /// Return all ascending coordinates inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn crossings(&self, target: V) -> Vec<X> {
         self.inner
@@ -921,6 +1173,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
             .collect()
     }
 
+    /// Return the smallest coordinate inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn first_crossing(&self, target: V) -> Option<X> {
         self.inner
@@ -941,6 +1194,12 @@ pub struct ComplexCurve<X, V> {
 
 #[cfg(feature = "complex")]
 impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
+    /// Construct a complex-valued 1D curve from an owned axis and complex sample values.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots when `x_scale == LogScale::Log`,
+    /// mismatched counts, non-finite samples, and open periodic seams.
     pub fn new(
         axis: Axis<X>,
         values: &[thaum::Complex<V>],
@@ -958,6 +1217,12 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         )
     }
 
+    /// Construct a complex-valued 1D curve from borrowed knot and complex sample slices.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots when `x_scale == LogScale::Log`,
+    /// mismatched counts, non-finite samples, and open periodic seams.
     pub fn from_slices(
         knots: &[X],
         values: &[thaum::Complex<V>],
@@ -984,6 +1249,7 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         })
     }
 
+    /// Inclusive `(min, max)` domain of the independent axis.
     pub fn domain(&self) -> (X, X) {
         let (lo, hi) = self.inner.domain();
         (
@@ -992,26 +1258,43 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         )
     }
 
+    /// Scaling mode of the independent axis ([`LogScale::Linear`] or [`LogScale::Log`]).
     #[inline]
     pub fn x_scale(&self) -> LogScale {
         self.inner.x_scale()
     }
 
+    /// Complex coordinate representation ([`ComplexInterpolation::Cartesian`] or [`ComplexInterpolation::Polar`]).
     #[inline]
     pub fn representation(&self) -> ComplexInterpolation {
         self.inner.representation()
     }
 
+    /// Underlying scalar interpolation mode.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
         self.inner.interpolation()
     }
 
+    /// Interpolate the complex value at `x`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or either interpolated component is non-finite,
+    /// or [`Error::Outside`] if `x` is non-positive on a logarithmic axis or lies outside
+    /// the domain under [`Boundary::Reject`].
     pub fn sample(&self, x: X) -> Result<thaum::Complex<V>, Error> {
         let z = self.inner.sample(x.sample_value())?;
         Ok(thaum::Complex::new(V::from_si(z.re), V::from_si(z.im)))
     }
 
+    /// Interpolate the complex value at `x`, reusing a segment cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x` or either interpolated component is non-finite,
+    /// or [`Error::Outside`] if `x` is non-positive on a logarithmic axis or lies outside
+    /// the domain under [`Boundary::Reject`].
     pub fn sample_with_cursor(
         &self,
         x: X,
@@ -1021,6 +1304,12 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         Ok(thaum::Complex::new(V::from_si(z.re), V::from_si(z.im)))
     }
 
+    /// Interpolate a batch of coordinates into `out`, reusing a single cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error
+    /// from [`Self::sample`].
     pub fn sample_many(&self, xs: &[X], out: &mut [thaum::Complex<V>]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {

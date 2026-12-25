@@ -36,21 +36,25 @@ impl<F: RealScalar> Quantity<kinds::Angle, F> {
     /// One full turn (`2π` radians or `360°`).
     pub const TAU: Self = Self::from_repr(F::TAU);
 
+    /// Sine of this angle.
     #[inline]
     pub fn sin(self) -> Number<F> {
         Number::from_inner(Elementary::sin(self.0))
     }
 
+    /// Cosine of this angle.
     #[inline]
     pub fn cos(self) -> Number<F> {
         Number::from_inner(Elementary::cos(self.0))
     }
 
+    /// Tangent of this angle.
     #[inline]
     pub fn tan(self) -> Number<F> {
         Number::from_inner(Elementary::tan(self.0))
     }
 
+    /// Simultaneous sine and cosine `(sin(self), cos(self))` of this angle.
     #[inline]
     pub fn sin_cos(self) -> (Number<F>, Number<F>) {
         let (sin, cos) = Elementary::sin_cos(self.0);

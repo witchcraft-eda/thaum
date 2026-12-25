@@ -48,6 +48,10 @@ impl<R: Copy> GaugePressure<R> {
 
 impl<F: RealScalar> AbsolutePressure<F> {
     /// Construct an absolute pressure, requiring a finite nonnegative value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if `p` is negative, `NaN`, or infinite.
     #[inline]
     pub fn new(p: Quantity<kinds::Pressure, F>) -> Result<Self, PressureError> {
         if p.is_finite() && p.0 >= F::ZERO {
@@ -70,6 +74,10 @@ impl<F: RealScalar> AbsolutePressure<F> {
     }
 
     /// Apply a signed pressure difference, rejecting negative or non-finite results.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if the resulting pressure is negative, `NaN`, or infinite.
     #[inline]
     pub fn checked_add(
         self,
@@ -110,6 +118,10 @@ impl<F: RealScalar> AbsolutePressure<F> {
     }
 
     /// Check explicit bounds of the same referenced pressure type.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RangeError` if `self` is `NaN` or lies outside `range`.
     pub fn ensure_within(
         self,
         range: impl RangeBounds<Self>,
@@ -139,6 +151,10 @@ impl<R: Sub<Output = R>> Sub for AbsolutePressure<R> {
 
 impl<F: RealScalar> GaugePressure<F> {
     /// Construct a gauge pressure, requiring a finite value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if `p` is `NaN` or infinite.
     #[inline]
     pub fn new(p: Quantity<kinds::Pressure, F>) -> Result<Self, PressureError> {
         if p.is_finite() {
@@ -155,6 +171,10 @@ impl<F: RealScalar> GaugePressure<F> {
     }
 
     /// Combine with an absolute ambient `reference` to produce an absolute pressure.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if `self + reference` is negative, `NaN`, or infinite.
     #[inline]
     pub fn absolute(
         self,
@@ -195,6 +215,10 @@ impl<F: RealScalar> GaugePressure<F> {
     }
 
     /// Check explicit bounds of the same referenced pressure type.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RangeError` if `self` is `NaN` or lies outside `range`.
     pub fn ensure_within(
         self,
         range: impl RangeBounds<Self>,
@@ -242,12 +266,20 @@ impl<R: Sub<Output = R>> Sub<Quantity<kinds::PressureDifference, R>> for GaugePr
 
 impl<F: RealScalar> Quantity<kinds::Pressure, F> {
     /// Interpret this pressure as referenced to vacuum (must be finite and nonnegative).
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if `self` is negative, `NaN`, or infinite.
     #[inline]
     pub fn absolute(self) -> Result<AbsolutePressure<F>, PressureError> {
         AbsolutePressure::new(self)
     }
 
     /// Interpret this pressure as a gauge reading (must be finite).
+    ///
+    /// # Errors
+    ///
+    /// Returns `PressureError` if `self` is `NaN` or infinite.
     #[inline]
     pub fn gauge(self) -> Result<GaugePressure<F>, PressureError> {
         GaugePressure::new(self)

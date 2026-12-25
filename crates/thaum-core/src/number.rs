@@ -53,6 +53,7 @@ use crate::{One, Zero};
 pub struct Number<R>(pub(crate) R);
 
 impl<R> Number<R> {
+    /// Wrap a backing scalar or differentiable value as a dimensionless [`Number`].
     pub const fn from_inner(value: R) -> Self {
         Self(value)
     }
@@ -65,10 +66,12 @@ impl<R> Number<R> {
 }
 
 impl<R: Zero> Number<R> {
+    /// Additive identity (`0`).
     pub const ZERO: Self = <Self as Zero>::ZERO;
 }
 
 impl<R: One + PartialEq> Number<R> {
+    /// Multiplicative identity (`1`).
     pub const ONE: Self = <Self as One>::ONE;
 }
 
@@ -304,38 +307,47 @@ macro_rules! ordinary {
         }
 
         impl Number<$scalar> {
+            /// Raw transmutation to the underlying IEEE-754 bit pattern.
             #[inline]
             pub const fn to_bits(self) -> $bits {
                 self.0.to_bits()
             }
+            /// Raw transmutation from an IEEE-754 bit pattern.
             #[inline]
             pub const fn from_bits(bits: $bits) -> Self {
                 Self(<$scalar>::from_bits(bits))
             }
+            /// Return `true` if `self` and `other` have identical IEEE-754 bit patterns.
             #[inline]
             pub const fn bits_eq(self, other: Self) -> bool {
                 self.0.to_bits() == other.0.to_bits()
             }
+            /// Absolute value.
             #[inline]
             pub fn abs(self) -> Self {
                 Self(Magnitude::abs(self.0))
             }
+            /// Sign of the number (`1.0`, `-1.0`, or `NaN`).
             #[inline]
             pub fn signum(self) -> Self {
                 Self(Float::signum(self.0))
             }
+            /// Return the minimum of `self` and `other`.
             #[inline]
             pub fn min(self, other: Self) -> Self {
                 Self(Float::min(self.0, other.0))
             }
+            /// Return the maximum of `self` and `other`.
             #[inline]
             pub fn max(self, other: Self) -> Self {
                 Self(Float::max(self.0, other.0))
             }
+            /// Restrict `self` to the inclusive range `[lower, upper]`.
             #[inline]
             pub fn clamp(self, lower: Self, upper: Self) -> Self {
                 Self(Float::clamp(self.0, lower.0, upper.0))
             }
+            /// Restrict `self` to `[lower, upper]`, returning `None` if `lower > upper` or unordered.
             #[inline]
             pub fn try_clamp(self, lower: Self, upper: Self) -> Option<Self> {
                 if lower <= upper {
@@ -344,150 +356,187 @@ macro_rules! ordinary {
                     None
                 }
             }
+            /// Largest integer less than or equal to `self`.
             #[inline]
             pub fn floor(self) -> Self {
                 Self(Float::floor(self.0))
             }
+            /// Smallest integer greater than or equal to `self`.
             #[inline]
             pub fn ceil(self) -> Self {
                 Self(Float::ceil(self.0))
             }
+            /// Nearest integer, rounding half-way cases away from zero.
             #[inline]
             pub fn round(self) -> Self {
                 Self(Float::round(self.0))
             }
+            /// Integer part of `self`, discarding the fractional part.
             #[inline]
             pub fn trunc(self) -> Self {
                 Self(Float::trunc(self.0))
             }
+            /// Fractional part of `self`.
             #[inline]
             pub fn fract(self) -> Self {
                 Self(Float::fract(self.0))
             }
+            /// Multiplicative inverse (`1 / self`).
             #[inline]
             pub fn recip(self) -> Self {
                 Self(Elementary::recip(self.0))
             }
+            /// Euclidean distance `sqrt(self^2 + other^2)` without undue overflow or underflow.
             #[inline]
             pub fn hypot(self, other: Self) -> Self {
                 Self(Float::hypot(self.0, other.0))
             }
+            /// Square root.
             #[inline]
             pub fn sqrt(self) -> Self {
                 Self(Elementary::sqrt(self.0))
             }
+            /// Cube root.
             #[inline]
             pub fn cbrt(self) -> Self {
                 Self(Elementary::cbrt(self.0))
             }
+            /// Natural exponential (`e^self`).
             #[inline]
             pub fn exp(self) -> Self {
                 Self(Elementary::exp(self.0))
             }
+            /// Base-2 exponential (`2^self`).
             #[inline]
             pub fn exp2(self) -> Self {
                 Self(Elementary::exp2(self.0))
             }
+            /// Accurate `e^self - 1` for values near zero.
             #[inline]
             pub fn exp_m1(self) -> Self {
                 Self(Elementary::exp_m1(self.0))
             }
+            /// Natural logarithm.
             #[inline]
             pub fn ln(self) -> Self {
                 Self(Elementary::ln(self.0))
             }
+            /// Accurate `ln(1 + self)` for values near zero.
             #[inline]
             pub fn ln_1p(self) -> Self {
                 Self(Elementary::ln_1p(self.0))
             }
+            /// Base-2 logarithm.
             #[inline]
             pub fn log2(self) -> Self {
                 Self(Elementary::log2(self.0))
             }
+            /// Base-10 logarithm.
             #[inline]
             pub fn log10(self) -> Self {
                 Self(Elementary::log10(self.0))
             }
+            /// Raise `self` to an integer power.
             #[inline]
             pub fn powi(self, exponent: i32) -> Self {
                 Self(Elementary::powi(self.0, exponent))
             }
+            /// Raise `self` to a floating-point power.
             #[inline]
             pub fn powf(self, exponent: Self) -> Self {
                 Self(Elementary::powf(self.0, exponent.0))
             }
+            /// Sine (argument in radians).
             #[inline]
             pub fn sin(self) -> Self {
                 Self(Elementary::sin(self.0))
             }
+            /// Cosine (argument in radians).
             #[inline]
             pub fn cos(self) -> Self {
                 Self(Elementary::cos(self.0))
             }
+            /// Tangent (argument in radians).
             #[inline]
             pub fn tan(self) -> Self {
                 Self(Elementary::tan(self.0))
             }
+            /// Arcsine, returning radians in `[-pi/2, pi/2]`.
             #[inline]
             pub fn asin(self) -> Self {
                 Self(Elementary::asin(self.0))
             }
+            /// Arccosine, returning radians in `[0, pi]`.
             #[inline]
             pub fn acos(self) -> Self {
                 Self(Elementary::acos(self.0))
             }
+            /// Arctangent, returning radians in `[-pi/2, pi/2]`.
             #[inline]
             pub fn atan(self) -> Self {
                 Self(Elementary::atan(self.0))
             }
+            /// Four-quadrant arctangent of `self` (`y`) and `x`, returning radians in `[-pi, pi]`.
             #[inline]
             pub fn atan2(self, x: Self) -> Self {
                 Self(Float::atan2(self.0, x.0))
             }
+            /// Hyperbolic sine.
             #[inline]
             pub fn sinh(self) -> Self {
                 Self(Elementary::sinh(self.0))
             }
+            /// Hyperbolic cosine.
             #[inline]
             pub fn cosh(self) -> Self {
                 Self(Elementary::cosh(self.0))
             }
+            /// Hyperbolic tangent.
             #[inline]
             pub fn tanh(self) -> Self {
                 Self(Elementary::tanh(self.0))
             }
+            /// Inverse hyperbolic sine.
             #[inline]
             pub fn asinh(self) -> Self {
                 Self(Elementary::asinh(self.0))
             }
+            /// Inverse hyperbolic cosine.
             #[inline]
             pub fn acosh(self) -> Self {
                 Self(Elementary::acosh(self.0))
             }
+            /// Inverse hyperbolic tangent.
             #[inline]
             pub fn atanh(self) -> Self {
                 Self(Elementary::atanh(self.0))
             }
+            /// Return `true` if `self` is neither infinite nor `NaN`.
             #[inline]
             pub fn is_finite(self) -> bool {
                 self.0.is_finite()
             }
+            /// Return `true` if `self` is `NaN`.
             #[inline]
             pub fn is_nan(self) -> bool {
                 self.0.is_nan()
             }
+            /// Return `true` if `self` is positive or negative infinity.
             #[inline]
             pub fn is_infinite(self) -> bool {
                 self.0.is_infinite()
             }
+            /// Return `true` if `self` is strictly greater than zero.
             #[inline]
             pub fn is_positive(self) -> bool {
                 self.0 > 0.0
             }
+            /// Return `true` if `self` is greater than or equal to zero.
             #[inline]
             pub fn is_non_negative(self) -> bool {
                 self.0 >= 0.0
             }
+            /// Return `true` if `self` is strictly less than zero.
             #[inline]
             pub fn is_negative(self) -> bool {
                 self.0 < 0.0

@@ -125,31 +125,33 @@ fn state_space_macro_supports_temperature_and_autodiff() {
     );
 
     // Family-generic physics model over state_space! + autodiff::linearize_state
-    fn thermal_model<Q: thaum::QuantityFamily>(s: ThermalCircuit<Q>) -> ThermalCircuit<Q> {
-        let gain = Q::constant(2.0 * volt / delta_kelvin);
-        let dt = s.temp - Q::constant(celsius.at(25.0));
-        ThermalCircuit {
-            temp: s.temp + dt,
-            v: s.v + gain * dt,
+    {
+        fn thermal_model<Q: thaum::QuantityFamily>(s: ThermalCircuit<Q>) -> ThermalCircuit<Q> {
+            let gain = Q::constant(2.0 * volt / delta_kelvin);
+            let dt = s.temp - Q::constant(celsius.at(25.0));
+            ThermalCircuit {
+                temp: s.temp + dt,
+                v: s.v + gain * dt,
+            }
         }
-    }
 
-    let lin = thaum_autodiff::linearize_state(thermal_model, s).unwrap();
-    let d_out: ThermalDelta = lin.jacobian
-        * ThermalDelta {
-            temp: 1.0 * delta_kelvin,
-            v: 0.5 * volt,
-        };
-    assert_close!(
-        d_out.temp,
-        2.0 * delta_kelvin,
-        Tolerance::from_absolute(1e-12 * delta_kelvin).unwrap()
-    );
-    assert_close!(
-        d_out.v,
-        2.5 * volt,
-        Tolerance::from_absolute(1e-12 * volt).unwrap()
-    );
+        let lin = thaum_autodiff::linearize_state(thermal_model, s).unwrap();
+        let d_out: ThermalDelta = lin.jacobian
+            * ThermalDelta {
+                temp: 1.0 * delta_kelvin,
+                v: 0.5 * volt,
+            };
+        assert_close!(
+            d_out.temp,
+            2.0 * delta_kelvin,
+            Tolerance::from_absolute(1e-12 * delta_kelvin).unwrap()
+        );
+        assert_close!(
+            d_out.v,
+            2.5 * volt,
+            Tolerance::from_absolute(1e-12 * volt).unwrap()
+        );
+    }
 }
 
 #[test]

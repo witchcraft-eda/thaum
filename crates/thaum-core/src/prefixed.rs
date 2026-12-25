@@ -34,12 +34,6 @@ pub(crate) fn shortest_exact_scaled(
     approx: f64,
     to_si: impl Fn(f64) -> f64,
 ) -> Option<f64> {
-    if !approx.is_finite() {
-        return None;
-    }
-    let up1 = approx.next_up();
-    let dn1 = approx.next_down();
-    let candidates = [approx, up1, dn1, up1.next_up(), dn1.next_down()];
     // Most samples have one round-tripping candidate. Only compare decimal
     // lengths when there is a choice, without allocating formatted strings.
     fn decimal_len(value: f64) -> usize {
@@ -55,6 +49,14 @@ pub(crate) fn shortest_exact_scaled(
         write!(count, "{value}").expect("infallible counter");
         count.0
     }
+
+    if !approx.is_finite() {
+        return None;
+    }
+
+    let up1 = approx.next_up();
+    let dn1 = approx.next_down();
+    let candidates = [approx, up1, dn1, up1.next_up(), dn1.next_down()];
 
     let mut best = None;
     let mut best_len = None;
@@ -188,6 +190,9 @@ pub fn select_ascii_prefix_exact_f32(si_value: f32) -> (f32, &'static str, i8) {
 
 /// Format a finite `f32` SI scalar with a lossless ASCII prefix where the symbol accepts one,
 /// keeping compact `f32` decimal digits instead of `f64`-widened noise.
+///
+/// # Errors
+/// Returns an error message if `si_value` is not finite.
 #[cfg(feature = "alloc")]
 pub fn format_ascii_prefixed_f32(si_value: f32, base_unit: &str) -> Result<String, &'static str> {
     if !si_value.is_finite() {
@@ -244,6 +249,9 @@ pub fn select_ascii_prefix_exact(si_value: f64) -> (f64, &'static str, i8) {
 
 /// Format a finite SI scalar with a lossless ASCII prefix where the symbol
 /// accepts one. Powers, compound units and `kg` retain the unscaled SI value.
+///
+/// # Errors
+/// Returns an error message if `si_value` is not finite.
 #[cfg(feature = "alloc")]
 pub fn format_ascii_prefixed(si_value: f64, base_unit: &str) -> Result<String, &'static str> {
     if !si_value.is_finite() {
@@ -267,18 +275,34 @@ pub trait PrefixedUnit: Sized + Copy + 'static {
     /// Human-readable quantity label for diagnostics.
     const LABEL: &'static str;
 
+    /// Convert this quantity to its canonical SI value as `f64`.
     fn to_si_f64(self) -> f64;
+
+    /// Construct this quantity from a canonical SI `f64` value.
     fn from_si_f64(si: f64) -> Self;
+
+    /// Return the eight SI base dimension exponents (length, amount, time, mass, temperature,
+    /// current, angle, luminous intensity).
     fn dimension_exponents() -> [i16; 8];
+
     /// The same nominal kind identifies both storage precisions.
     #[doc(hidden)]
     fn wire_kind() -> core::any::TypeId {
         core::any::TypeId::of::<Self>()
     }
+
+    /// Parse a wire-formatted quantity string into this typed quantity.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` cannot be parsed, has an incompatible dimension
+    /// or nominal kind, or represents a value outside the representable range.
     fn parse_wire(text: &str) -> Result<Self, ParseQuantityError>;
 
     /// Format as a compact ASCII explicit-unit string, auto-selecting an engineering prefix when
     /// [`Self::WIRE_PREFIXABLE`] is true.
+    ///
+    /// # Errors
+    /// Returns an error message if the quantity's canonical SI value is not finite.
     fn format_wire(self) -> Result<String, &'static str> {
         let si = self.to_si_f64();
         if !si.is_finite() {
@@ -300,21 +324,30 @@ macro_rules! quantity_kinds {
         /// Nominal physical quantity carried by a measurement column.
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
         #[non_exhaustive]
-        pub enum QuantityKind { $($kind,)+ }
+        pub enum QuantityKind {
+            $(
+                #[doc = concat!("Nominal quantity kind `", $name, "`.")]
+                $kind,
+            )+
+        }
 
         impl QuantityKind {
+            /// Return the canonical `snake_case` identifier for this quantity kind.
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$kind => $name,)+ }
             }
 
+            /// Look up a quantity kind by its canonical identifier.
             pub fn from_name(name: &str) -> Option<Self> {
                 match name { $($name => Some(Self::$kind),)+ _ => None }
             }
 
+            /// Return the [`QuantityKind`] corresponding to a [`crate::RuntimeQuantity`] type, if registered.
             pub fn of<Q: crate::RuntimeQuantity>() -> Option<Self> {
                 Self::lookup(Q::runtime_kind())
             }
 
+            /// Return the [`QuantityKind`] corresponding to a linear [`PrefixedUnit`] type, if registered.
             pub fn of_linear<Q: PrefixedUnit>() -> Option<Self> {
                 Self::lookup(Q::wire_kind())
             }

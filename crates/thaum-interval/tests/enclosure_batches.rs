@@ -120,8 +120,7 @@ macro_rules! precision {
                 );
                 assert!(!Enclosure::<$f>::empty().is_zero());
                 assert!(Enclosure::<$f>::zero().is_zero());
-                const ZERO: Enclosure<$f> = Enclosure::ZERO;
-                same(ZERO, p(0.0));
+                same(Enclosure::<$f>::ZERO, p(0.0));
             }
             #[test]
             fn matrix_views_preserve_gaps_transposes_and_zero_depth() {

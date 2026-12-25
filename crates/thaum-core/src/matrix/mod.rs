@@ -82,7 +82,9 @@ pub struct Matrix<Q, const ROWS: usize, const COLS: usize> {
     rows: [[Q; COLS]; ROWS],
 }
 
+/// A 2×2 uniform-quantity matrix.
 pub type Matrix2<Q> = Matrix<Q, 2, 2>;
+/// A 3×3 uniform-quantity matrix.
 pub type Matrix3<Q> = Matrix<Q, 3, 3>;
 
 type SquareLu<F, const N: usize> = crate::solver::Lu<[[F; N]; N], [F; N], [usize; N]>;
@@ -97,18 +99,22 @@ pub struct MatrixFactorization<Q: Coordinate, const N: usize> {
 }
 
 impl<Q, const R: usize, const C: usize> Matrix<Q, R, C> {
+    /// Construct a matrix from row-major arrays.
     pub const fn from_array(rows: [[Q; C]; R]) -> Self {
         Self { rows }
     }
 
+    /// Unwrap the matrix into its underlying row-major arrays.
     pub fn into_array(self) -> [[Q; C]; R] {
         self.rows
     }
 
+    /// Borrow the underlying row-major arrays.
     pub fn as_array(&self) -> &[[Q; C]; R] {
         &self.rows
     }
 
+    /// Mutably borrow the underlying row-major arrays.
     pub fn as_mut_array(&mut self) -> &mut [[Q; C]; R] {
         &mut self.rows
     }
@@ -126,12 +132,14 @@ impl<Q, const R: usize, const C: usize> Matrix<Q, R, C> {
             .expect("fixed shape")
     }
 
+    /// Apply `f` to every entry, returning a matrix with the same shape.
     pub fn map<T>(self, mut f: impl FnMut(Q) -> T) -> Matrix<T, R, C> {
         Matrix::from_array(self.rows.map(|row| row.map(&mut f)))
     }
 }
 
 impl<Q: Copy, const R: usize, const C: usize> Matrix<Q, R, C> {
+    /// Return the transposed matrix with rows and columns swapped.
     pub fn transpose(self) -> Matrix<Q, C, R> {
         Matrix::from_array(std::array::from_fn(|r| {
             std::array::from_fn(|c| self.rows[c][r])
@@ -174,6 +182,7 @@ impl<Q, const R: usize, const C: usize> IndexMut<(usize, usize)> for Matrix<Q, R
 }
 
 impl<Q: Coordinate, const R: usize, const C: usize> Matrix<Q, R, C> {
+    /// Extract all entries in a compatible measurement unit.
     pub fn in_unit<S: crate::UnitSpec>(self, unit: Unit<Q, S>) -> Matrix<Q::Scalar, R, C>
     where
         Q: Div<Unit<Q, S>>,
@@ -184,6 +193,14 @@ impl<Q: Coordinate, const R: usize, const C: usize> Matrix<Q, R, C> {
 }
 
 impl<Q: Coordinate, const N: usize> Matrix<Q, N, N> {
+    /// Compute an equilibrated partial-pivoting LU factorization of this square matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolveError::NonFinite` if any entry is `NaN` or infinite,
+    /// `SolveError::Singular` if the matrix is singular or numerically singular,
+    /// or `SolveError::OutOfRange` if intermediate scaling exceeds the backing
+    /// float's representable range.
     pub fn factorize(self) -> Result<MatrixFactorization<Q, N>, SolveError> {
         Ok(MatrixFactorization {
             factorization: crate::solver::Lu::factorize(
@@ -196,6 +213,12 @@ impl<Q: Coordinate, const N: usize> Matrix<Q, N, N> {
     }
 
     /// Solve using the registered relationship `coefficient * unknown = rhs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolveError` if factorization or back-substitution fails (for
+    /// example `SolveError::Singular`, `SolveError::NonFinite`,
+    /// `SolveError::OutOfRange`, or `SolveError::Inaccurate`).
     pub fn solve<T>(self, rhs: Vector<T, N>) -> Result<Vector<<T as Div<Q>>::Output, N>, SolveError>
     where
         Q::Scalar: crate::RealScalar,
@@ -208,6 +231,14 @@ impl<Q: Coordinate, const N: usize> Matrix<Q, N, N> {
 }
 
 impl<Q: Coordinate, const N: usize> MatrixFactorization<Q, N> {
+    /// Solve `coefficient * unknown = rhs` using this precomputed LU factorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolveError::NonFinite` if `rhs` or an intermediate value is
+    /// non-finite, `SolveError::OutOfRange` if scaling or the solution exceeds
+    /// the representable range, or `SolveError::Inaccurate` if the solution fails
+    /// the componentwise backward-error check.
     pub fn solve<T>(
         &self,
         rhs: Vector<T, N>,

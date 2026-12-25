@@ -49,16 +49,27 @@ impl KrawczykScalar for f64 {}
 /// Failures when attempting to compute a certified interval linear system enclosure.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EnclosureSolveError {
+    /// The coefficient matrix was not square or did not match the right-hand side length.
     #[error("interval matrix shape {matrix:?} is incompatible with {rhs} right-hand side entries")]
-    DimensionMismatch { matrix: (usize, usize), rhs: usize },
+    DimensionMismatch {
+        /// Shape `(rows, cols)` of the interval coefficient matrix.
+        matrix: (usize, usize),
+        /// Number of entries in the right-hand side vector.
+        rhs: usize,
+    },
+    /// At least one entry in `[A]` or `[b]` was empty.
     #[error("interval linear system contains an empty enclosure")]
     EmptyInput,
+    /// At least one entry in `[A]` or `[b]` was unbounded.
     #[error("interval linear system contains an unbounded enclosure")]
     UnboundedInput,
+    /// Midpoint factorization or Krawczyk contraction failed to certify solution containment.
     #[error("Krawczyk contraction failed to certify nonsingularity and solution containment")]
     ContractionFailed,
+    /// Shape validation or buffer allocation failed.
     #[error(transparent)]
     Shape(#[from] thaum::ShapeError),
+    /// Scratch workspace for the dense midpoint LU factorization could not be allocated.
     #[error("unable to allocate factorization scratch space")]
     ScratchAllocation,
 }
@@ -107,6 +118,15 @@ const POST_VERIFICATION_REFINEMENTS: usize = 2;
 /// assert!(v[1].contains(1.2 * volt));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Errors
+///
+/// Returns [`EnclosureSolveError::DimensionMismatch`] if `a` is not square or does not match
+/// `b`, [`EnclosureSolveError::EmptyInput`] or [`EnclosureSolveError::UnboundedInput`] if any
+/// entry of `a` or `b` is empty or unbounded, [`EnclosureSolveError::ContractionFailed`] if
+/// verification fails to certify nonsingularity and containment, or
+/// [`EnclosureSolveError::Shape`] / [`EnclosureSolveError::ScratchAllocation`] if workspace
+/// allocation fails.
 pub fn krawczyk_solve<A, B>(
     a: MatrixView<'_, Enclosure<A>>,
     b: VectorView<'_, Enclosure<B>>,
@@ -129,6 +149,15 @@ where
 
 /// Variant of [`krawczyk_solve`] accepting an explicit `gemmstone` [`Executor`](gemmstone_core::Executor)
 /// for the dense midpoint LU factorization and multi-RHS inverse preconditioning step.
+///
+/// # Errors
+///
+/// Returns [`EnclosureSolveError::DimensionMismatch`] if `a` is not square or does not match
+/// `b`, [`EnclosureSolveError::EmptyInput`] or [`EnclosureSolveError::UnboundedInput`] if any
+/// entry of `a` or `b` is empty or unbounded, [`EnclosureSolveError::ContractionFailed`] if
+/// verification fails to certify nonsingularity and containment, or
+/// [`EnclosureSolveError::Shape`] / [`EnclosureSolveError::ScratchAllocation`] if workspace
+/// allocation fails.
 pub fn krawczyk_solve_with_exec<A, B>(
     a: MatrixView<'_, Enclosure<A>>,
     b: VectorView<'_, Enclosure<B>>,
@@ -184,6 +213,14 @@ where
 }
 
 /// Fixed-size `N × N` wrapper around [`krawczyk_solve`] for stack-sized [`Matrix`] and [`Vector`].
+///
+/// # Errors
+///
+/// Returns [`EnclosureSolveError::EmptyInput`] or [`EnclosureSolveError::UnboundedInput`] if
+/// any entry of `a` or `b` is empty or unbounded, [`EnclosureSolveError::ContractionFailed`]
+/// if verification fails to certify nonsingularity and containment, or
+/// [`EnclosureSolveError::Shape`] / [`EnclosureSolveError::ScratchAllocation`] if workspace
+/// allocation fails.
 pub fn krawczyk_solve_fixed<A, B, const N: usize>(
     a: &Matrix<Enclosure<A>, N, N>,
     b: &Vector<Enclosure<B>, N>,

@@ -11,53 +11,64 @@ use thaum::{FloatClassification, ParseQuantityError, Ppm, Zero};
 pub struct TempCoPpm(f64);
 
 impl TempCoPpm {
+    /// Zero temperature coefficient (`0 ppm/degC`).
     pub const ZERO: Self = Self(0.0);
 
+    /// Construct from a temperature coefficient in `ppm/degC` (equivalently `ppm/K`).
     #[inline]
     pub const fn new(ppm_per_deg_c: f64) -> Self {
         Self(ppm_per_deg_c)
     }
 
+    /// Construct from an `f32` value in `ppm/degC`, widening to `f64`.
     #[inline]
     pub const fn from_f32(ppm_per_deg_c: f32) -> Self {
         Self(ppm_per_deg_c as f64)
     }
 
+    /// Return the temperature coefficient in `ppm/degC`.
     #[inline]
     pub const fn value(self) -> f64 {
         self.0
     }
 
+    /// Return the temperature coefficient in `ppm/degC`, narrowed to `f32`.
     #[inline]
     pub const fn to_f32(self) -> f32 {
         self.0 as f32
     }
 
+    /// Convert from an [`InverseTemperature`] (`1/K`), scaling by `1e6`.
     #[inline]
     pub fn from_inverse_temperature(inv_t: InverseTemperature) -> Self {
         Self(inv_t.in_unit(reciprocal_kelvin) * 1e6)
     }
 
+    /// Convert to an [`InverseTemperature`] (`1/K`), dividing by `1e6`.
     #[inline]
     pub fn to_inverse_temperature(self) -> InverseTemperature {
         (self.0 / 1e6) * reciprocal_kelvin
     }
 
+    /// Return `true` if the underlying value is neither infinite nor `NaN`.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.is_finite()
     }
 
+    /// Return the absolute value of `self`.
     #[inline]
     pub fn abs(self) -> Self {
         Self(self.0.abs())
     }
 
+    /// Return the minimum of `self` and `other`, following [`f64::min`] semantics.
     #[inline]
     pub fn min(self, other: Self) -> Self {
         Self(self.0.min(other.0))
     }
 
+    /// Return the maximum of `self` and `other`, following [`f64::max`] semantics.
     #[inline]
     pub fn max(self, other: Self) -> Self {
         Self(self.0.max(other.0))

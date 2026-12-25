@@ -10,10 +10,20 @@ pub struct IntegerGrid {
 }
 
 impl IntegerGrid {
+    /// Construct a zero-origin integer grid with positive spacing `step`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidStep`] if `step <= 0`.
     pub fn new(step: i64) -> Result<Self, GridError> {
         Self::with_origin(0, step)
     }
 
+    /// Construct an integer grid starting at `origin` with positive spacing `step`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidStep`] if `step <= 0`.
     pub fn with_origin(origin: i64, step: i64) -> Result<Self, GridError> {
         if step <= 0 {
             return Err(GridError::InvalidStep);
@@ -21,23 +31,40 @@ impl IntegerGrid {
         Ok(Self { origin, step })
     }
 
+    /// Coordinate corresponding to tick zero.
     pub fn origin(self) -> i64 {
         self.origin
     }
 
+    /// Positive spacing between adjacent ticks.
     pub fn step(self) -> i64 {
         self.step
     }
 
+    /// Compute the coordinate for `tick` (`origin + tick * step`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the resulting coordinate overflows `i64`.
     pub fn from_ticks(self, tick: i64) -> Result<i64, GridError> {
         let value = i128::from(tick) * i128::from(self.step) + i128::from(self.origin);
         i64::try_from(value).map_err(|_| GridError::IntegerOverflow)
     }
 
+    /// Map `value` to the nearest tick index using [`Rounding::Nearest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the resulting tick index overflows `i64`.
     pub fn to_ticks(self, value: i64) -> Result<i64, GridError> {
         self.to_ticks_with(value, Rounding::Nearest)
     }
 
+    /// Map `value` to a signed tick index using the specified `rounding` mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the resulting tick index overflows `i64`.
     pub fn to_ticks_with(self, value: i64, rounding: Rounding) -> Result<i64, GridError> {
         let offset = i128::from(value) - i128::from(self.origin);
         let width = i128::from(self.step);
@@ -62,15 +89,29 @@ impl IntegerGrid {
         i64::try_from(tick).map_err(|_| GridError::IntegerOverflow)
     }
 
+    /// Snap `value` to the nearest grid point using [`Rounding::Nearest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the intermediate tick or snapped coordinate overflows `i64`.
     pub fn round(self, value: i64) -> Result<i64, GridError> {
         self.round_with(value, Rounding::Nearest)
     }
 
+    /// Snap `value` to a grid point using the specified `rounding` mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the intermediate tick or snapped coordinate overflows `i64`.
     pub fn round_with(self, value: i64, rounding: Rounding) -> Result<i64, GridError> {
         self.from_ticks(self.to_ticks_with(value, rounding)?)
     }
 
     /// Snap a typed integer quantity (`Quantity<K, i64>`) to the nearest grid point.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the intermediate tick or snapped coordinate overflows `i64`.
     pub fn round_quantity<K: crate::LinearKind>(
         self,
         value: crate::Quantity<K, i64>,
@@ -79,6 +120,10 @@ impl IntegerGrid {
     }
 
     /// Snap a typed integer quantity (`Quantity<K, i64>`) with an explicit rounding mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::IntegerOverflow`] if the intermediate tick or snapped coordinate overflows `i64`.
     pub fn round_quantity_with<K: crate::LinearKind>(
         self,
         value: crate::Quantity<K, i64>,
@@ -121,6 +166,10 @@ impl<K: crate::LinearKind> core::fmt::Debug for DbuScale<K> {
 
 impl<K: crate::LinearKind> DbuScale<K> {
     /// Construct a DBU scale from the physical size of one integer database unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidStep`] if `unit_per_dbu` is not positive and finite.
     pub fn new(unit_per_dbu: crate::Quantity<K, f64>) -> Result<Self, GridError> {
         if !unit_per_dbu.is_finite() || !unit_per_dbu.is_positive() {
             return Err(GridError::InvalidStep);
@@ -141,6 +190,11 @@ impl<K: crate::LinearKind> DbuScale<K> {
     }
 
     /// Quantize a floating-point quantity into exact integer DBUs using the requested rounding mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite, or
+    /// [`GridError::IntegerOverflow`] if the quantized DBU count falls outside the `i64` range.
     pub fn try_from_quantity(
         self,
         value: crate::Quantity<K, f64>,
@@ -172,6 +226,11 @@ impl<K: crate::LinearKind> DbuScale<K> {
     }
 
     /// Quantize a floating-point quantity to the nearest integer DBU.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite, or
+    /// [`GridError::IntegerOverflow`] if the quantized DBU count falls outside the `i64` range.
     #[inline]
     pub fn from_quantity(
         self,
@@ -181,6 +240,11 @@ impl<K: crate::LinearKind> DbuScale<K> {
     }
 
     /// Quantize a floating-point quantity and snap the resulting integer coordinate to `grid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidCoordinate`] if `value` is non-finite, or
+    /// [`GridError::IntegerOverflow`] if quantization or snapping to `grid` overflows `i64`.
     pub fn snap(
         self,
         value: crate::Quantity<K, f64>,

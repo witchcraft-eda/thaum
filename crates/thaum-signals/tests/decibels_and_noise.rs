@@ -161,6 +161,18 @@ fn serde_underflow_fix_and_new_types_roundtrip() {
         psd: VoltagePsd,
     }
 
+    #[derive(Deserialize)]
+    struct OnlyDbfs {
+        #[serde(with = "dbfs")]
+        _v: f64,
+    }
+
+    #[derive(Deserialize)]
+    struct OnlyBits {
+        #[serde(with = "bits")]
+        _v: f64,
+    }
+
     let orig = Wire {
         level: -3.5,
         enob: 11.2,
@@ -176,16 +188,6 @@ fn serde_underflow_fix_and_new_types_roundtrip() {
 
     // Underflowing decimal literals must NOT silently become 0.0!
     assert!(serde_json::from_str::<Dbfs>(r#""1e-999 dBFS""#).is_err());
-    #[derive(Deserialize)]
-    struct OnlyDbfs {
-        #[serde(with = "dbfs")]
-        _v: f64,
-    }
-    #[derive(Deserialize)]
-    struct OnlyBits {
-        #[serde(with = "bits")]
-        _v: f64,
-    }
     assert!(serde_json::from_str::<OnlyDbfs>(r#"{"_v":"1e-999 dBFS"}"#).is_err());
     assert!(serde_json::from_str::<OnlyBits>(r#"{"_v":"1e-999 bits"}"#).is_err());
     assert!(serde_json::from_str::<OnlyBits>(r#"{"_v":"0e-999 bits"}"#).is_ok());

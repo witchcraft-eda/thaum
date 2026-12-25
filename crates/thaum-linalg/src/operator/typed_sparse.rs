@@ -117,11 +117,13 @@ impl<Q> PartialEq for TypedStampSlot<Q> {
 impl<Q> Eq for TypedStampSlot<Q> {}
 
 impl<Q> TypedStampSlot<Q> {
+    /// Zero-based index into the compiled matrix's raw value array.
     #[inline]
     pub const fn offset(self) -> usize {
         self.slot.offset()
     }
 
+    /// Underlying untyped [`StampSlot`].
     #[inline]
     pub const fn raw_slot(self) -> StampSlot {
         self.slot
@@ -167,6 +169,10 @@ impl TypedStampMap {
     }
 
     /// Resolve a handle, rejecting stale or foreign triplets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ForeignTriplet`] if `triplet` did not originate from this assembly.
     pub fn try_slot<Q>(
         &self,
         triplet: TypedTriplet<Q>,
@@ -181,16 +187,19 @@ impl TypedStampMap {
         })
     }
 
+    /// Number of recorded triplet handles mapped by this table.
     #[inline]
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
+    /// Returns `true` if no triplets were compiled into this map.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
 
+    /// Number of unique structural nonzeros in the compiled matrix.
     #[inline]
     pub fn nnz(&self) -> usize {
         self.inner.nnz()
@@ -207,6 +216,7 @@ pub struct TypedCoo<T: KernelScalar, I: SparseIndex = usize> {
 }
 
 impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
+    /// Create an empty typed triplet builder mapping `domain` to `codomain`.
     pub fn new(domain: PartitionedSpace<T>, codomain: PartitionedSpace<T>) -> Self {
         let nrows = codomain.dim();
         let ncols = domain.dim();
@@ -218,6 +228,7 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
         }
     }
 
+    /// Create an empty typed triplet builder with preallocated triplet capacity.
     pub fn with_capacity(
         domain: PartitionedSpace<T>,
         codomain: PartitionedSpace<T>,
@@ -233,11 +244,13 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
         }
     }
 
+    /// Domain [`PartitionedSpace`] of the matrix under construction.
     #[inline]
     pub fn domain(&self) -> &PartitionedSpace<T> {
         &self.domain
     }
 
+    /// Codomain [`PartitionedSpace`] of the matrix under construction.
     #[inline]
     pub fn codomain(&self) -> &PartitionedSpace<T> {
         &self.codomain
@@ -245,6 +258,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
 
     /// Push a stamp at global `(row, col)`, checking the registered product
     /// `Q * domain[col] == codomain[row]`, including kinds that share dimensions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::IndexOutOfBounds`] if `row` or `col` is out of range,
+    /// [`OperatorError::DimensionMismatch`] if `Q` is incompatible with the block kinds,
+    /// or [`OperatorError::Sparse`] if inserting the triplet fails.
     pub fn push<Q: PhysicalQuantity<T>>(
         &mut self,
         row: usize,
@@ -279,6 +298,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
 
     /// Push a stamp using typed block handles, statically enforcing `Q * Dom == Cod`
     /// at compile time and checking block membership + local bounds at setup time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] if either block handle belongs to another space,
+    /// [`OperatorError::IndexOutOfBounds`] if a local index is out of range, or
+    /// [`OperatorError::Sparse`] if inserting the triplet fails.
     pub fn push_block<Cod, Dom, Q>(
         &mut self,
         row_block: &BlockId<Cod>,
@@ -326,6 +351,10 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
     }
 
     /// Compile into a CSC [`TypedCompressedMat`] and its [`TypedStampMap`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::Sparse`] if CSC compilation or index conversion fails.
     pub fn compile_csc(self) -> Result<(TypedCompressedMat<T, I>, TypedStampMap), OperatorError> {
         let (mat, map) = self.inner.compile_csc()?;
         let layout = next_id();
@@ -345,6 +374,10 @@ impl<T: KernelScalar, I: SparseIndex> TypedCoo<T, I> {
     }
 
     /// Compile into a CSR [`TypedCompressedMat`] and its [`TypedStampMap`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::Sparse`] if CSR compilation or index conversion fails.
     pub fn compile_csr(self) -> Result<(TypedCompressedMat<T, I>, TypedStampMap), OperatorError> {
         let (mat, map) = self.inner.compile_csr()?;
         let layout = next_id();
@@ -377,16 +410,19 @@ pub struct TypedCompressedMat<T: KernelScalar, I: SparseIndex = usize> {
 }
 
 impl<T: KernelScalar, I: SparseIndex> TypedCompressedMat<T, I> {
+    /// Domain [`PartitionedSpace`] of this operator.
     #[inline]
     pub fn domain(&self) -> &PartitionedSpace<T> {
         &self.domain
     }
 
+    /// Codomain [`PartitionedSpace`] of this operator.
     #[inline]
     pub fn codomain(&self) -> &PartitionedSpace<T> {
         &self.codomain
     }
 
+    /// Immutable compressed sparsity pattern.
     #[inline]
     pub fn pattern(&self) -> &CompressedPattern<I> {
         self.inner.pattern()
@@ -412,26 +448,31 @@ impl<T: KernelScalar, I: SparseIndex> TypedCompressedMat<T, I> {
         Ok(())
     }
 
+    /// Borrow the underlying untyped [`CompressedView`] in canonical SI units.
     #[inline]
     pub fn raw(&self) -> CompressedView<'_, T, I> {
         self.inner.as_view()
     }
 
+    /// Borrow the canonical-SI nonzero value array.
     #[inline]
     pub fn values(&self) -> &[T] {
         self.inner.values()
     }
 
+    /// Mutably borrow the canonical-SI nonzero value array.
     #[inline]
     pub fn values_mut(&mut self) -> &mut [T] {
         self.inner.values_mut()
     }
 
+    /// Number of stored structural nonzeros.
     #[inline]
     pub fn nnz(&self) -> usize {
         self.inner.nnz()
     }
 
+    /// Set every stored nonzero entry to zero while preserving the pattern.
     #[inline]
     pub fn fill_zero(&mut self) {
         self.inner.fill_zero();
@@ -446,6 +487,10 @@ impl<T: KernelScalar, I: SparseIndex> TypedCompressedMat<T, I> {
     }
 
     /// Reject a foreign slot before touching any coefficient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ForeignStampSlot`] if `slot` belongs to another compiled layout.
     #[inline]
     pub fn try_stamp<Q: PhysicalQuantity<T>>(
         &mut self,
@@ -468,6 +513,10 @@ impl<T: KernelScalar, I: SparseIndex> TypedCompressedMat<T, I> {
     }
 
     /// Reject a foreign slot before touching any coefficient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ForeignStampSlot`] if `slot` belongs to another compiled layout.
     #[inline]
     pub fn try_set<Q: PhysicalQuantity<T>>(
         &mut self,
@@ -520,6 +569,12 @@ where
     ///
     /// `complex_domain` and `complex_codomain` must have matching block ranges and physical
     /// kinds to `g`'s domain and codomain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`], [`OperatorError::LengthMismatch`], or
+    /// [`OperatorError::DimensionMismatch`] if the real and complex spaces are incompatible,
+    /// or [`OperatorError::Sparse`] if `omega_rad_s` or any product is non-finite or compilation fails.
     pub fn combine_ac_complex(
         g: &TypedCompressedMat<R, I>,
         c: &TypedCompressedMat<R, I>,
@@ -592,6 +647,13 @@ where
 
     /// Zero-allocation frequency-sweep update `self = G + j ω C` when `self`, `g`, and `c`
     /// share the exact same sparsity pattern and major orientation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`], [`OperatorError::LengthMismatch`], or
+    /// [`OperatorError::DimensionMismatch`] if the spaces are incompatible, or
+    /// [`OperatorError::Sparse`] if `omega_rad_s` or any coefficient is non-finite or if shapes,
+    /// major orientations, or sparsity patterns do not match.
     pub fn stamp_ac_complex_into(
         &mut self,
         g: &TypedCompressedMat<R, I>,

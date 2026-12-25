@@ -15,10 +15,22 @@ pub use expression::ParsedUnit;
 
 #[cfg(feature = "alloc")]
 impl ParsedUnit {
+    /// Parse a linear unit expression using the built-in unit catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `units` has invalid syntax, unknown units,
+    /// offset temperature units, or an overflowing dimension exponent.
     pub fn parse(units: &str) -> Result<Self, ParseQuantityError> {
         expression::parse(units, &named_unit)
     }
 
+    /// Parse a linear unit expression and verify that it matches quantity type `Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `units` cannot be parsed or fails the
+    /// dimension or quantity-kind check for `Q`.
     pub fn for_quantity<Q: crate::PrefixedUnit>(units: &str) -> Result<Self, ParseQuantityError> {
         let unit = Self::parse(units)?;
         unit.check_quantity::<Q>(units)?;
@@ -26,6 +38,12 @@ impl ParsedUnit {
     }
 
     /// Check a previously resolved header without reparsing its spelling.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError::DimensionMismatch`] if the parsed dimension is
+    /// incompatible with `Q`, or [`ParseQuantityError::KindMismatch`] if a named unit
+    /// belongs to a different quantity kind than `Q`.
     pub fn check_quantity<Q: crate::PrefixedUnit>(
         self,
         units: &str,
@@ -47,6 +65,12 @@ impl ParsedUnit {
         Ok(())
     }
 
+    /// Convert `number` to coherent SI using this unit, checking for overflow and underflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError::Invalid`] if the unit scale is invalid or the
+    /// converted value overflows to non-finite or underflows a nonzero input to zero.
     pub fn checked_si(self, number: f64) -> Result<f64, ParseQuantityError> {
         checked_si(number, self)
     }
@@ -60,6 +84,11 @@ pub fn temperature_scale(units: &str) -> Result<(f64, f64), ParseQuantityError> 
 }
 
 /// Resolve an absolute temperature scale, keeping exact decimal divisors.
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError::Invalid`] if `units` is not a recognized absolute
+/// temperature scale (`K`, `degC`, `degF`, or an accepted alias).
 #[cfg(feature = "alloc")]
 pub fn temperature_conversion(
     units: &str,
@@ -75,17 +104,25 @@ pub fn temperature_conversion(
 #[cfg(feature = "alloc")]
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseQuantityError {
+    /// Malformed syntax, unknown unit, or out-of-range value.
     #[error("{0}")]
     Invalid(String),
+    /// The parsed unit's physical dimension does not match the expected quantity.
     #[error("expected {quantity} ({si_unit}), found units '{units}'")]
     DimensionMismatch {
+        /// Human-readable label of the expected quantity.
         quantity: &'static str,
+        /// Coherent SI unit spelling for the expected quantity.
         si_unit: &'static str,
+        /// Unit text that failed validation.
         units: String,
     },
+    /// The parsed unit has the right dimension but a different nominal quantity kind.
     #[error("unit '{unit}' belongs to a different quantity kind than {expected}")]
     KindMismatch {
+        /// Human-readable label of the expected quantity kind.
         expected: &'static str,
+        /// Unit text that failed validation.
         unit: String,
     },
 }
@@ -150,6 +187,11 @@ pub(crate) fn parse_with<Q: crate::PrefixedUnit>(
 /// assert_eq!((value, dimension), (2200.0, Dimension::RESISTANCE));
 /// # Ok::<(), thaum::ParseQuantityError>(())
 /// ```
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError`] if `expression` is not a valid linear unit
+/// expression or if converting `number` to SI overflows or underflows to zero.
 #[cfg(feature = "alloc")]
 pub fn parse_si(number: f64, expression: &str) -> Result<(f64, Dimension), ParseQuantityError> {
     let unit = ParsedUnit::parse(expression)?;
@@ -213,6 +255,11 @@ pub(crate) fn temperature_unit(
 }
 
 /// Split the original decimal token from the unit suffix without rounding.
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError::Invalid`] if `text` does not start with a decimal
+/// numeric token.
 #[cfg(feature = "alloc")]
 pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityError> {
     let text = text.trim();
@@ -264,6 +311,11 @@ pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityEr
 }
 /// Read a finite decimal value and the remaining unit text. The suffix may be
 /// empty and has not yet been checked against the unit catalog.
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError::Invalid`] if `text` lacks a valid numeric prefix,
+/// fails to parse as `f64`, or overflows or underflows the finite `f64` range.
 #[cfg(feature = "alloc")]
 pub fn split_quantity(text: &str) -> Result<(f64, &str), ParseQuantityError> {
     let (token, units) = split_quantity_tokens(text)?;

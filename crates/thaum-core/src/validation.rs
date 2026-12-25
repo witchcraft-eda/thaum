@@ -47,8 +47,11 @@ macro_rules! assert_contains {
 /// A rejected quantity and the range it was checked against.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeError<Q> {
+    /// The rejected quantity that fell outside the checked bounds.
     pub value: Q,
+    /// Lower bound of the checked range.
     pub lower: Bound<Q>,
+    /// Upper bound of the checked range.
     pub upper: Bound<Q>,
 }
 

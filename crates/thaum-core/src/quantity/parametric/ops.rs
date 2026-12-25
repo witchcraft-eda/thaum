@@ -390,6 +390,7 @@ mod autodiff_repr {
 // ── Zero / One / Additive / Multiplicative Arithmetic ────────────────────────
 
 impl<K, R: Zero> Quantity<K, R> {
+    /// Additive identity (zero) of this quantity kind.
     pub const ZERO: Self = Self(R::ZERO, PhantomData);
 }
 

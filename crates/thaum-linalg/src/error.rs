@@ -1,35 +1,62 @@
 /// Physical layout, scaling and solver errors, including the original backend diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SolveError {
+    /// Error propagated from the underlying `gemmstone` solver backend.
     #[error("{0}")]
     Backend(#[from] gemmstone_core::SolveError),
+    /// Error propagated from a fixed-size `thaum` linear solve.
     #[error("{0}")]
     Fixed(#[from] thaum::SolveError),
+    /// Error propagated from a partitioned space or typed operator operation.
     #[error(transparent)]
     Operator(#[from] crate::OperatorError),
+    /// A square matrix was required, but the supplied operator had unequal row and column counts.
     #[error("linear solve requires a square matrix, got {rows} × {cols}")]
-    NonSquare { rows: usize, cols: usize },
+    NonSquare {
+        /// Number of rows in the matrix.
+        rows: usize,
+        /// Number of columns in the matrix.
+        cols: usize,
+    },
+    /// An operand's dimensions did not match the expected shape.
     #[error("expected {expected:?} for {operand}, got {actual:?}")]
     DimensionMismatch {
+        /// Name of the mismatched operand.
         operand: &'static str,
+        /// Expected `(rows, cols)` shape.
         expected: (usize, usize),
+        /// Actual `(rows, cols)` shape.
         actual: (usize, usize),
     },
+    /// Operands belonged to incompatible [`PartitionedSpace`](crate::PartitionedSpace) instances.
     #[error("incompatible physical vector spaces")]
     SpaceMismatch,
+    /// A diagonal scaling factor was non-finite, non-positive, or violated congruence.
     #[error("{axis} scale {index} must be positive and finite")]
-    InvalidScale { axis: &'static str, index: usize },
+    InvalidScale {
+        /// Axis or scaling constraint that failed validation.
+        axis: &'static str,
+        /// Zero-based coordinate index of the invalid scale entry.
+        index: usize,
+    },
+    /// The matrix sparsity pattern did not match the symbolic analysis.
     #[error("incompatible sparse pattern or symbolic analysis")]
     InvalidPattern,
+    /// Caller-supplied scratch memory was smaller than required.
     #[error("linear solve needs {required_bytes} aligned scratch bytes, got {available_bytes}")]
     InsufficientScratch {
+        /// Minimum aligned scratch size required, in bytes.
         required_bytes: usize,
+        /// Scratch capacity provided by the caller, in bytes.
         available_bytes: usize,
     },
+    /// A non-finite floating-point value was encountered during scaling or solving.
     #[error("linear solve encountered a non-finite value")]
     NonFinite,
+    /// An intermediate or output value overflowed the representable numeric range.
     #[error("linear solve exceeded the representable numeric range")]
     OutOfRange,
+    /// The physical iterate failed the post-solve residual or backward-error check.
     #[error("linear solve failed its componentwise backward-error check")]
     Inaccurate,
 }

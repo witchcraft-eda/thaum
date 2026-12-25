@@ -33,58 +33,70 @@ pub struct Ppb(f64);
 macro_rules! impl_ratio_type {
     ($ty:ident, $scale:expr, $unit:literal, $doc_name:literal) => {
         impl $ty {
+            /// Zero value.
             pub const ZERO: Self = Self(0.0);
 
+            #[doc = concat!("Construct from a value already expressed in ", $doc_name, " (`", $unit, "`).")]
             #[inline]
             pub const fn new(value: f64) -> Self {
                 Self(value)
             }
 
+            #[doc = concat!("Return the numeric value expressed in ", $doc_name, " (`", $unit, "`).")]
             #[inline]
             pub const fn value(self) -> f64 {
                 self.0
             }
 
+            #[doc = concat!("Convert a dimensionless fraction (where `1.0` is unity) into ", $doc_name, ".")]
             #[inline]
             pub fn from_fraction(fraction: f64) -> Self {
                 Self(fraction * $scale)
             }
 
+            /// Convert to a dimensionless fraction (where `1.0` is unity).
             #[inline]
             pub fn to_fraction(self) -> f64 {
                 self.0 / $scale
             }
 
+            /// Return `true` if the value is neither infinite nor `NaN`.
             #[inline]
             pub fn is_finite(self) -> bool {
                 self.0.is_finite()
             }
 
+            /// Return `true` if the value is `NaN`.
             #[inline]
             pub fn is_nan(self) -> bool {
                 self.0.is_nan()
             }
 
+            /// Return `true` if the value is positive or negative infinity.
             #[inline]
             pub fn is_infinite(self) -> bool {
                 self.0.is_infinite()
             }
 
+            /// Absolute value.
             #[inline]
             pub fn abs(self) -> Self {
                 Self(Magnitude::abs(self.0))
             }
 
+            /// Return the minimum of `self` and `other`.
             #[inline]
             pub fn min(self, other: Self) -> Self {
                 Self(self.0.min(other.0))
             }
 
+            /// Return the maximum of `self` and `other`.
             #[inline]
             pub fn max(self, other: Self) -> Self {
                 Self(self.0.max(other.0))
             }
 
+            /// Return `true` if `self` and `other` agree within `tolerance`.
             #[inline]
             pub fn is_close(self, other: Self, tolerance: Tolerance<crate::f64::Ratio>) -> bool {
                 tolerance.is_close(self, other)

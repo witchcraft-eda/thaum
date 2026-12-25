@@ -5,6 +5,7 @@ use std::ops::Mul;
 /// Relationship between a coordinate type and its time derivative.
 /// The catalog supplies the relationship even for primitive scalar inputs.
 pub trait RateOf<T> {
+    /// Time-derivative space corresponding to `T`.
     type Rate;
 }
 
@@ -79,6 +80,7 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMap<A, B, 
         &self.rows
     }
 
+    /// Start building a zero-initialized [`LinearMap`] between spaces `A` and `B`.
     pub fn builder() -> LinearMapBuilder<A, B, D> {
         LinearMapBuilder {
             map: Self {
@@ -108,6 +110,10 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMap<A, B, 
     /// Solve a square map using row/column equilibration and partial pivoting.
     /// Zero or numerically singular pivots and non-finite values return errors.
     /// Unrepresentable intermediate scaling or results return `OutOfRange`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError`] if the map is non-square, singular, non-finite, or out of range.
     pub fn solve(self, rhs: B) -> Result<A, SolveError>
     where
         A::Scalar: crate::RealScalar,
@@ -116,6 +122,10 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMap<A, B, 
     }
 
     /// Factor once and reuse for several right-hand sides of the same space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError`] if the map is non-square, singular, non-finite, or out of range.
     pub fn factorize(self) -> Result<LinearMapFactorization<A, B>, SolveError> {
         if A::DIMENSION != B::DIMENSION {
             return Err(SolveError::NonSquare);
@@ -256,6 +266,7 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMapBuilder
         self
     }
 
+    /// Finalize and return the constructed [`LinearMap`].
     pub fn build(self) -> LinearMap<A, B, D> {
         self.map
     }
@@ -335,6 +346,11 @@ type SpaceLu<A, B> = gemmstone_fixed::Lu<
     <A as QuantitySpace>::Array<usize>,
 >;
 impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> LinearMapFactorization<A, B> {
+    /// Solve for `x` in `map * x = rhs` using the cached factorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError`] if `rhs` or the resulting solution is non-finite or out of range.
     pub fn solve(&self, rhs: B) -> Result<A, SolveError>
     where
         A::Scalar: crate::RealScalar,

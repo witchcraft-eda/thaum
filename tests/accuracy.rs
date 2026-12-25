@@ -112,30 +112,33 @@ fn compensated_sums_and_products_recover_cancellation() {
         matrix.mul_vector_accurate(Vector3::new(1.0, 1.0, 1.0))[0],
         1.0 * meter
     );
-    #[derive(QuantitySpace)]
-    struct Input {
-        a: f64,
-        b: f64,
-        c: f64,
-    }
 
-    #[derive(QuantitySpace)]
-    struct Output {
-        x: Length,
-    }
+    {
+        #[derive(QuantitySpace)]
+        struct Input {
+            a: f64,
+            b: f64,
+            c: f64,
+        }
 
-    let map = linear_map!(|s: Input| Output {
-        x: (1e16 * meter) * s.a + meter * s.b - (1e16 * meter) * s.c
-    });
-    assert_eq!(
-        map.apply_accurate(Input {
-            a: 1.0,
-            b: 1.0,
-            c: 1.0
-        })
-        .x,
-        1.0 * meter
-    );
+        #[derive(QuantitySpace)]
+        struct Output {
+            x: Length,
+        }
+
+        let map = linear_map!(|s: Input| Output {
+            x: (1e16 * meter) * s.a + meter * s.b - (1e16 * meter) * s.c
+        });
+        assert_eq!(
+            map.apply_accurate(Input {
+                a: 1.0,
+                b: 1.0,
+                c: 1.0
+            })
+            .x,
+            1.0 * meter
+        );
+    }
 }
 
 #[cfg(feature = "linear")]
@@ -320,25 +323,28 @@ fn shape_and_named_space_sums_keep_separate_component_corrections() {
     assert_eq!(total.total(), expected);
     assert_eq!(matrices.iter().sum::<Matrix<Length, 2, 2>>(), expected);
 
-    #[derive(QuantitySpace)]
-    #[quantity_space(rate = Rates)]
-    struct Mixed {
-        position: Vector3<Length, World>,
-        angle: Angle,
+    {
+        #[derive(QuantitySpace)]
+        #[quantity_space(rate = Rates)]
+        struct Mixed {
+            position: Vector3<Length, World>,
+            angle: Angle,
+        }
+
+        let values = [1e16, 1.0, -1e16].map(|x| Mixed {
+            position: World::vector([x, -x, x] * meter),
+            angle: x * radian,
+        });
+        let sum: Mixed = values.iter().sum();
+        assert_eq!(sum.position, values[1].position);
+        assert_eq!(sum.angle, values[1].angle);
+        let rates = values.map(|v| Rates {
+            position: v.position / (1.0 * second),
+            angle: v.angle / (1.0 * second),
+        });
+        let rate: Rates = rates.into_iter().sum();
+        assert_eq!((rate * (1.0 * second)).position, sum.position);
     }
-    let values = [1e16, 1.0, -1e16].map(|x| Mixed {
-        position: World::vector([x, -x, x] * meter),
-        angle: x * radian,
-    });
-    let sum: Mixed = values.iter().sum();
-    assert_eq!(sum.position, values[1].position);
-    assert_eq!(sum.angle, values[1].angle);
-    let rates = values.map(|v| Rates {
-        position: v.position / (1.0 * second),
-        angle: v.angle / (1.0 * second),
-    });
-    let rate: Rates = rates.into_iter().sum();
-    assert_eq!((rate * (1.0 * second)).position, sum.position);
 }
 
 #[test]

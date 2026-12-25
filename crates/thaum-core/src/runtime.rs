@@ -14,7 +14,9 @@ use core::{any::TypeId, str::FromStr};
 /// A gauge measurement requires an explicit reference to become absolute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PressureReference {
+    /// Pressure measured relative to absolute vacuum (e.g., `bara`, `psia`, `Pa(a)`).
     Absolute,
+    /// Pressure measured relative to ambient atmospheric pressure (e.g., `barg`, `psig`, `Pa(g)`).
     Gauge,
 }
 
@@ -43,8 +45,11 @@ impl PressureReference {
 /// Conversion shared by scalar readings and measurement columns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnitConversion {
+    /// Linear multiplicative conversion to canonical SI units.
     Linear(LinearScale),
+    /// Affine temperature conversion (scale and offset to kelvin).
     Temperature(crate::conversion::AffineScale),
+    /// Referenced pressure conversion carrying an absolute or gauge tag and scale to pascals.
     Pressure(PressureReference, LinearScale),
     /// Absolute power in dBm or voltage in dBV.
     Logarithmic(LogScale),
@@ -52,13 +57,20 @@ pub enum UnitConversion {
     ReferenceRequired,
 }
 
+/// Logarithmic (decibel) unit scale with an implicit physical reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LogScale {
+    /// Power in decibels relative to `1 mW` (`dBm`).
     Dbm,
+    /// Power in decibels relative to `1 W` (`dBW`).
     Dbw,
+    /// Voltage in decibels relative to `1 V` (`dBV`).
     Dbv,
+    /// Voltage in decibels relative to `1 µV` (`dBµV`).
     Dbuv,
+    /// Voltage in decibels relative to `√0.6 V` (`1 mW` into `600 Ω`, `dBu`).
     Dbu,
+    /// Resistance or impedance in decibels relative to `1 Ω` (`dBΩ`).
     DbOhm,
 }
 
@@ -66,6 +78,10 @@ impl LogScale {
     /// Reference RMS voltage for `0 dBu` (`1 mW` into `600 Ω`, `√0.6 V`).
     const DBU_REF_VOLT: f64 = 0.774_596_669_241_483_4;
 
+    /// Convert a logarithmic reading in decibels to its linear SI value.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if the resulting SI value overflows or underflows to zero.
     pub fn to_si(self, raw: f64) -> Result<f64, ParseQuantityError> {
         let value = match self {
             Self::Dbm => Elementary::powf(10.0_f64, (raw - 30.0) / 10.0),
@@ -83,6 +99,10 @@ impl LogScale {
         Ok(value)
     }
 
+    /// Encode a positive linear SI value into decibels on this logarithmic scale.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `value` is not finite or is less than or equal to zero.
     pub fn encode(self, value: f64) -> Result<f64, ParseQuantityError> {
         if !value.is_finite() || value <= 0.0 {
             return Err(ParseQuantityError::new(
@@ -140,6 +160,7 @@ pub trait RuntimeQuantity: LocalValue {
 
 /// A typed unit accepted by [`RuntimeUnit::is_compatible_with`].
 pub trait RuntimeTarget {
+    /// The runtime quantity type represented by this unit.
     type Quantity: RuntimeQuantity;
 }
 
@@ -152,6 +173,11 @@ impl<Q: RuntimeQuantity, S> RuntimeTarget for TemperatureUnit<Q, S> {
 }
 
 impl RuntimeUnit {
+    /// Parse a unit symbol or compound unit expression using the built-in SI catalog.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `symbol` is empty, cannot be parsed, attaches a
+    /// pressure reference to a non-pressure unit, or yields a non-finite or non-positive scale.
     pub fn parse(symbol: &str) -> Result<Self, ParseQuantityError> {
         Self::resolve(symbol, &crate::parsing::named_unit)
     }
@@ -227,6 +253,7 @@ impl RuntimeUnit {
         })
     }
 
+    /// Return the conversion rule between raw readings in this unit and canonical SI.
     pub fn conversion(&self) -> UnitConversion {
         if let Some(log) = self.logarithmic {
             UnitConversion::Logarithmic(log)
@@ -242,6 +269,7 @@ impl RuntimeUnit {
         }
     }
 
+    /// Return the trimmed unit symbol string.
     pub fn symbol(&self) -> &str {
         &self.symbol
     }
@@ -251,6 +279,7 @@ impl RuntimeUnit {
         si::split_symbol(&self.symbol)
     }
 
+    /// Return the physical dimension of this unit.
     pub fn dimension(&self) -> Dimension {
         self.dimension
     }
@@ -259,10 +288,12 @@ impl RuntimeUnit {
         self.kind
     }
 
+    /// Return `true` if this unit represents an affine temperature or referenced pressure point.
     pub fn is_point(&self) -> bool {
         self.offset.is_some() || self.reference.is_some()
     }
 
+    /// Return the pressure reference tag (`Absolute` or `Gauge`), if this is a referenced pressure unit.
     pub fn pressure_reference(&self) -> Option<PressureReference> {
         self.reference
     }
@@ -283,10 +314,12 @@ impl RuntimeUnit {
         self.reference.map(|_| self.scale)
     }
 
+    /// Return `true` if readings in this unit can be converted to the quantity type of the supplied typed unit.
     pub fn is_compatible_with<U: RuntimeTarget>(&self, _: U) -> bool {
         self.accepts::<U::Quantity>()
     }
 
+    /// Return `true` if readings in this unit can be converted into the runtime quantity type `Q`.
     pub fn accepts<Q: RuntimeQuantity>(&self) -> bool {
         let expected = Q::runtime_kind();
         if self.reference.is_some()
@@ -301,6 +334,11 @@ impl RuntimeUnit {
             && Q::runtime_dimension().accepts_input(self.dimension)
     }
 
+    /// Pair a raw numeric value with this unit after validating finiteness and domain constraints.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `raw` is not finite or is negative for an absolute
+    /// pressure unit.
     pub fn read(&self, raw: f64) -> Result<RuntimeReading<'_>, ParseQuantityError> {
         if !raw.is_finite() {
             return Err(ParseQuantityError::new("reading must be finite"));
@@ -325,20 +363,32 @@ impl FromStr for RuntimeUnit {
 
 impl crate::Catalog {
     /// Resolve a label with this catalog's additional linear definitions.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `symbol` is empty, cannot be resolved from SI or this
+    /// catalog, attaches a pressure reference to a non-pressure unit, or yields a non-finite or
+    /// non-positive scale.
     pub fn runtime_unit(&self, symbol: &str) -> Result<RuntimeUnit, ParseQuantityError> {
         RuntimeUnit::resolve(symbol, &|name| self.resolve(name))
     }
 }
 
 impl<'u> RuntimeReading<'u> {
+    /// Return the raw numeric value in the reading's unit.
     pub fn raw(self) -> f64 {
         self.raw
     }
 
+    /// Return the [`RuntimeUnit`] associated with this reading.
     pub fn unit(self) -> &'u RuntimeUnit {
         self.unit
     }
 
+    /// Convert this reading into a typed runtime quantity `Q`.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if the unit is incompatible with `Q`, logarithmic decoding
+    /// fails, or the resulting SI value is outside the representable range of `Q`.
     pub fn try_quantity<Q: RuntimeQuantity>(self) -> Result<Q, ParseQuantityError> {
         if !self.unit.accepts::<Q>() {
             return Err(ParseQuantityError::KindMismatch {
@@ -361,6 +411,12 @@ impl<'u> RuntimeReading<'u> {
     }
 
     /// Convert between two checked headers, retaining named kinds and point references.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if the source and target units have incompatible
+    /// dimensions, point or reference kinds, or nominal kinds, or if conversion overflows,
+    /// underflows, or violates domain constraints (such as non-positive logarithmic input or
+    /// negative absolute pressure).
     pub fn in_runtime_unit(self, target: &RuntimeUnit) -> Result<f64, ParseQuantityError> {
         let source = self.unit;
         if source.dimension != target.dimension
@@ -402,6 +458,10 @@ impl<'u> RuntimeReading<'u> {
     }
 
     /// Convert a temperature point without first narrowing it to the target precision.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this reading is not a temperature point or the converted
+    /// value overflows or underflows to zero in `Q::Scalar`.
     pub fn in_temperature_unit<Q: RuntimeQuantity, S: Copy>(
         self,
         target: TemperatureUnit<Q, S>,
@@ -427,6 +487,10 @@ impl<'u> RuntimeReading<'u> {
     }
 
     /// Convert linear readings without storing an intermediate SI value.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this unit is incompatible with `Q`, logarithmic decoding
+    /// fails, or the converted reading overflows or underflows to zero in `Q::Scalar`.
     pub fn in_unit<Q: RuntimeQuantity + Coordinate>(
         self,
         target: Unit<Q, impl UnitSpec>,

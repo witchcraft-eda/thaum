@@ -54,6 +54,11 @@ impl<R: KernelReal> ScaleDescriptor<R> {
     }
 
     /// Construct scales directly from validated positive canonical-SI slices.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InvalidScale`] if any entry in `d_x` or `d_b` is non-finite or
+    /// non-positive.
     pub fn from_raw(d_x: Vec<R>, d_b: Vec<R>) -> Result<Self, SolveError> {
         for (axis, values) in [("domain", &d_x), ("codomain", &d_b)] {
             if let Some(index) = values.iter().position(|&s| !s.is_finite() || s <= R::ZERO) {
@@ -69,6 +74,11 @@ impl<R: KernelReal> ScaleDescriptor<R> {
 
     /// Construct congruence scales (`d_b[i] = reference_product / d_x[i]`) that preserve
     /// symmetry/Hermiticity of `A_hat = D_b⁻¹ A D_x = (1 / reference_product) D_x A D_x`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InvalidScale`] if `reference_product`, any `d_x` entry, or any
+    /// derived `d_b` entry is non-finite or non-positive.
     pub fn congruence_from_domain(d_x: Vec<R>, reference_product: R) -> Result<Self, SolveError> {
         if !reference_product.is_finite() || reference_product <= R::ZERO {
             return Err(SolveError::InvalidScale {
@@ -169,11 +179,13 @@ impl<R: KernelReal> ScaleDescriptor<R> {
         }
     }
 
+    /// Canonical-SI domain reference scales `D_x`.
     #[inline]
     pub fn d_x(&self) -> &[R] {
         &self.d_x
     }
 
+    /// Canonical-SI codomain reference scales `D_b`.
     #[inline]
     pub fn d_b(&self) -> &[R] {
         &self.d_b
@@ -197,6 +209,11 @@ impl<R: KernelReal> ScaleDescriptor<R> {
     }
 
     /// Normalize RHS: `b_hat[i] = b[i] / d_b[i]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `out` length does not match `d_b`,
+    /// or [`SolveError::NonFinite`] or [`SolveError::OutOfRange`] if scaling fails.
     pub fn scale_rhs<T: KernelScalar<Real = R>>(
         &self,
         rhs: &[T],
@@ -216,6 +233,11 @@ impl<R: KernelReal> ScaleDescriptor<R> {
     }
 
     /// Scale initial guess into normalized coordinates: `x_hat[j] = x[j] / d_x[j]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `x` or `out` length does not match `d_x`,
+    /// or [`SolveError::NonFinite`] or [`SolveError::OutOfRange`] if scaling fails.
     pub fn scale_solution<T: KernelScalar<Real = R>>(
         &self,
         x: &[T],
@@ -235,6 +257,11 @@ impl<R: KernelReal> ScaleDescriptor<R> {
     }
 
     /// Rescale normalized solution back into canonical SI physical coordinates: `x[j] = d_x[j] * x_hat[j]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `x_hat` or `out` length does not match `d_x`,
+    /// or [`SolveError::NonFinite`] or [`SolveError::OutOfRange`] if rescaling fails.
     pub fn unscale_solution<T: KernelScalar<Real = R>>(
         &self,
         x_hat: &[T],
@@ -267,6 +294,12 @@ impl<R: KernelReal> ScaleDescriptor<R> {
 
     /// Normalize a compressed sparse matrix into caller-provided `dst_values`
     /// (`A_hat[i, j] = A[i, j] * d_x[j] / d_b[i]`) with **zero heap allocations**.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `dst_values.len()` does not equal `src.nnz()`
+    /// or matrix dimensions do not match the scales, or [`SolveError::NonFinite`] or
+    /// [`SolveError::OutOfRange`] if rescaling any entry fails.
     #[cfg(feature = "sparse")]
     pub fn normalize_compressed<T: KernelScalar<Real = R>, I: SparseIndex>(
         &self,
@@ -347,6 +380,12 @@ pub struct ScaleDescriptorBuilder<'a, T: KernelScalar> {
 
 impl<'a, T: KernelScalar> ScaleDescriptorBuilder<'a, T> {
     /// Set the positive physical scale `D_x` for every entry in domain block `block`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `block`
+    /// is not valid for the domain space, or [`OperatorError::InvalidScale`] if `reference` is
+    /// non-finite or non-positive.
     pub fn domain_scale<Q: PhysicalQuantity<T>>(
         mut self,
         block: &BlockId<Q>,
@@ -361,6 +400,12 @@ impl<'a, T: KernelScalar> ScaleDescriptorBuilder<'a, T> {
     }
 
     /// Set the positive physical scale `D_b` for every entry in codomain block `block`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::SpaceMismatch`] or [`OperatorError::IndexOutOfBounds`] if `block`
+    /// is not valid for the codomain space, or [`OperatorError::InvalidScale`] if `reference` is
+    /// non-finite or non-positive.
     pub fn codomain_scale<Q: PhysicalQuantity<T>>(
         mut self,
         block: &BlockId<Q>,
@@ -374,6 +419,11 @@ impl<'a, T: KernelScalar> ScaleDescriptorBuilder<'a, T> {
         Ok(self)
     }
 
+    /// Validate all scales and build a [`ScaleDescriptor`] bound to the domain and codomain spaces.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InvalidScale`] if any scale entry is non-finite or non-positive.
     pub fn build(self) -> Result<ScaleDescriptor<T::Real>, SolveError> {
         let mut scales = ScaleDescriptor::from_raw(self.d_x, self.d_b)?;
         scales.spaces = Some((self.domain.id(), self.codomain.id()));

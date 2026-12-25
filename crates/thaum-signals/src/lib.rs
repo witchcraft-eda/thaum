@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
 //! # Compile-time safety
 //!
 //! Adding two absolute power levels or mixing incompatible references is rejected:

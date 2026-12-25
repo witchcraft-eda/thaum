@@ -12,6 +12,7 @@ use crate::{Coordinate, DisplayUnit, FloatClassification, RealScalar, StaticUnit
 /// Precision of a stored measurement. Temperature points also have a
 /// precision, although only linear quantities implement [`Coordinate`].
 pub trait ReadingQuantity: Copy {
+    /// Underlying floating-point scalar type stored in the reading.
     type Raw: RealScalar;
 }
 
@@ -114,15 +115,21 @@ impl<Q: ReadingQuantity, S> Reading<Q, S> {
         self.raw
     }
 
+    /// Return the smaller of two readings.
     pub fn min(self, other: Self) -> Self {
         Self::from_raw(self.raw.min(other.raw))
     }
 
+    /// Return the larger of two readings.
     pub fn max(self, other: Self) -> Self {
         Self::from_raw(self.raw.max(other.raw))
     }
 
     /// Reject unordered or inverted bounds. A NaN input remains NaN.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::InvalidBounds`] if `min > max` or either bound is NaN.
     pub fn clamp(self, min: Self, max: Self) -> Result<Self, ReadingError> {
         if min <= max {
             Ok(Self::from_raw(self.raw.clamp(min.raw, max.raw)))
@@ -137,6 +144,10 @@ impl<Q: ReadingQuantity, S> Reading<Q, S> {
     }
 
     /// Check explicit inclusive, exclusive, or one-sided bounds on the stored reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::RangeError`] if the reading is NaN or lies outside `range`.
     pub fn ensure_within(
         self,
         range: impl RangeBounds<Self>,
@@ -144,14 +155,17 @@ impl<Q: ReadingQuantity, S> Reading<Q, S> {
         crate::validation::ensure_within(self, range)
     }
 
+    /// Return `true` if the stored raw value is neither infinite nor NaN.
     pub fn is_finite(self) -> bool {
         self.raw.to_f64().is_finite()
     }
 
+    /// Return `true` if the stored raw value is NaN.
     pub fn is_nan(self) -> bool {
         self.raw.is_nan()
     }
 
+    /// Return `true` if the stored raw value is positive or negative infinity.
     pub fn is_infinite(self) -> bool {
         self.raw.is_infinite()
     }
@@ -174,12 +188,16 @@ impl<Q: ReadingQuantity, S> FloatClassification for Reading<Q, S> {
 /// A checked conversion could not represent a reading at the target scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReadingError {
+    /// The input reading or quantity was NaN or infinite.
     #[error("input reading must be finite")]
     NonFinite,
+    /// Scaling to the destination unit overflowed to infinity.
     #[error("scaled reading overflowed")]
     Overflow,
+    /// Scaling a nonzero reading rounded completely to zero.
     #[error("nonzero reading rounded to zero")]
     Underflow,
+    /// Clamping bounds were inverted or unordered.
     #[error("lower bound must be less than or equal to upper bound")]
     InvalidBounds,
 }
@@ -217,6 +235,12 @@ impl<Q: Coordinate, S: StaticUnit> Unit<Q, S> {
     }
 
     /// Reject non-finite inputs, overflow and complete underflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if `quantity` is not finite,
+    /// [`ReadingError::Overflow`] if scaling overflows to infinity, or
+    /// [`ReadingError::Underflow`] if a nonzero quantity rounds to zero.
     pub fn try_reading_from(self, quantity: Q) -> Result<Reading<Q, S>, ReadingError> {
         let reading = self.reading_from(quantity);
         ReadingError::check(quantity.into_si().to_f64(), reading.raw.to_f64())?;
@@ -238,6 +262,12 @@ impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
     }
 
     /// Reject non-finite inputs, overflow and complete underflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if this reading is not finite,
+    /// [`ReadingError::Overflow`] if converting to SI overflows, or
+    /// [`ReadingError::Underflow`] if a nonzero reading rounds to zero in SI.
     pub fn try_into_quantity(self) -> Result<Q, ReadingError> {
         let quantity = self.into_quantity();
         ReadingError::check(self.raw.to_f64(), quantity.into_si().to_f64())?;
@@ -250,6 +280,12 @@ impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
     }
 
     /// Reject overflow and complete underflow in the destination precision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if this reading is not finite,
+    /// [`ReadingError::Overflow`] if the converted reading overflows, or
+    /// [`ReadingError::Underflow`] if a nonzero reading rounds to zero in `target`.
     pub fn try_convert_to<T: StaticUnit>(
         self,
         target: Unit<Q, T>,

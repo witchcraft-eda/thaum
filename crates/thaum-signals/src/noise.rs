@@ -19,10 +19,13 @@ use thaum::{FloatClassification, ParseQuantityError, Zero};
 /// Invalid physical inputs for noise-density calculations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NoiseError {
+    /// A named physical input (identified by the payload label) was negative or non-finite.
     #[error("expected finite nonnegative {0}")]
     Invalid(&'static str),
+    /// Resistance was zero, negative, or non-finite in a thermal noise calculation.
     #[error("thermal noise requires finite positive resistance")]
     InvalidResistance,
+    /// Noise calculation overflowed the finite `f64` range.
     #[error("noise calculation overflowed")]
     Overflow,
 }
@@ -125,16 +128,30 @@ impl_psd_zero!(CurrentPsd);
 
 impl VoltageNoiseDensity {
     /// Checked constructor rejecting negative or non-finite amplitude spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `v_per_rthz` is negative or non-finite.
     pub fn try_from_v_per_rthz(v_per_rthz: f64) -> Result<Self, NoiseError> {
         nonnegative("amplitude spectral density", v_per_rthz).map(Self)
     }
 
     /// Take the square root of a finite nonnegative power spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `psd` is negative or non-finite.
     pub fn try_from_psd_v2_per_hz(psd: f64) -> Result<Self, NoiseError> {
         Ok(Self(nonnegative("power spectral density", psd)?.sqrt()))
     }
 
     /// Reject negative absolute temperature and invalid resistance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `t` is negative or non-finite in kelvin,
+    /// [`NoiseError::InvalidResistance`] if `r` is not finite and strictly positive,
+    /// or [`NoiseError::Overflow`] if the resulting density is not finite.
     pub fn try_thermal_johnson(r: Resistance, t: Temperature) -> Result<Self, NoiseError> {
         nonnegative("absolute temperature", t.as_kelvin())?;
         if !r.is_finite() || r.in_unit(ohm) <= 0.0 {
@@ -148,6 +165,11 @@ impl VoltageNoiseDensity {
     }
 
     /// Reject invalid input instead of clamping negative bandwidth to zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` or `bandwidth` is negative or non-finite,
+    /// or [`NoiseError::Overflow`] if the integrated voltage is not finite.
     pub fn try_integrated_rms(self, bandwidth: Frequency) -> Result<Voltage, NoiseError> {
         nonnegative("amplitude spectral density", self.0)?;
         nonnegative("bandwidth", bandwidth.in_unit(hertz))?;
@@ -158,33 +180,40 @@ impl VoltageNoiseDensity {
             .ok_or(NoiseError::Overflow)
     }
 
+    /// Zero voltage noise density (`0 V/√Hz`).
     pub const ZERO: Self = Self(0.0);
 
+    /// Construct from volts per square-root hertz (`V/√Hz`).
     #[inline]
     pub const fn from_v_per_rthz(v_per_rthz: f64) -> Self {
         Self(v_per_rthz)
     }
 
+    /// Construct from an `f32` value in `V/√Hz`, widening to `f64`.
     #[inline]
     pub const fn from_f32_v_per_rthz(v_per_rthz: f32) -> Self {
         Self(v_per_rthz as f64)
     }
 
+    /// Construct from millivolts per square-root hertz (`mV/√Hz`).
     #[inline]
     pub fn from_mv_per_rthz(mv_per_rthz: f64) -> Self {
         Self(mv_per_rthz / 1e3)
     }
 
+    /// Construct from microvolts per square-root hertz (`µV/√Hz`).
     #[inline]
     pub fn from_uv_per_rthz(uv_per_rthz: f64) -> Self {
         Self(uv_per_rthz / 1e6)
     }
 
+    /// Construct from nanovolts per square-root hertz (`nV/√Hz`).
     #[inline]
     pub fn from_nv_per_rthz(nv_per_rthz: f64) -> Self {
         Self(nv_per_rthz / 1e9)
     }
 
+    /// Construct from picovolts per square-root hertz (`pV/√Hz`).
     #[inline]
     pub fn from_pv_per_rthz(pv_per_rthz: f64) -> Self {
         Self(pv_per_rthz / 1e12)
@@ -210,31 +239,37 @@ impl VoltageNoiseDensity {
         Self(noise_sqrt(4.0 * kbt_j * r_ohm))
     }
 
+    /// Return the noise density in `V/√Hz`.
     #[inline]
     pub const fn v_per_rthz(self) -> f64 {
         self.0
     }
 
+    /// Return the noise density in `V/√Hz`, narrowed to `f32`.
     #[inline]
     pub const fn to_f32_v_per_rthz(self) -> f32 {
         self.0 as f32
     }
 
+    /// Return the noise density in `mV/√Hz`.
     #[inline]
     pub fn mv_per_rthz(self) -> f64 {
         self.0 * 1e3
     }
 
+    /// Return the noise density in `µV/√Hz`.
     #[inline]
     pub fn uv_per_rthz(self) -> f64 {
         self.0 * 1e6
     }
 
+    /// Return the noise density in `nV/√Hz`.
     #[inline]
     pub fn nv_per_rthz(self) -> f64 {
         self.0 * 1e9
     }
 
+    /// Return the noise density in `pV/√Hz`.
     #[inline]
     pub fn pv_per_rthz(self) -> f64 {
         self.0 * 1e12
@@ -265,22 +300,29 @@ impl VoltageNoiseDensity {
         (self.0 * noise_sqrt(bandwidth.in_unit(hertz))) * volt
     }
 
+    /// Return `true` if the underlying value is neither infinite nor `NaN`.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.is_finite()
     }
 
+    /// Return the minimum of `self` and `other`, following [`f64::min`] semantics.
     #[inline]
     pub fn min(self, other: Self) -> Self {
         Self(self.0.min(other.0))
     }
 
+    /// Return the maximum of `self` and `other`, following [`f64::max`] semantics.
     #[inline]
     pub fn max(self, other: Self) -> Self {
         Self(self.0.max(other.0))
     }
 
     /// Format as an auto-prefixed ASCII wire string (e.g. `"8.5 nV/rtHz"`, `"0 V/rtHz"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if `self` is not finite.
     pub fn to_prefixed_string(self) -> Result<String, &'static str> {
         thaum::format_ascii_prefixed(self.0, "V/rtHz")
     }
@@ -288,16 +330,29 @@ impl VoltageNoiseDensity {
 
 impl CurrentNoiseDensity {
     /// Checked constructor rejecting negative or non-finite amplitude spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `a_per_rthz` is negative or non-finite.
     pub fn try_from_a_per_rthz(a_per_rthz: f64) -> Result<Self, NoiseError> {
         nonnegative("amplitude spectral density", a_per_rthz).map(Self)
     }
 
     /// Take the square root of a finite nonnegative power spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `psd` is negative or non-finite.
     pub fn try_from_psd_a2_per_hz(psd: f64) -> Result<Self, NoiseError> {
         Ok(Self(nonnegative("power spectral density", psd)?.sqrt()))
     }
 
     /// Checked shot noise `√(2 q |I_DC|)` rejecting non-finite currents or overflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `dc_current` is not finite,
+    /// or [`NoiseError::Overflow`] if the resulting density is not finite.
     pub fn try_shot_noise(dc_current: Current) -> Result<Self, NoiseError> {
         let i_a = dc_current.in_unit(ampere);
         if !i_a.is_finite() {
@@ -311,6 +366,12 @@ impl CurrentNoiseDensity {
     }
 
     /// Reject negative absolute temperature and invalid resistance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `t` is negative or non-finite in kelvin,
+    /// [`NoiseError::InvalidResistance`] if `r` is not finite and strictly positive,
+    /// or [`NoiseError::Overflow`] if the resulting density is not finite.
     pub fn try_thermal_johnson(r: Resistance, t: Temperature) -> Result<Self, NoiseError> {
         nonnegative("absolute temperature", t.as_kelvin())?;
         if !r.is_finite() || r.in_unit(ohm) <= 0.0 {
@@ -324,6 +385,11 @@ impl CurrentNoiseDensity {
     }
 
     /// Reject invalid input instead of clamping negative bandwidth to zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` or `bandwidth` is negative or non-finite,
+    /// or [`NoiseError::Overflow`] if the integrated current is not finite.
     pub fn try_integrated_rms(self, bandwidth: Frequency) -> Result<Current, NoiseError> {
         nonnegative("amplitude spectral density", self.0)?;
         nonnegative("bandwidth", bandwidth.in_unit(hertz))?;
@@ -334,38 +400,46 @@ impl CurrentNoiseDensity {
             .ok_or(NoiseError::Overflow)
     }
 
+    /// Zero current noise density (`0 A/√Hz`).
     pub const ZERO: Self = Self(0.0);
 
+    /// Construct from amperes per square-root hertz (`A/√Hz`).
     #[inline]
     pub const fn from_a_per_rthz(a_per_rthz: f64) -> Self {
         Self(a_per_rthz)
     }
 
+    /// Construct from an `f32` value in `A/√Hz`, widening to `f64`.
     #[inline]
     pub const fn from_f32_a_per_rthz(a_per_rthz: f32) -> Self {
         Self(a_per_rthz as f64)
     }
 
+    /// Construct from milliamperes per square-root hertz (`mA/√Hz`).
     #[inline]
     pub fn from_ma_per_rthz(ma_per_rthz: f64) -> Self {
         Self(ma_per_rthz / 1e3)
     }
 
+    /// Construct from microamperes per square-root hertz (`µA/√Hz`).
     #[inline]
     pub fn from_ua_per_rthz(ua_per_rthz: f64) -> Self {
         Self(ua_per_rthz / 1e6)
     }
 
+    /// Construct from nanoamperes per square-root hertz (`nA/√Hz`).
     #[inline]
     pub fn from_na_per_rthz(na_per_rthz: f64) -> Self {
         Self(na_per_rthz / 1e9)
     }
 
+    /// Construct from picoamperes per square-root hertz (`pA/√Hz`).
     #[inline]
     pub fn from_pa_per_rthz(pa_per_rthz: f64) -> Self {
         Self(pa_per_rthz / 1e12)
     }
 
+    /// Construct from femtoamperes per square-root hertz (`fA/√Hz`).
     #[inline]
     pub fn from_fa_per_rthz(fa_per_rthz: f64) -> Self {
         Self(fa_per_rthz / 1e15)
@@ -399,36 +473,43 @@ impl CurrentNoiseDensity {
         Self(noise_sqrt(4.0 * kbt_j / r_ohm))
     }
 
+    /// Return the noise density in `A/√Hz`.
     #[inline]
     pub const fn a_per_rthz(self) -> f64 {
         self.0
     }
 
+    /// Return the noise density in `A/√Hz`, narrowed to `f32`.
     #[inline]
     pub const fn to_f32_a_per_rthz(self) -> f32 {
         self.0 as f32
     }
 
+    /// Return the noise density in `mA/√Hz`.
     #[inline]
     pub fn ma_per_rthz(self) -> f64 {
         self.0 * 1e3
     }
 
+    /// Return the noise density in `µA/√Hz`.
     #[inline]
     pub fn ua_per_rthz(self) -> f64 {
         self.0 * 1e6
     }
 
+    /// Return the noise density in `nA/√Hz`.
     #[inline]
     pub fn na_per_rthz(self) -> f64 {
         self.0 * 1e9
     }
 
+    /// Return the noise density in `pA/√Hz`.
     #[inline]
     pub fn pa_per_rthz(self) -> f64 {
         self.0 * 1e12
     }
 
+    /// Return the noise density in `fA/√Hz`.
     #[inline]
     pub fn fa_per_rthz(self) -> f64 {
         self.0 * 1e15
@@ -459,49 +540,70 @@ impl CurrentNoiseDensity {
         (self.0 * noise_sqrt(bandwidth.in_unit(hertz))) * ampere
     }
 
+    /// Return `true` if the underlying value is neither infinite nor `NaN`.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.is_finite()
     }
 
+    /// Return the minimum of `self` and `other`, following [`f64::min`] semantics.
     #[inline]
     pub fn min(self, other: Self) -> Self {
         Self(self.0.min(other.0))
     }
 
+    /// Return the maximum of `self` and `other`, following [`f64::max`] semantics.
     #[inline]
     pub fn max(self, other: Self) -> Self {
         Self(self.0.max(other.0))
     }
 
     /// Format as an auto-prefixed ASCII wire string (e.g. `"1.2 pA/rtHz"`, `"0 A/rtHz"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if `self` is not finite.
     pub fn to_prefixed_string(self) -> Result<String, &'static str> {
         thaum::format_ascii_prefixed(self.0, "A/rtHz")
     }
 }
 
 impl VoltagePsd {
+    /// Zero voltage power spectral density (`0 V²/Hz`).
     pub const ZERO: Self = Self(0.0);
 
+    /// Construct from volts squared per hertz (`V²/Hz`).
     #[inline]
     pub const fn from_v2_per_hz(v2_per_hz: f64) -> Self {
         Self(v2_per_hz)
     }
 
+    /// Checked constructor rejecting negative or non-finite power spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `v2_per_hz` is negative or non-finite.
     pub fn try_from_v2_per_hz(v2_per_hz: f64) -> Result<Self, NoiseError> {
         nonnegative("power spectral density", v2_per_hz).map(Self)
     }
 
+    /// Return the power spectral density in `V²/Hz`.
     #[inline]
     pub const fn v2_per_hz(self) -> f64 {
         self.0
     }
 
+    /// Take the square root to obtain [`VoltageNoiseDensity`] (`V/√Hz`), clamping finite negative values to zero.
     #[inline]
     pub fn sqrt(self) -> VoltageNoiseDensity {
         VoltageNoiseDensity::from_psd_v2_per_hz(self.0)
     }
 
+    /// Checked square root to [`VoltageNoiseDensity`], rejecting negative or non-finite values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` is negative or non-finite.
     pub fn try_sqrt(self) -> Result<VoltageNoiseDensity, NoiseError> {
         VoltageNoiseDensity::try_from_psd_v2_per_hz(self.0)
     }
@@ -518,6 +620,12 @@ impl VoltagePsd {
         noise_sqrt(self.0 * bandwidth.in_unit(hertz)) * volt
     }
 
+    /// Checked RMS voltage `√(S_v * B)` over equivalent noise bandwidth `B`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` or `bandwidth` is negative or non-finite,
+    /// or [`NoiseError::Overflow`] if the integrated voltage is not finite.
     pub fn try_integrated_rms(self, bandwidth: Frequency) -> Result<Voltage, NoiseError> {
         nonnegative("power spectral density", self.0)?;
         nonnegative("bandwidth", bandwidth.in_unit(hertz))?;
@@ -525,6 +633,7 @@ impl VoltagePsd {
         out.is_finite().then_some(out).ok_or(NoiseError::Overflow)
     }
 
+    /// Return `true` if the underlying value is neither infinite nor `NaN`.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.is_finite()
@@ -532,27 +641,41 @@ impl VoltagePsd {
 }
 
 impl CurrentPsd {
+    /// Zero current power spectral density (`0 A²/Hz`).
     pub const ZERO: Self = Self(0.0);
 
+    /// Construct from amperes squared per hertz (`A²/Hz`).
     #[inline]
     pub const fn from_a2_per_hz(a2_per_hz: f64) -> Self {
         Self(a2_per_hz)
     }
 
+    /// Checked constructor rejecting negative or non-finite power spectral density.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `a2_per_hz` is negative or non-finite.
     pub fn try_from_a2_per_hz(a2_per_hz: f64) -> Result<Self, NoiseError> {
         nonnegative("power spectral density", a2_per_hz).map(Self)
     }
 
+    /// Return the power spectral density in `A²/Hz`.
     #[inline]
     pub const fn a2_per_hz(self) -> f64 {
         self.0
     }
 
+    /// Take the square root to obtain [`CurrentNoiseDensity`] (`A/√Hz`), clamping finite negative values to zero.
     #[inline]
     pub fn sqrt(self) -> CurrentNoiseDensity {
         CurrentNoiseDensity::from_psd_a2_per_hz(self.0)
     }
 
+    /// Checked square root to [`CurrentNoiseDensity`], rejecting negative or non-finite values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` is negative or non-finite.
     pub fn try_sqrt(self) -> Result<CurrentNoiseDensity, NoiseError> {
         CurrentNoiseDensity::try_from_psd_a2_per_hz(self.0)
     }
@@ -569,6 +692,12 @@ impl CurrentPsd {
         noise_sqrt(self.0 * bandwidth.in_unit(hertz)) * ampere
     }
 
+    /// Checked RMS current `√(S_i * B)` over equivalent noise bandwidth `B`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoiseError::Invalid`] if `self` or `bandwidth` is negative or non-finite,
+    /// or [`NoiseError::Overflow`] if the integrated current is not finite.
     pub fn try_integrated_rms(self, bandwidth: Frequency) -> Result<Current, NoiseError> {
         nonnegative("power spectral density", self.0)?;
         nonnegative("bandwidth", bandwidth.in_unit(hertz))?;
@@ -576,6 +705,7 @@ impl CurrentPsd {
         out.is_finite().then_some(out).ok_or(NoiseError::Overflow)
     }
 
+    /// Return `true` if the underlying value is neither infinite nor `NaN`.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.is_finite()

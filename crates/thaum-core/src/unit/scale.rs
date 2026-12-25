@@ -5,7 +5,9 @@ use super::{is_exact_pow10_f64, pow10_exact};
 /// A point scale with a linear step and an origin expressed in SI.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AffineScale {
+    /// Multiplicative step size relative to the SI unit.
     pub linear: LinearScale,
+    /// Origin offset expressed in canonical SI units.
     pub offset: f64,
 }
 
@@ -36,7 +38,9 @@ impl AffineScale {
 /// rounded reciprocal can differ by one unit in the last place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LinearScale {
+    /// Multiply the raw reading by this factor to obtain the SI value.
     Multiply(f64),
+    /// Divide the raw reading by this exact divisor to obtain the SI value.
     Divide(f64),
 }
 
@@ -58,6 +62,10 @@ impl LinearScale {
     }
 
     /// Convert between compatible scales and check the final storage precision.
+    ///
+    /// # Errors
+    /// Returns `ReadingError` if `value` is non-finite or converting to `target` in precision `P`
+    /// overflows or underflows a nonzero value to zero.
     pub fn try_convert_to<P: crate::RealScalar>(
         self,
         value: f64,
@@ -123,6 +131,7 @@ impl LinearScale {
         }
     }
 
+    /// Apply this linear conversion to `value`, producing its canonical SI magnitude.
     #[inline]
     pub fn apply(self, value: f64) -> f64 {
         match self {

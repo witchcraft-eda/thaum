@@ -47,6 +47,10 @@ impl<S: QuantitySpace> SpaceTolerance<S>
 where
     S::Scalar: RealScalar,
 {
+    /// Construct a space tolerance from per-coordinate absolute limits and a shared relative limit.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if `relative` or any coordinate of `absolute` is negative or non-finite.
     pub fn new(absolute: S, relative: S::Scalar) -> Result<Self, ToleranceError> {
         validate(0.0, relative.to_f64())?;
         let absolute = absolute.into_coordinates();
@@ -59,13 +63,17 @@ where
     }
 
     /// Use only per-coordinate absolute tolerances; the relative component is zero.
-    /// Returns an error if any coordinate is negative or non-finite.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if any coordinate of `absolute` is negative or non-finite.
     pub fn from_absolute(absolute: S) -> Result<Self, ToleranceError> {
         Self::new(absolute, S::Scalar::zero())
     }
 
     /// Use only a shared relative tolerance; every absolute component is zero.
-    /// Returns an error for a negative or non-finite tolerance.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if `relative` is negative or non-finite.
     pub fn from_relative(relative: S::Scalar) -> Result<Self, ToleranceError> {
         Self::new(S::from_coordinates(S::splat(S::Scalar::zero())), relative)
     }
@@ -87,10 +95,12 @@ where
             })
     }
 
+    /// Return the maximum normalized component error between `actual` and `expected` (values `<= 1` pass).
     pub fn scaled_error(&self, actual: S, expected: S) -> S::Scalar {
         S::Scalar::from_f64(self.error(actual, expected))
     }
 
+    /// Return `true` if every coordinate of `actual` and `expected` agrees within this tolerance.
     pub fn is_close(&self, actual: S, expected: S) -> bool {
         self.error(actual, expected) <= 1.0
     }

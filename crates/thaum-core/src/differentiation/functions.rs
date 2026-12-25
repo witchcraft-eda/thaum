@@ -7,16 +7,21 @@ use crate::{Coordinate, Number};
 
 /// Trigonometry supported by ordinary angles and typed dual angles.
 pub trait Trig {
+    /// Dimensionless numeric representation returned by trigonometric functions.
     type Output: Copy;
 
+    /// Compute `(sin(self), cos(self))` simultaneously.
     fn sin_cos(self) -> (Self::Output, Self::Output);
 
+    /// Compute the sine of this angle.
     fn sin(self) -> Self::Output
     where
         Self: Sized,
     {
         self.sin_cos().0
     }
+
+    /// Compute the cosine of this angle.
     fn cos(self) -> Self::Output
     where
         Self: Sized,
@@ -46,9 +51,42 @@ impl Trig for crate::f32::Angle {
 /// `Nondifferentiable`, even with a zero seed. Nonfinite inputs are rejected.
 /// Clamps propagate the selected bound's tangent.
 pub trait CheckedBranch: Copy {
+    /// Checked absolute value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if `self` (or its tangent) is
+    /// non-finite, or `DifferentiationError::Nondifferentiable` for dual inputs
+    /// at zero.
     fn try_abs(self) -> Result<Self, Error>;
+
+    /// Checked minimum of `self` and `other`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if either operand (or its
+    /// tangent) is non-finite, or `DifferentiationError::Nondifferentiable` for
+    /// dual inputs with equal primal values.
     fn try_min(self, other: Self) -> Result<Self, Error>;
+
+    /// Checked maximum of `self` and `other`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if either operand (or its
+    /// tangent) is non-finite, or `DifferentiationError::Nondifferentiable` for
+    /// dual inputs with equal primal values.
     fn try_max(self, other: Self) -> Result<Self, Error>;
+
+    /// Checked clamp of `self` to `[lower, upper]`, propagating the selected
+    /// bound's tangent for dual inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if any input or tangent is
+    /// non-finite, `DifferentiationError::OutsideDomain` if `lower > upper`, or
+    /// `DifferentiationError::Nondifferentiable` for dual inputs when
+    /// `lower == upper` or `self` equals either bound.
     fn try_clamp(self, lower: Self, upper: Self) -> Result<Self, Error>;
 }
 
@@ -87,7 +125,17 @@ impl<V: Coordinate> CheckedBranch for V {
 /// Checked square root. Negative values are outside the domain. Ordinary zero
 /// succeeds; its dual has no supported finite derivative, even with a zero seed.
 pub trait SquareRoot {
+    /// Quantity or scalar type produced by the square root.
     type Output;
+
+    /// Compute the checked principal square root of `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite, `DifferentiationError::OutsideDomain` if `self`
+    /// is negative, or `DifferentiationError::Nondifferentiable` for dual
+    /// inputs at zero.
     fn try_sqrt(self) -> Result<Self::Output, Error>;
 }
 
@@ -95,27 +143,191 @@ pub trait SquareRoot {
 /// Exponential derivatives retain a separate binary exponent until the final
 /// product is rounded, so primal underflow need not erase a nonzero derivative.
 pub trait RealFunctions: SquareRoot<Output = Self> + Sized {
+    /// Checked natural exponential `e^self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow).
     fn try_exp(self) -> Result<Self, Error>;
+
+    /// Checked base-2 exponential `2^self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow).
     fn try_exp2(self) -> Result<Self, Error>;
+
+    /// Checked `e^self - 1`, accurate near zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow).
     fn try_exp_m1(self) -> Result<Self, Error>;
+
+    /// Checked natural logarithm `ln(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::OutsideDomain` if `self <= 0`.
     fn try_ln(self) -> Result<Self, Error>;
+
+    /// Checked `ln(1 + self)`, accurate near zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::OutsideDomain` if `self <= -1`.
     fn try_ln_1p(self) -> Result<Self, Error>;
+
+    /// Checked base-2 logarithm `log2(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::OutsideDomain` if `self <= 0`.
     fn try_log2(self) -> Result<Self, Error>;
+
+    /// Checked base-10 logarithm `log10(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::OutsideDomain` if `self <= 0`.
     fn try_log10(self) -> Result<Self, Error>;
+
+    /// Checked cube root `cbrt(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::Nondifferentiable` for dual inputs
+    /// at zero.
     fn try_cbrt(self) -> Result<Self, Error>;
+
+    /// Checked integer power `self^exponent`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow), or
+    /// `DifferentiationError::OutsideDomain` if `self == 0` with `exponent < 0`.
     fn try_powi(self, exponent: i32) -> Result<Self, Error>;
+
+    /// Checked floating-point power `self^exponent`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if an input, result, or
+    /// tangent is non-finite, `DifferentiationError::OutsideDomain` if
+    /// `self < 0` or `self == 0` with `exponent < 0`, or
+    /// `DifferentiationError::Nondifferentiable` for dual inputs at `self == 0`
+    /// when `exponent < 1` or `exponent` has a nonzero tangent.
     fn try_powf(self, exponent: Self) -> Result<Self, Error>;
+
+    /// Checked sine `sin(self)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite.
     fn try_sin(self) -> Result<Self, Error>;
+
+    /// Checked cosine `cos(self)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite.
     fn try_cos(self) -> Result<Self, Error>;
+
+    /// Checked tangent `tan(self)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite, or `DifferentiationError::OutsideDomain` at poles
+    /// where `cos(self) == 0`.
     fn try_tan(self) -> Result<Self, Error>;
+
+    /// Checked principal inverse sine `asin(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, `DifferentiationError::OutsideDomain` if `|self| > 1`, or
+    /// `DifferentiationError::Nondifferentiable` for dual inputs at
+    /// `|self| == 1`.
     fn try_asin(self) -> Result<Self, Error>;
+
+    /// Checked principal inverse cosine `acos(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, `DifferentiationError::OutsideDomain` if `|self| > 1`, or
+    /// `DifferentiationError::Nondifferentiable` for dual inputs at
+    /// `|self| == 1`.
     fn try_acos(self) -> Result<Self, Error>;
+
+    /// Checked principal inverse tangent `atan(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite.
     fn try_atan(self) -> Result<Self, Error>;
+
+    /// Checked hyperbolic sine `sinh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow).
     fn try_sinh(self) -> Result<Self, Error>;
+
+    /// Checked hyperbolic cosine `cosh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input, result, or
+    /// tangent is non-finite (including overflow).
     fn try_cosh(self) -> Result<Self, Error>;
+
+    /// Checked hyperbolic tangent `tanh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite.
     fn try_tanh(self) -> Result<Self, Error>;
+
+    /// Checked inverse hyperbolic sine `asinh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite.
     fn try_asinh(self) -> Result<Self, Error>;
+
+    /// Checked inverse hyperbolic cosine `acosh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, `DifferentiationError::OutsideDomain` if `self < 1`, or
+    /// `DifferentiationError::Nondifferentiable` for dual inputs at `self == 1`.
     fn try_acosh(self) -> Result<Self, Error>;
+
+    /// Checked inverse hyperbolic tangent `atanh(self)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DifferentiationError::NonFinite` if the input or tangent is
+    /// non-finite, or `DifferentiationError::OutsideDomain` if `|self| >= 1`.
     fn try_atanh(self) -> Result<Self, Error>;
 }
 
@@ -306,7 +518,10 @@ where
 /// Thermodynamic temperature operations use the Kelvin origin for values and
 /// temperature differences for tangents. Affine offsets never enter a tangent.
 pub trait AbsoluteTemperature {
+    /// Representation of thermodynamic temperature raised to the fourth power (`T^4`).
     type FourthPower;
+
+    /// Compute the fourth power of thermodynamic temperature using the Kelvin origin.
     fn fourth_power(self) -> Self::FourthPower;
 }
 

@@ -7,6 +7,11 @@ use thaum_signals::{
 };
 
 /// Serialize `Vec<Q>` as `PrefixedSeries<Q>` (`{ "prefix", "unit", "values" }`).
+///
+/// # Errors
+///
+/// Returns `S::Error` if any value is non-finite or outside `Q`'s representable range,
+/// or if serialization fails.
 pub fn serialize<Q, S>(values: &[Q], serializer: S) -> Result<S::Ok, S::Error>
 where
     Q: PrefixedUnit,
@@ -16,6 +21,11 @@ where
 }
 
 /// Deserialize `PrefixedSeries<Q>` into `Vec<Q>`, strictly rejecting bare JSON arrays.
+///
+/// # Errors
+///
+/// Returns `D::Error` if the input is not a valid headered [`PrefixedSeries`] for `Q`
+/// or if deserialization fails.
 pub fn deserialize<'de, Q, D>(deserializer: D) -> Result<Vec<Q>, D::Error>
 where
     Q: PrefixedUnit,
@@ -24,9 +34,16 @@ where
     PrefixedSeries::<Q>::deserialize(deserializer).map(|s| s.to_quantities())
 }
 
+/// Serde adapter for `Option<Vec<Q>>` serialized as an optional [`PrefixedSeries`].
 pub mod option {
     use super::*;
 
+    /// Serialize `Option<Vec<Q>>` as an optional [`PrefixedSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any sample is non-finite or outside `Q`'s representable range,
+    /// or if serialization fails.
     pub fn serialize<Q, S>(values: &Option<Vec<Q>>, serializer: S) -> Result<S::Ok, S::Error>
     where
         Q: PrefixedUnit,
@@ -38,6 +55,12 @@ pub mod option {
         }
     }
 
+    /// Deserialize an optional [`PrefixedSeries`] into `Option<Vec<Q>>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is neither null/absent nor a valid headered
+    /// [`PrefixedSeries`] for `Q`.
     pub fn deserialize<'de, Q, D>(deserializer: D) -> Result<Option<Vec<Q>>, D::Error>
     where
         Q: PrefixedUnit,
@@ -49,10 +72,23 @@ pub mod option {
 }
 
 macro_rules! si_f64_series_adapter {
-    ($mod_name:ident, $qty:path) => {
+    ($mod_name:ident, $qty:path, $desc:literal) => {
+        #[doc = concat!(
+            "Serde adapter for `Vec<f64>` storing ",
+            $desc,
+            " values as a headered [`PrefixedSeries`].",
+        )]
         pub mod $mod_name {
             use super::*;
 
+            #[doc = concat!(
+                "Serialize SI `f64` values as a headered ",
+                $desc,
+                " [`PrefixedSeries`].\n\n",
+                "# Errors\n\n",
+                "Returns `S::Error` if any value is non-finite or outside the representable ",
+                "range, or if serialization fails.",
+            )]
             pub fn serialize<S: Serializer>(
                 values: &[f64],
                 serializer: S,
@@ -60,6 +96,15 @@ macro_rules! si_f64_series_adapter {
                 PrefixedSeries::<$qty>::from_si_slice(values).serialize(serializer)
             }
 
+            #[doc = concat!(
+                "Deserialize a headered ",
+                $desc,
+                " [`PrefixedSeries`] into SI `Vec<f64>` values.\n\n",
+                "# Errors\n\n",
+                "Returns `D::Error` if the input is not a valid headered ",
+                $desc,
+                " [`PrefixedSeries`] or if deserialization fails.",
+            )]
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<Vec<f64>, D::Error> {
@@ -69,22 +114,43 @@ macro_rules! si_f64_series_adapter {
     };
 }
 
-si_f64_series_adapter!(time_s, thaum::f64::Time);
-si_f64_series_adapter!(freq_hz, thaum::f64::Frequency);
-si_f64_series_adapter!(voltage_v, thaum::f64::Voltage);
-si_f64_series_adapter!(current_a, thaum::f64::Current);
-si_f64_series_adapter!(resistance_ohm, thaum::f64::Resistance);
-si_f64_series_adapter!(capacitance_f, thaum::f64::Capacitance);
+si_f64_series_adapter!(time_s, thaum::f64::Time, "SI time (`s`)");
+si_f64_series_adapter!(freq_hz, thaum::f64::Frequency, "SI frequency (`Hz`)");
+si_f64_series_adapter!(voltage_v, thaum::f64::Voltage, "SI voltage (`V`)");
+si_f64_series_adapter!(current_a, thaum::f64::Current, "SI current (`A`)");
+si_f64_series_adapter!(
+    resistance_ohm,
+    thaum::f64::Resistance,
+    "SI resistance (`ohm`)"
+);
+si_f64_series_adapter!(
+    capacitance_f,
+    thaum::f64::Capacitance,
+    "SI capacitance (`F`)"
+);
 
+/// Serde adapter for `Vec<f64>` storing angle values in degrees (`deg`).
 pub mod deg_f64 {
     use super::*;
 
+    /// Serialize degree values as a headered angle [`PrefixedSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or outside the representable range,
+    /// or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         PrefixedSeries::<thaum::f64::Angle>::from_degree_values(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered angle [`PrefixedSeries`] into `Vec<f64>` values in degrees (`deg`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid angle [`PrefixedSeries`], if any
+    /// converted degree value is non-finite, or if deserialization fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let degrees = PrefixedSeries::<thaum::f64::Angle>::deserialize(deserializer)?.to_deg_vec();
         validate_all_finite(&degrees).map_err(D::Error::custom)?;
@@ -92,10 +158,17 @@ pub mod deg_f64 {
     }
 }
 
+/// Serde adapter for `BTreeMap<String, Vec<f64>>` storing named SI voltage (`V`) series.
 pub mod voltage_v_map {
     use super::*;
     use serde::ser::SerializeMap;
 
+    /// Serialize a map of named SI voltage vectors as headered [`PrefixedSeries`] entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or outside the representable range,
+    /// or if serialization fails.
     pub fn serialize<S: Serializer>(
         map: &BTreeMap<String, Vec<f64>>,
         serializer: S,
@@ -108,6 +181,12 @@ pub mod voltage_v_map {
         ser.end()
     }
 
+    /// Deserialize a map of headered voltage [`PrefixedSeries`] entries into SI `Vec<f64>` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if any entry is not a valid voltage [`PrefixedSeries`] or if
+    /// deserialization fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<BTreeMap<String, Vec<f64>>, D::Error> {
@@ -117,15 +196,26 @@ pub mod voltage_v_map {
     }
 }
 
+/// Serde adapter for `Vec<Decibel>` serialized as a `dB` [`UnitSeries`].
 pub mod decibels {
     use super::*;
 
+    /// Serialize [`Decibel`] values as a headered `dB` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Decibel], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_decibels(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dB` [`UnitSeries`] into `Vec<Decibel>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dB"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<Decibel>, D::Error> {
@@ -140,15 +230,26 @@ pub mod decibels {
     }
 }
 
+/// Serde adapter for `Vec<Dbm>` serialized as a `dBm` [`UnitSeries`].
 pub mod dbm {
     use super::*;
 
+    /// Serialize [`Dbm`] values as a headered `dBm` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Dbm], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbm(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBm` [`UnitSeries`] into `Vec<Dbm>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBm"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Dbm>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBm" {
@@ -161,15 +262,26 @@ pub mod dbm {
     }
 }
 
+/// Serde adapter for `Vec<Dbc>` serialized as a `dBc` [`UnitSeries`].
 pub mod dbc {
     use super::*;
 
+    /// Serialize [`Dbc`] values as a headered `dBc` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Dbc], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbc(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBc` [`UnitSeries`] into `Vec<Dbc>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBc"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Dbc>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBc" {
@@ -182,15 +294,26 @@ pub mod dbc {
     }
 }
 
+/// Serde adapter for `Vec<DbcPerHz>` serialized as a `dBc/Hz` [`UnitSeries`].
 pub mod dbc_per_hz {
     use super::*;
 
+    /// Serialize [`DbcPerHz`] values as a headered `dBc/Hz` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[DbcPerHz], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbc_per_hz(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBc/Hz` [`UnitSeries`] into `Vec<DbcPerHz>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBc/Hz"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<DbcPerHz>, D::Error> {
@@ -205,9 +328,16 @@ pub mod dbc_per_hz {
     }
 }
 
+/// Serde adapter for `Vec<VoltageNoiseDensity>` serialized as a `V/rtHz` [`UnitSeries`].
 pub mod voltage_noise {
     use super::*;
 
+    /// Serialize [`VoltageNoiseDensity`] values as a headered `V/rtHz` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any sample is non-finite or outside the representable range,
+    /// or if serialization fails.
     pub fn serialize<S: Serializer>(
         values: &[VoltageNoiseDensity],
         serializer: S,
@@ -217,6 +347,12 @@ pub mod voltage_noise {
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `V/rtHz` [`UnitSeries`] into `Vec<VoltageNoiseDensity>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"V/rtHz"`
+    /// or if SI conversion fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<VoltageNoiseDensity>, D::Error> {
@@ -235,15 +371,28 @@ pub mod voltage_noise {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing SI voltage noise density (`V/rtHz`) as a [`UnitSeries`].
 pub mod voltage_noise_f64 {
     use super::*;
 
+    /// Serialize SI voltage noise density values as a headered `V/rtHz` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any sample is non-finite or outside the representable range,
+    /// or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_voltage_noise_si(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `V/rtHz` [`UnitSeries`] into SI `Vec<f64>` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"V/rtHz"`
+    /// or if SI conversion fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "V/rtHz" {
@@ -256,15 +405,26 @@ pub mod voltage_noise_f64 {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing raw decibel (`dB`) values as a [`UnitSeries`].
 pub mod db_f64 {
     use super::*;
 
+    /// Serialize raw decibel values as a headered `dB` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_db(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dB` [`UnitSeries`] into raw `Vec<f64>` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dB"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dB" {
@@ -277,15 +437,26 @@ pub mod db_f64 {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing raw full-scale decibel (`dBFS`) values as a [`UnitSeries`].
 pub mod dbfs_f64 {
     use super::*;
 
+    /// Serialize raw full-scale decibel values as a headered `dBFS` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbfs(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBFS` [`UnitSeries`] into raw `Vec<f64>` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBFS"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBFS" {
@@ -298,15 +469,26 @@ pub mod dbfs_f64 {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing raw voltage-level (`dBV`) values as a [`UnitSeries`].
 pub mod dbv_f64 {
     use super::*;
 
+    /// Serialize raw `dBV` values as a headered `dBV` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbv(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBV` [`UnitSeries`] into raw `Vec<f64>` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBV"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBV" {
@@ -319,15 +501,26 @@ pub mod dbv_f64 {
     }
 }
 
+/// Serde adapter for `Vec<Dbw>` serialized as a `dBW` [`UnitSeries`].
 pub mod dbw {
     use super::*;
 
+    /// Serialize [`Dbw`] values as a headered `dBW` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Dbw], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbw(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBW` [`UnitSeries`] into `Vec<Dbw>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBW"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Dbw>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBW" {
@@ -340,15 +533,26 @@ pub mod dbw {
     }
 }
 
+/// Serde adapter for `Vec<Dbv>` serialized as a `dBV` [`UnitSeries`].
 pub mod dbv {
     use super::*;
 
+    /// Serialize [`Dbv`] values as a headered `dBV` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Dbv], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbv_typed(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBV` [`UnitSeries`] into `Vec<Dbv>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBV"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Dbv>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBV" {
@@ -361,15 +565,26 @@ pub mod dbv {
     }
 }
 
+/// Serde adapter for `Vec<Dbfs>` serialized as a `dBFS` [`UnitSeries`].
 pub mod dbfs {
     use super::*;
 
+    /// Serialize [`Dbfs`] values as a headered `dBFS` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[Dbfs], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbfs_typed(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBFS` [`UnitSeries`] into `Vec<Dbfs>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBFS"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Dbfs>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.unit() != "dBFS" {
@@ -382,15 +597,26 @@ pub mod dbfs {
     }
 }
 
+/// Serde adapter for `Vec<DbmPerHz>` serialized as a `dBm/Hz` [`UnitSeries`].
 pub mod dbm_per_hz {
     use super::*;
 
+    /// Serialize [`DbmPerHz`] values as a headered `dBm/Hz` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[DbmPerHz], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dbm_per_hz(values)
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `dBm/Hz` [`UnitSeries`] into `Vec<DbmPerHz>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"dBm/Hz"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<DbmPerHz>, D::Error> {
@@ -405,9 +631,16 @@ pub mod dbm_per_hz {
     }
 }
 
+/// Serde adapter for `Vec<CurrentNoiseDensity>` serialized as an `A/rtHz` [`UnitSeries`].
 pub mod current_noise {
     use super::*;
 
+    /// Serialize [`CurrentNoiseDensity`] values as a headered `A/rtHz` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any sample is non-finite or outside the representable range,
+    /// or if serialization fails.
     pub fn serialize<S: Serializer>(
         values: &[CurrentNoiseDensity],
         serializer: S,
@@ -417,6 +650,12 @@ pub mod current_noise {
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `A/rtHz` [`UnitSeries`] into `Vec<CurrentNoiseDensity>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid [`UnitSeries`] with unit `"A/rtHz"`
+    /// or if SI conversion fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<CurrentNoiseDensity>, D::Error> {
@@ -435,15 +674,27 @@ pub mod current_noise {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing voltage ratios (`V/V`) as a [`UnitSeries`].
 pub mod v_per_v_f64 {
     use super::*;
 
+    /// Serialize voltage-ratio values as a headered `V/V` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_v_per_v(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `V/V` or `1` [`UnitSeries`] into `Vec<f64>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid dimensionless ratio [`UnitSeries`]
+    /// with unit `"V/V"` or `"1"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.quantity_kind()
@@ -464,15 +715,27 @@ pub mod v_per_v_f64 {
     }
 }
 
+/// Serde adapter for `Vec<f64>` storing dimensionless (`1`) values as a [`UnitSeries`].
 pub mod unitless_f64 {
     use super::*;
 
+    /// Serialize dimensionless values as a headered `1` [`UnitSeries`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `S::Error` if any value is non-finite or if serialization fails.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
         UnitSeries::from_dimensionless(values.to_vec())
             .map_err(S::Error::custom)?
             .serialize(serializer)
     }
 
+    /// Deserialize a headered `1` [`UnitSeries`] into `Vec<f64>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` if the input is not a valid dimensionless ratio [`UnitSeries`]
+    /// with unit `"1"`.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
         let s = UnitSeries::deserialize(deserializer)?;
         if s.quantity_kind()

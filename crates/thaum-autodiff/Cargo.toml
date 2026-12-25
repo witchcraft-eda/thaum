@@ -13,6 +13,9 @@ description = "Typed forward-mode differentiation and finite differences for phy
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [dependencies]
 broomstick-differentiation.workspace = true
 thiserror.workspace = true

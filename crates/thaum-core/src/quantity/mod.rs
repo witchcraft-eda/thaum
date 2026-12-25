@@ -33,9 +33,13 @@ macro_rules! quantity_module {
         pub use crate::{
             DisplayIn, DisplaySi, Percent, Ppm, PressureError, QuantityRangeExt, Reading, Tolerance,
         };
+        /// Dimensionless number in this namespace's scalar precision.
         pub type Number = crate::Number<$scalar>;
+        /// Absolute thermodynamic temperature point in this namespace's scalar precision.
         pub type Temperature = crate::Temperature<$scalar>;
+        /// Vacuum-referenced absolute pressure in this namespace's scalar precision.
         pub type AbsolutePressure = crate::AbsolutePressure<$scalar>;
+        /// Reference-relative gauge pressure in this namespace's scalar precision.
         pub type GaugePressure = crate::GaugePressure<$scalar>;
         #[cfg(feature = "linear")]
         crate::quantity::shape_namespace!($scalar);

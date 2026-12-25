@@ -1,6 +1,7 @@
 //! Procedural macros for `thaum`. Import the derive and the two public
 //! macros from `thaum` so their generated paths match the runtime crate.
 //! The crate README shows a complete example using a state and its rate.
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;

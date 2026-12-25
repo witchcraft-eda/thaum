@@ -334,32 +334,43 @@ macro_rules! diagonal_constructor {
 macro_rules! shape_namespace {
     ($scalar:ty) => {
         pub use crate::ComplexExt;
+        /// Complex value defaulting to this namespace's scalar precision.
         pub type Complex<Q = $scalar> = crate::Complex<Q>;
+        /// Constructs a complex value using this namespace's precision.
         pub trait ComplexConstructor<Q>: Sized {
+            /// Create a complex value from real (`re`) and imaginary (`im`) parts.
             fn new(re: Q, im: Q) -> Self;
         }
 
         pub use crate::{Frame, Unframed};
+        /// Complex electrical impedance (`Complex<Resistance>`).
         pub type Impedance = crate::Complex<Resistance>;
         pub use crate::Matrix;
         pub use crate::Vector;
+        /// Two-component vector defaulting to this namespace's scalar precision.
         pub type Vector2<Q = $scalar, F = crate::Unframed> = crate::Vector<Q, 2, F>;
+        /// Three-component vector defaulting to this namespace's scalar precision.
         pub type Vector3<Q = $scalar, F = crate::Unframed> = crate::Vector<Q, 3, F>;
+        /// 2×2 matrix defaulting to this namespace's scalar precision.
         pub type Matrix2<Q = $scalar> = crate::Matrix<Q, 2, 2>;
+        /// 3×3 matrix defaulting to this namespace's scalar precision.
         pub type Matrix3<Q = $scalar> = crate::Matrix<Q, 3, 3>;
 
         /// Constructs a two-component vector using this namespace's precision.
         pub trait Vector2Constructor<Q>: Sized {
+            /// Create a 2D vector from `(x, y)` components.
             fn new(x: Q, y: Q) -> Self;
         }
 
         /// Constructs a three-component vector using this namespace's precision.
         pub trait Vector3Constructor<Q>: Sized {
+            /// Create a 3D vector from `(x, y, z)` components.
             fn new(x: Q, y: Q, z: Q) -> Self;
         }
 
         /// Constructs a diagonal matrix using this namespace's precision.
         pub trait MatrixDiagonal<Q, const N: usize>: Sized {
+            /// Create an `N×N` diagonal matrix with `values` on the main diagonal and zeros elsewhere.
             fn diagonal(values: [Q; N]) -> Self;
         }
 
@@ -430,6 +441,7 @@ macro_rules! shape_namespace {
 
         /// Constructs a dimensionless identity using this namespace's precision.
         pub trait MatrixIdentity: Sized {
+            /// Create the multiplicative identity matrix.
             fn identity() -> Self;
         }
 

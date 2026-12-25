@@ -3,12 +3,21 @@
 use super::{DifferentiableSpace, Dual, SeededSpace};
 use crate::{StateSpace, state::Linear};
 
+/// A [`StateSpace`] value that can be seeded with a local tangent increment.
 pub trait DifferentiableState<C = Linear>: StateSpace<C> {
+    /// Seeded dual representation pairing this state with a local tangent increment.
     type Seeded: SeededState<C, Values = Self>;
+
+    /// Attach a local increment `direction` as the first-order tangent at `self`.
     fn seed_state(self, direction: Self::Increment) -> Self::Seeded;
 }
+
+/// Splits a seeded state back into its primal state and local tangent increment.
 pub trait SeededState<C = Linear> {
+    /// Underlying primal [`StateSpace`] type.
     type Values: StateSpace<C>;
+
+    /// Separate `self` into its primal state and local tangent increment.
     fn split_state(self) -> (Self::Values, <Self::Values as StateSpace<C>>::Increment);
 }
 impl<S> DifferentiableState for S

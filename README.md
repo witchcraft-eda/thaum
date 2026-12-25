@@ -31,6 +31,7 @@ Only `std` is enabled by default, add `features = ["full"]` for all modules or p
 | model         | `QuantitySpace`, `StateSpace`, `LinearMap`, and their macros        |
 | arrays        | Runtime vectors, matrices, and strided views                        |
 | autodiff      | Forward-mode differentiation, Jacobians, and finite differences     |
+| geometry      | Frame-checked points, rotations, and rigid transforms               |
 | interval      | Outward-rounded enclosures and certified linear bounds              |
 | linalg-dense  | Typed dense linear solvers and residual reports                     |
 | linalg-sparse | Typed sparse and iterative linear solvers and residual reports      |

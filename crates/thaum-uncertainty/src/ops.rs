@@ -14,7 +14,9 @@ use thaum::Number;
 /// Accepts a borrowed `&Uncertain<Q>` (without cloning), an owned `Uncertain<Q>`,
 /// or an exact deterministic value `Q`.
 pub enum UncertainArg<'a, Q: UncertainValue> {
+    /// Borrowed reference to an existing [`Uncertain`] quantity.
     Borrowed(&'a Uncertain<Q>),
+    /// Owned [`Uncertain`] quantity or exact deterministic value lifted via [`Uncertain::exact`].
     Owned(Uncertain<Q>),
 }
 

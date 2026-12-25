@@ -36,6 +36,10 @@ use serde::{Deserializer, Serializer, ser::Error as _};
 pub use super::{deserialize as deserialize_quantity, deserialize_with};
 
 /// Serialize a [`PrefixedUnit`] quantity as an auto-prefixed ASCII string (e.g. `"5 pF"`, `"3.3 V"`).
+///
+/// # Errors
+///
+/// Returns a serializer error if `value` is non-finite or cannot be formatted or serialized.
 pub fn serialize<Q, S>(value: &Q, serializer: S) -> Result<S::Ok, S::Error>
 where
     Q: PrefixedUnit,
@@ -46,6 +50,10 @@ where
 }
 
 /// Strictly deserialize an explicit-unit string into `Q`, rejecting bare JSON floats and wrong units.
+///
+/// # Errors
+///
+/// Returns a deserializer error if the input is not a string, lacks valid units, or mismatches `Q`.
 pub fn deserialize<'de, Q, D>(deserializer: D) -> Result<Q, D::Error>
 where
     Q: PrefixedUnit,
@@ -63,6 +71,10 @@ where
 
 /// Serialize a reading as its automatically prefixed SI quantity. Use
 /// `serialize_with` when an archive mandates the quantity's spelling.
+///
+/// # Errors
+///
+/// Returns a serializer error if converting the reading to SI or formatting fails.
 pub fn serialize_reading<Q, U, S>(
     value: &crate::Reading<Q, U>,
     serializer: S,
@@ -79,6 +91,10 @@ where
 }
 
 /// Optional counterpart to [`serialize_reading`].
+///
+/// # Errors
+///
+/// Returns a serializer error if converting a present reading to SI or serializing fails.
 pub fn serialize_optional_reading<Q, U, S>(
     value: &Option<crate::Reading<Q, U>>,
     serializer: S,

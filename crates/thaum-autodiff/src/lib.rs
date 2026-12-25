@@ -1,3 +1,4 @@
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 //! Typed first-order differentiation of user-written physical models.
 //!
@@ -192,8 +193,11 @@ mod readme {}
 /// let _ = directional_derivative(|x| x, 2.0 * meter, 1.0 * meter / second);
 /// ```
 pub struct Linearization<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> {
+    /// Model output evaluated at the linearization point.
     pub value: B,
+    /// Local linear map (Jacobian) from input changes to output changes.
     pub jacobian: LinearMap<A, B>,
+    /// Number of model evaluations performed to construct this linearization.
     pub evaluations: usize,
 }
 
@@ -248,6 +252,13 @@ where
 /// seeds catches some violations, but is not a proof of purity or smoothness.
 /// Storage and arithmetic use the selected precision (`f32` stays `f32`).
 /// Each basis direction is one canonical SI unit, with no finite-difference step.
+///
+/// # Errors
+///
+/// Returns [`DifferentiationError::EmptySpace`] if `A` has zero dimension,
+/// [`DifferentiationError::NonFinite`] if `state`, any primal output, or any
+/// derivative coordinate is non-finite, or [`DifferentiationError::InconsistentModel`]
+/// if primal outputs differ across basis evaluations.
 pub fn linearize<A, O>(
     model: impl Fn(A::Seeded) -> O,
     state: A,
@@ -263,6 +274,12 @@ where
 }
 
 /// Fallible version of [`linearize`], for checked elementary functions and domains.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] if `A` is empty, any input, output,
+/// or derivative is non-finite, or primal outputs disagree across seeds.
 pub fn try_linearize<A, O, E>(
     model: impl Fn(A::Seeded) -> Result<O, E>,
     state: A,
@@ -295,6 +312,11 @@ where
 
 /// Differentiate along a typed input change with one model evaluation.
 /// The result has the output's change kind. This does not assume a time axis.
+///
+/// # Errors
+///
+/// Returns [`DifferentiationError::NonFinite`] if `state`, `direction`, the
+/// primal output, or the resulting derivative contains a non-finite coordinate.
 pub fn directional_derivative<A, O>(
     model: impl FnOnce(A::Seeded) -> O,
     state: A,
@@ -315,6 +337,12 @@ where
 }
 
 /// Fallible directional evaluation preserving the model's own error type.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` fails, or
+/// [`LinearizationError::Differentiation`] with [`DifferentiationError::NonFinite`]
+/// if `state`, `direction`, the primal output, or the derivative is non-finite.
 pub fn try_directional_derivative<A, O, E>(
     model: impl FnOnce(A::Seeded) -> Result<O, E>,
     state: A,
@@ -339,6 +367,11 @@ where
 /// Differentiate along physical time rates with one model evaluation.
 /// Conversion through one SI second is exact unit bookkeeping, not a finite
 /// difference step. The result retains the registered output rate kind.
+///
+/// # Errors
+///
+/// Returns [`DifferentiationError::NonFinite`] if `state`, `rates`, the primal
+/// output, or the resulting output rate contains a non-finite coordinate.
 pub fn time_derivative<A, O>(
     model: impl FnOnce(A::Seeded) -> O,
     state: A,
@@ -361,6 +394,12 @@ where
 }
 
 /// Fallible time-rate evaluation preserving the model's own error type.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` fails, or
+/// [`LinearizationError::Differentiation`] with [`DifferentiationError::NonFinite`]
+/// if `state`, `rates`, the primal output, or the output rate is non-finite.
 pub fn try_time_derivative<A, O, E>(
     model: impl FnOnce(A::Seeded) -> Result<O, E>,
     state: A,
@@ -380,8 +419,10 @@ where
 /// An error reported by the model, or by the differentiation operation itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LinearizationError<E> {
+    /// The model callback returned an error.
     #[error("model evaluation failed: {0}")]
     Model(#[source] E),
+    /// Differentiation itself failed (for example, non-finite values or an empty space).
     #[error("{0}")]
     Differentiation(#[from] DifferentiationError),
 }

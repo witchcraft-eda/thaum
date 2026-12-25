@@ -10,7 +10,14 @@ use core::{fmt, marker::PhantomData};
 /// conversion uses the exact ratio; approximate scales remain unsupported.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnitScale {
-    ExactRatio { numerator: u128, denominator: u128 },
+    /// Exact positive rational scale relative to the coherent SI unit.
+    ExactRatio {
+        /// Positive numerator of the reduced ratio.
+        numerator: u128,
+        /// Positive denominator of the reduced ratio.
+        denominator: u128,
+    },
+    /// Positive finite floating-point scale relative to the coherent SI unit.
     Approximate(f64),
 }
 
@@ -71,10 +78,15 @@ impl UnitScale {
 /// A rejected catalog definition or merge. Existing catalogs are never mutated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogError {
+    /// A symbol, name, or alias violates the unit token syntax.
     InvalidName(String),
+    /// A spelling collides with an existing custom unit or expanded prefix alias.
     DuplicateName(String),
+    /// A spelling collides with a built-in unit or reserved symbol.
     ReservedName(String),
+    /// A scale factor or ratio term is non-finite, non-positive, or zero.
     InvalidScale,
+    /// An exact ratio was defined against a reference unit whose SI scale is not one.
     NonCoherentReference,
 }
 
@@ -134,6 +146,7 @@ pub struct UnitDescription {
 }
 
 impl UnitDescription {
+    /// Primary unit symbol.
     pub fn symbol(&self) -> &str {
         &self.symbol
     }
@@ -148,10 +161,12 @@ impl UnitDescription {
         &self.aliases
     }
 
+    /// Scale provenance relative to the coherent SI unit.
     pub fn scale(&self) -> UnitScale {
         self.scale
     }
 
+    /// Whether SI prefixes are accepted before each alias.
     pub fn accepts_prefixes(&self) -> bool {
         self.prefixes
     }
@@ -196,6 +211,13 @@ impl<Q: CatalogUnit> UnitDefinition<Q> {
     /// This restriction avoids treating an already-rounded scale such as inch or
     /// degree as exact. For a different reference use [`Self::scaled`], whose
     /// provenance is explicitly approximate. Integers are reduced and retained.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::NonCoherentReference`] if `reference` does not have
+    /// an exact SI scale of one, [`CatalogError::InvalidName`] if `symbol` or `name`
+    /// is invalid, or [`CatalogError::InvalidScale`] if `numerator` or `denominator`
+    /// is zero or fails to yield a positive finite `f64` scale.
     pub fn exact_ratio(
         symbol: &str,
         name: &str,
@@ -221,6 +243,12 @@ impl<Q: CatalogUnit> UnitDefinition<Q> {
     }
 
     /// Define a positive approximate multiple of any existing linear unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidScale`] if `factor`, `reference`'s scale, or
+    /// their product is not positive and finite, or [`CatalogError::InvalidName`] if
+    /// `symbol` or `name` is invalid.
     pub fn scaled(
         symbol: &str,
         name: &str,
@@ -263,6 +291,11 @@ impl<Q: CatalogUnit> UnitDefinition<Q> {
     }
 
     /// Add an exact, case-sensitive token. Plurals must be added explicitly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidName`] if `alias` violates the unit token syntax,
+    /// or [`CatalogError::DuplicateName`] if `alias` is already registered on this definition.
     pub fn alias(mut self, alias: &str) -> Result<Self, CatalogError> {
         check_name(alias)?;
 
@@ -298,6 +331,7 @@ impl<Q: CatalogUnit> UnitDefinition<Q> {
         })
     }
 
+    /// Read-only metadata describing this unit definition.
     pub fn description(&self) -> &UnitDescription {
         &self.description
     }

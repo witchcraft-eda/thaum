@@ -77,7 +77,9 @@ pub struct Vector<Q, const N: usize, F = Unframed> {
     frame: PhantomData<fn() -> F>,
 }
 
+/// A two-component uniform-quantity vector.
 pub type Vector2<Q, F = Unframed> = Vector<Q, 2, F>;
+/// A three-component uniform-quantity vector.
 pub type Vector3<Q, F = Unframed> = Vector<Q, 3, F>;
 
 /// A scalar, quantity, or unit that can scale a vector component-wise.
@@ -110,18 +112,22 @@ impl<Q, const N: usize, F> Vector<Q, N, F> {
         }
     }
 
+    /// Unwrap the vector into its underlying component array.
     pub fn into_array(self) -> [Q; N] {
         self.components
     }
 
+    /// Borrow the underlying component array.
     pub fn as_array(&self) -> &[Q; N] {
         &self.components
     }
 
+    /// Mutably borrow the underlying component array.
     pub fn as_mut_array(&mut self) -> &mut [Q; N] {
         &mut self.components
     }
 
+    /// Apply `f` to every component, preserving length and coordinate frame.
     pub fn map<R>(self, f: impl FnMut(Q) -> R) -> Vector<R, N, F> {
         Vector::from_framed_array(self.components.map(f))
     }
@@ -190,9 +196,13 @@ impl<Q: Coordinate, const N: usize, F> Vector<Q, N, F> {
         ))
     }
 
-    /// A dimensionless unit vector. Scaling avoids overflow/underflow of the norm.
-    /// Zero vectors (including zero-dimensional ones) and non-finite components
-    /// return `NormalizeError`.
+    /// Return a dimensionless unit vector in the same direction, scaling to avoid
+    /// norm overflow or underflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NormalizeError::Zero` for zero or zero-dimensional vectors, or
+    /// `NormalizeError::NonFinite` if any component is `NaN` or infinite.
     pub fn try_normalized(self) -> Result<Vector<Q::Scalar, N, F>, NormalizeError> {
         broomstick_sum::normalize(self.components.map(Coordinate::into_si))
             .map(Vector::from_framed_array)
@@ -225,6 +235,7 @@ impl<Q: TimeDerivative, const N: usize, F> TimeDerivative for Vector<Q, N, F> {
 }
 
 impl<Q: Coordinate, F> Vector<Q, 3, F> {
+    /// Right-handed 3D cross product using the registered physical relationship.
     pub fn cross<R: Copy>(
         self,
         rhs: Vector<R, 3, F>,
@@ -279,9 +290,11 @@ impl<S: crate::UnitSpec, U: Copy, T: crate::UnitMul<U, S>, const N: usize, F> cr
 }
 
 impl<Q, const N: usize> Vector<Q, N> {
+    /// Construct an unframed vector from an array of components.
     pub const fn from_array(components: [Q; N]) -> Self {
         Self::from_framed_array(components)
     }
+
     /// Assert a frame at an input boundary, without changing coordinates.
     pub fn assert_frame<F>(self) -> Vector<Q, N, F> {
         Vector::from_unframed(self)

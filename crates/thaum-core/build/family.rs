@@ -98,7 +98,7 @@ pub fn generate(
         write!(out, ", {alias}=<Self as FamilyTypes>::{kind}").unwrap();
     }
     out.push_str(
-        "> {\nfn constant<V: FamilyConstant<Self>>(value: V) -> V::Output
+        "> {\n/// Lift a fixed physical constant into this quantity family.\nfn constant<V: FamilyConstant<Self>>(value: V) -> V::Output
     where Self: Sized {
         value.lift()
     }
@@ -111,14 +111,23 @@ pub fn generate(
     }
     out.push_str("}\n");
     for precision in ["f32", "f64"] {
-        write!(out, "pub mod {precision} {{\nuse super::*;\n").unwrap();
+        write!(
+            out,
+            "/// `{precision}` quantity families for ordinary values and perturbations.\npub mod {precision} {{\nuse super::*;\n"
+        )
+        .unwrap();
         for family in ["Values", "Perturbations"] {
             if family == "Perturbations" && !cfg!(feature = "autodiff") {
                 continue;
             }
+            let family_doc = if family == "Values" {
+                format!("Ordinary `{precision}` quantity family.")
+            } else {
+                format!("First-order `{precision}` dual perturbation family.")
+            };
             writeln!(
                 out,
-                "#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct {family};"
+                "/// {family_doc}\n#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct {family};"
             )
             .unwrap();
             let repr = if family == "Values" {

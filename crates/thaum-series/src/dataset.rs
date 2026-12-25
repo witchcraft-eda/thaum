@@ -48,6 +48,11 @@ fn validate_axis<X: SampleValue>(axis: &[X]) -> Result<(), TraceError> {
 
 impl<X: SampleValue> Dataset<X> {
     /// Create an empty multi-channel dataset over a validated strictly increasing axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `axis` has fewer than two points, contains a non-finite
+    /// value, is not strictly increasing, or spans a non-finite width.
     pub fn new(axis: Vec<X>) -> Result<Self, TraceError> {
         validate_axis(&axis)?;
         Ok(Self {
@@ -57,6 +62,11 @@ impl<X: SampleValue> Dataset<X> {
     }
 
     /// Create a dataset from an already-shared `Arc<[X]>` axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if `axis` has fewer than two points, contains a non-finite
+    /// value, is not strictly increasing, or spans a non-finite width.
     pub fn from_shared_axis(axis: Arc<[X]>) -> Result<Self, TraceError> {
         validate_axis(&axis)?;
         Ok(Self {
@@ -65,11 +75,13 @@ impl<X: SampleValue> Dataset<X> {
         })
     }
 
+    /// Borrow the shared independent axis slice.
     #[inline]
     pub fn axis(&self) -> &[X] {
         &self.axis
     }
 
+    /// Clone the `Arc` handle to the shared independent axis.
     #[inline]
     pub fn shared_axis(&self) -> Arc<[X]> {
         Arc::clone(&self.axis)
@@ -104,6 +116,11 @@ impl<X: SampleValue> Dataset<X> {
     }
 
     /// Insert a runtime-typed [`UnitSeries`] column after checking that its length matches the axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::LengthMismatch`] if `series.len()` does not match the
+    /// dataset axis length.
     pub fn insert_column(
         &mut self,
         name: impl Into<String>,
@@ -120,6 +137,11 @@ impl<X: SampleValue> Dataset<X> {
     }
 
     /// Insert a strongly-typed sample slice as a named column.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `values.len()` does not match the dataset axis
+    /// length or if converting `values` into a [`UnitSeries`] fails.
     pub fn insert_samples<Y: SeriesSample>(
         &mut self,
         name: impl Into<String>,
@@ -138,6 +160,11 @@ impl<X: SampleValue> Dataset<X> {
     }
 
     /// Extract a named column as a strongly-typed [`Trace`] sharing this dataset's `Arc<[X]>` axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if no column named `name` exists, if the column
+    /// cannot be converted to `Y`, or if constructing the [`Trace`] fails.
     pub fn trace<Y: SeriesSample>(
         &self,
         name: &str,

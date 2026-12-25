@@ -13,6 +13,9 @@ readme = "README.md"
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [features]
 default = []
 linear = ["thaum/linear"]

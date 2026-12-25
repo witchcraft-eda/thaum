@@ -64,6 +64,7 @@ macro_rules! assert_close {
     }};
 }
 
+/// Error returned when a tolerance component is negative or non-finite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToleranceError;
 impl core::fmt::Display for ToleranceError {
@@ -110,6 +111,10 @@ impl<Q: Coordinate> Tolerance<Q>
 where
     Q::Scalar: RealScalar,
 {
+    /// Construct a tolerance from an absolute limit and a dimensionless relative limit.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if `absolute` or `relative` is negative or non-finite.
     pub fn new(absolute: Q, relative: Q::Scalar) -> Result<Self, ToleranceError> {
         validate(absolute.into_si().to_f64(), relative.to_f64())?;
 
@@ -117,7 +122,9 @@ where
     }
 
     /// Use only an absolute tolerance; the relative component is zero.
-    /// Returns an error for a negative or non-finite tolerance.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if `absolute` is negative or non-finite.
     ///
     /// ```
     /// # extern crate thaum_core as thaum;
@@ -134,7 +141,9 @@ where
     }
 
     /// Use only a relative tolerance; the absolute component is zero.
-    /// Returns an error for a negative or non-finite tolerance.
+    ///
+    /// # Errors
+    /// Returns [`ToleranceError`] if `relative` is negative or non-finite.
     ///
     /// ```
     /// # extern crate thaum_core as thaum;
@@ -147,10 +156,12 @@ where
         Self::new(Q::from_si(Q::Scalar::zero()), relative)
     }
 
+    /// Return the absolute tolerance component.
     pub fn absolute(self) -> Q {
         self.absolute
     }
 
+    /// Return the dimensionless relative tolerance component.
     pub fn relative(self) -> Q::Scalar {
         self.relative
     }
@@ -161,6 +172,7 @@ where
         Q::Scalar::from_f64(actual.tolerance_error(expected, self.absolute, self.relative))
     }
 
+    /// Return `true` if `actual` and `expected` agree within this tolerance (scaled error `<= 1`).
     pub fn is_close<V: ToleranceValue<Q>>(self, actual: V, expected: V) -> bool {
         actual.tolerance_error(expected, self.absolute, self.relative) <= 1.0
     }

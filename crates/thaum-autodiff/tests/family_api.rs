@@ -167,6 +167,14 @@ macro_rules! suite {
 
             #[test]
             fn fallback_rates_support_arithmetic_and_whole_records() {
+                // The derive uses the same rate registry and scalar storage as the macro.
+                #[derive(Clone, Copy, QuantitySpace)]
+                #[quantity_space(rate = HeatRate)]
+                struct Heat {
+                    power: Power,
+                    gain: Number,
+                }
+
                 let a = PerSecond::over(6.0 * watt, 2.0 * second);
                 let b = PerSecond::over(2.0 * watt, 2.0 * second);
                 let mut rate = a + b;
@@ -191,13 +199,7 @@ macro_rules! suite {
                     (local.jacobian.apply_rate(rate) * (2.0 * second)).into_coordinates(),
                     parameters.into_coordinates()
                 );
-                // The derive uses the same rate registry and scalar storage as the macro.
-                #[derive(Clone, Copy, QuantitySpace)]
-                #[quantity_space(rate = HeatRate)]
-                struct Heat {
-                    power: Power,
-                    gain: Number,
-                }
+
                 let state = Heat {
                     power: 6.0 * watt,
                     gain: 3.0.into(),

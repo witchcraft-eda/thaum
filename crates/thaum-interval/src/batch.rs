@@ -24,11 +24,15 @@ use thaum_arrays::{GemmProduct, MatrixView, MatrixViewMut, VectorView, VectorVie
 /// A failed checked bulk operation. Shape and domain failures leave output intact.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BatchError {
+    /// Input or output slice lengths did not match.
     #[error("{0}")]
     Shape(#[from] ShapeError),
+    /// An elementwise domain or arithmetic check failed at a specific index.
     #[error("enclosure at index {index}: {source}")]
     Element {
+        /// Logical index of the first failing element.
         index: usize,
+        /// Underlying enclosure failure at `index`.
         #[source]
         source: EnclosureError,
     },
@@ -111,6 +115,11 @@ macro_rules! elementwise {
         #[doc=$doc]
         /// No allocations. Length errors leave the output unchanged. Each call
         /// uses one hardware rounding scope where supported, otherwise integers.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ShapeError::LengthMismatch`] if `left`, `right`, and `output` do not have
+        /// identical lengths.
         pub fn $name<Q, R>(
             left: &[Enclosure<Q>],
             right: &[Enclosure<R>],
@@ -144,6 +153,12 @@ elementwise!(
 /// Elementwise checked division. Empty operands propagate before the zero-domain
 /// check. All lengths and domains are checked before any output is written.
 /// The first nonempty pair whose divisor contains zero reports its logical index.
+///
+/// # Errors
+///
+/// Returns [`BatchError::Shape`] if `left`, `right`, and `output` do not have identical
+/// lengths, or [`BatchError::Element`] for the first nonempty pair whose division fails
+/// (such as [`EnclosureError::DivisionByZero`] or [`EnclosureError::Indeterminate`]).
 pub fn checked_div_into<Q, R>(
     left: &[Enclosure<Q>],
     right: &[Enclosure<R>],
@@ -182,6 +197,10 @@ pub fn sum<Q: EnclosureValue + Add<Output = Q>>(values: &[Enclosure<Q>]) -> Encl
 /// product of canonical SI coordinates. Terms are multiplied then added in input
 /// order; the complete reduction shares one rounding scope and allocates nothing.
 /// Empty slices produce point zero; an empty operand makes the result empty.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `left` and `right` have different lengths.
 pub fn dot<Q, R>(
     left: &[Enclosure<Q>],
     right: &[Enclosure<R>],

@@ -8,3 +8,6 @@ publish = false
 arrays = { package = "thaum-arrays", path = "../../crates/thaum-arrays", features = ["model"] }
 autodiff = { package = "thaum-autodiff", path = "../../crates/thaum-autodiff" }
 measure = { package = "thaum", path = "../.." }
+
+[lints]
+workspace = true

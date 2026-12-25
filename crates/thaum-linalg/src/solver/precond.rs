@@ -31,6 +31,12 @@ impl<T: KernelScalar, I: SparseIndex> std::fmt::Debug for TypedIlu0Workspace<T, 
 
 impl<T: KernelScalar, I: SparseIndex> TypedIlu0Workspace<T, I> {
     /// Build a pattern-locked `ILU(0)` workspace from `mat` and `scales`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, [`SolveError::SpaceMismatch`] or
+    /// [`SolveError::DimensionMismatch`] if `scales` do not match, or [`SolveError`] if
+    /// normalization or `ILU(0)` factorization fails.
     pub fn analyze(
         mat: &TypedCompressedMat<T, I>,
         scales: ScaleDescriptor<T::Real>,
@@ -40,6 +46,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlu0Workspace<T, I> {
 
     /// Build a pattern-locked `ILU(0)` workspace with an optional non-negative diagonal shift
     /// stabilizing zero-diagonal saddle-point or MNA branch rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, [`SolveError::SpaceMismatch`] or
+    /// [`SolveError::DimensionMismatch`] if `scales` do not match, or [`SolveError`] if
+    /// normalization, shift validation, or `ILU(0)` factorization fails.
     pub fn analyze_with_diag_shift(
         mat: &TypedCompressedMat<T, I>,
         scales: ScaleDescriptor<T::Real>,
@@ -64,12 +76,18 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlu0Workspace<T, I> {
         })
     }
 
+    /// Borrow the current physical reference scales.
     #[inline]
     pub fn scales(&self) -> &ScaleDescriptor<T::Real> {
         &self.scales
     }
 
     /// Update physical scales without rebuilding the `ILU(0)` pattern.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if the spaces
+    /// or `scales` do not match this workspace.
     pub fn set_scales(
         &mut self,
         domain: &PartitionedSpace<T>,
@@ -85,6 +103,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlu0Workspace<T, I> {
     }
 
     /// Re-normalize `mat` and recompute `ILU(0)` factors with zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError`] if normalization, pattern matching, or `ILU(0)` factorization fails.
     pub fn factor(
         &mut self,
         mat: &TypedCompressedMat<T, I>,
@@ -121,6 +144,11 @@ impl<T: KernelScalar, I: SparseIndex> std::fmt::Debug for TypedIlutWorkspace<T, 
 
 impl<T: KernelScalar, I: SparseIndex> TypedIlutWorkspace<T, I> {
     /// Construct a normalized `ILUT` workspace bound to `(domain, codomain)` and `scales`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `domain` and `codomain` dimensions differ, or
+    /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do not match.
     pub fn new(
         domain: &PartitionedSpace<T>,
         codomain: &PartitionedSpace<T>,
@@ -142,12 +170,18 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlutWorkspace<T, I> {
         })
     }
 
+    /// Borrow the current physical reference scales.
     #[inline]
     pub fn scales(&self) -> &ScaleDescriptor<T::Real> {
         &self.scales
     }
 
     /// Update physical scales while keeping allocated `L`/`U` buffer capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if the spaces
+    /// or `scales` do not match this workspace.
     pub fn set_scales(
         &mut self,
         domain: &PartitionedSpace<T>,
@@ -164,6 +198,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlutWorkspace<T, I> {
 
     /// Re-normalize `mat` and compute `ILUT(p, tau)` factors, returning a preconditioner
     /// ready for [`IterativeSolvePlan::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError`] if normalization, option validation, or `ILUT` factorization fails.
     pub fn factor(
         &mut self,
         mat: &TypedCompressedMat<T, I>,
@@ -181,6 +220,7 @@ impl<T: KernelScalar, I: SparseIndex> TypedIlutWorkspace<T, I> {
             .map_err(SolveError::from)
     }
 
+    /// Release excess capacity retained in the internal `ILUT` factor buffers.
     pub fn shrink_to_fit(&mut self) {
         self.inner.shrink_to_fit();
     }
@@ -219,6 +259,12 @@ pub struct PreparedTypedMixedPcg<'a, I: SparseIndex = usize> {
 
 impl<I: SparseIndex> TypedMixedPcgWorkspace<I> {
     /// Construct a mixed-precision PCG workspace validated for congruence scaling.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `domain` and `codomain` dimensions differ,
+    /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do not match,
+    /// or [`SolveError::InvalidScale`] if `scales` violate the congruence condition.
     pub fn new(
         domain: &PartitionedSpace<f64>,
         codomain: &PartitionedSpace<f64>,
@@ -246,6 +292,11 @@ impl<I: SparseIndex> TypedMixedPcgWorkspace<I> {
 
     /// Normalize `mat` under congruence scaling and prepare an `FP32` `AMG`, `IC(0)`, or
     /// `Jacobi` preconditioner for one or more right-hand sides.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError`] if normalization or preconditioner setup fails.
     pub fn prepare<'a>(
         &'a mut self,
         mat: &'a TypedCompressedMat<f64, I>,
@@ -273,6 +324,13 @@ impl<I: SparseIndex> TypedMixedPcgWorkspace<I> {
 impl<I: SparseIndex> PreparedTypedMixedPcg<'_, I> {
     /// Solve `A x = b` from the initial guess in `sol` using mixed-precision PCG, returning
     /// a physical [`SolveReport`] on convergence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IterativeSolveError::Operator`] if `rhs` or `sol` spaces do not match,
+    /// [`IterativeSolveError::NotConverged`] if PCG stops before reaching tolerance, or
+    /// [`IterativeSolveError::Solve`] if scaling, execution, backward-error evaluation, or the
+    /// physical residual check fails.
     pub fn solve_into(
         &mut self,
         rhs: PartitionedVectorView<'_, f64>,
@@ -374,6 +432,12 @@ impl<I: SparseIndex> PreparedTypedMixedPcg<'_, I> {
     }
 
     /// Convenience allocating solve starting from zero initial guess.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IterativeSolveError::Operator`] if `rhs` belongs to the wrong space or output
+    /// allocation fails, [`IterativeSolveError::NotConverged`] if PCG does not converge, or
+    /// [`IterativeSolveError::Solve`] if scaling, execution, or residual checks fail.
     pub fn solve(
         &mut self,
         rhs: &PartitionedVector<f64>,

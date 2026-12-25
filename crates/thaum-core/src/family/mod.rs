@@ -111,7 +111,10 @@ impl<T, N> FamilyValue<N> for T where
 /// fn wrong<Q: QuantityFamily>() -> Q::Length { Q::constant(2.0 * radian) }
 /// ```
 pub trait FamilyConstant<Q: QuantityFamily> {
+    /// Corresponding representation of this parameter within family `Q`.
     type Output;
+
+    /// Lift this concrete value into family `Q` as a constant.
     fn lift(self) -> Self::Output;
 }
 
@@ -119,6 +122,7 @@ include!(concat!(env!("OUT_DIR"), "/quantity_family.rs"));
 
 /// Ordinary representation selected by an imported quantity or field type.
 pub trait OrdinaryFamily {
+    /// Ordinary [`QuantityFamily`] associated with this type's numeric precision.
     type Family;
 }
 

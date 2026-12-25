@@ -51,19 +51,20 @@ pub fn runtime(prefixes: &[Prefix], units: &[Unit]) -> String {
             name
         })
         .collect();
-    writeln!(
-        runtime,
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SiPrefix {{
-    {}
-}}
-",
-        variants.join(",\n    ")
-    )
-    .unwrap();
+    runtime.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum SiPrefix {\n");
+    for (variant, prefix) in variants.iter().zip(prefixes) {
+        writeln!(
+            runtime,
+            "    /// SI prefix `{}` (`{}`, `10^{}`).\n    {variant},",
+            prefix.name, prefix.symbol, prefix.exponent
+        )
+        .unwrap();
+    }
+    runtime.push_str("}\n\n");
     writeln!(
         runtime,
         "impl SiPrefix {{
+    /// All 24 SI decimal prefixes.
     pub const ALL: [Self; 24] = [
         {}
     ];
@@ -75,14 +76,26 @@ pub enum SiPrefix {{
             .join(",\n        ")
     )
     .unwrap();
-    for (method, ty) in [
-        ("name", "&'static str"),
-        ("symbol", "&'static str"),
-        ("exponent", "i8"),
+    for (method, ty, doc) in [
+        (
+            "name",
+            "&'static str",
+            "Return the lowercase SI prefix name.",
+        ),
+        (
+            "symbol",
+            "&'static str",
+            "Return the standard SI prefix symbol.",
+        ),
+        (
+            "exponent",
+            "i8",
+            "Return the base-10 exponent of this prefix.",
+        ),
     ] {
         writeln!(
             runtime,
-            "    pub const fn {method}(self) -> {ty} {{
+            "    /// {doc}\n    pub const fn {method}(self) -> {ty} {{
         match self {{"
         )
         .unwrap();
@@ -96,7 +109,7 @@ pub enum SiPrefix {{
         }
         runtime.push_str("        }\n    }\n\n");
     }
-    runtime.push_str("    pub const fn factor(self) -> f64 {\n        match self {\n");
+    runtime.push_str("    /// Return the base-10 scaling factor `10^exponent`.\n    pub const fn factor(self) -> f64 {\n        match self {\n");
     for (variant, prefix) in variants.iter().zip(prefixes) {
         writeln!(
             runtime,

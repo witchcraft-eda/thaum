@@ -13,6 +13,12 @@ pub type QuantityLinearization<KA, KB, F, const N: usize, const M: usize> =
 
 /// Compute the full Jacobian of a vector of homogeneous typed quantities in a **single**
 /// model evaluation using [`Jet<F, N>`] vector-mode forward AD.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `N == 0`, or
+/// [`crate::DifferentiationError::NonFinite`] if any input, primal output, or
+/// partial derivative is non-finite.
 pub fn linearize_quantities_jet<KA, KB, F, const N: usize, const M: usize>(
     model: impl FnOnce([Quantity<KA, Jet<F, N>>; N]) -> [Quantity<KB, Jet<F, N>>; M],
     state: [Quantity<KA, F>; N],
@@ -27,6 +33,12 @@ where
 }
 
 /// Fallible single-pass vector-mode forward AD for homogeneous typed quantity arrays.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] if `N == 0` or any input, primal
+/// output, or partial derivative is non-finite.
 pub fn try_linearize_quantities_jet<KA, KB, F, E, const N: usize, const M: usize>(
     model: impl FnOnce([Quantity<KA, Jet<F, N>>; N]) -> Result<[Quantity<KB, Jet<F, N>>; M], E>,
     state: [Quantity<KA, F>; N],
@@ -66,6 +78,12 @@ where
 
 /// Compute the full Jacobian of any [`QuantitySpace`] mapping in a **single** model
 /// evaluation using [`Jet<A::Scalar, N>`], where `N == A::DIMENSION`.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `A::DIMENSION == 0` or `N == 0`,
+/// or [`crate::DifferentiationError::NonFinite`] if any input, primal output, or
+/// partial derivative is non-finite.
 pub fn linearize_jet<A, B, const N: usize>(
     model: impl FnOnce([Jet<A::Scalar, N>; N]) -> B::Array<Jet<A::Scalar, N>>,
     state: A,
@@ -80,6 +98,12 @@ where
 }
 
 /// Fallible single-pass vector-mode forward AD for arbitrary [`QuantitySpace`] pairs.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] if `A::DIMENSION == 0` or `N == 0`,
+/// or if any input, primal output, or partial derivative is non-finite.
 pub fn try_linearize_jet<A, B, E, const N: usize>(
     model: impl FnOnce([Jet<A::Scalar, N>; N]) -> Result<B::Array<Jet<A::Scalar, N>>, E>,
     state: A,

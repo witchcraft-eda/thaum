@@ -7,6 +7,11 @@ use crate::PrefixedUnit;
 use core::fmt::Display;
 use serde::{Deserialize, Deserializer, Serializer, ser::Error as _};
 
+/// Serialize a finite quantity in its coherent SI display representation.
+///
+/// # Errors
+///
+/// Returns a serializer error if `value` is not finite or if serialization fails.
 pub fn serialize<Q: PrefixedUnit + Display, S: Serializer>(
     value: &Q,
     serializer: S,
@@ -18,6 +23,11 @@ pub fn serialize<Q: PrefixedUnit + Display, S: Serializer>(
     serializer.collect_str(value)
 }
 
+/// Deserialize a quantity using its standard [`Deserialize`] implementation.
+///
+/// # Errors
+///
+/// Returns a deserializer error if the input cannot be deserialized as `Q`.
 pub fn deserialize<'de, Q: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Q, D::Error> {

@@ -16,10 +16,20 @@ macro_rules! delegate_value_adapter {
         pub mod $mod_name {
             use super::*;
 
+            #[doc = concat!(
+                "Serialize an `f64` value as an explicit-unit [`",
+                stringify!($ty),
+                "`] string.\n\n# Errors\n\nReturns an error if `value` is not finite or if the serializer fails."
+            )]
             pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
                 $ty::new(*value).serialize(serializer)
             }
 
+            #[doc = concat!(
+                "Deserialize an explicit-unit [`",
+                stringify!($ty),
+                "`] string into an `f64` value.\n\n# Errors\n\nReturns an error if the input is not a valid unit string for this quantity or if deserialization fails."
+            )]
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<f64, D::Error> {
@@ -62,10 +72,21 @@ delegate_value_adapter!(
 pub mod v_per_rthz {
     use super::*;
 
+    /// Serialize an `f64` value in `V/√Hz` as an auto-prefixed [`VoltageNoiseDensity`] string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `value` is not finite or if the serializer fails.
     pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         VoltageNoiseDensity::from_v_per_rthz(*value).serialize(serializer)
     }
 
+    /// Deserialize an explicit-unit [`VoltageNoiseDensity`] string into an `f64` value in `V/√Hz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input is not a valid voltage noise density string
+    /// or if deserialization fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
         VoltageNoiseDensity::deserialize(deserializer).map(VoltageNoiseDensity::v_per_rthz)
     }
@@ -77,10 +98,21 @@ pub mod v_per_rthz {
 pub mod a_per_rthz {
     use super::*;
 
+    /// Serialize an `f64` value in `A/√Hz` as an auto-prefixed [`CurrentNoiseDensity`] string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `value` is not finite or if the serializer fails.
     pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         CurrentNoiseDensity::from_a_per_rthz(*value).serialize(serializer)
     }
 
+    /// Deserialize an explicit-unit [`CurrentNoiseDensity`] string into an `f64` value in `A/√Hz`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input is not a valid current noise density string
+    /// or if deserialization fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
         CurrentNoiseDensity::deserialize(deserializer).map(CurrentNoiseDensity::a_per_rthz)
     }
@@ -92,6 +124,11 @@ pub mod a_per_rthz {
 pub mod bits {
     use super::*;
 
+    /// Serialize an `f64` converter resolution as an explicit-unit `bits` string (e.g. `"9.4 bits"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `value` is not finite or if the serializer fails.
     pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         if !value.is_finite() {
             return Err(S::Error::custom("cannot serialize a non-finite bits value"));
@@ -100,6 +137,12 @@ pub mod bits {
         serializer.collect_str(&format_args!("{v} bits"))
     }
 
+    /// Deserialize an explicit-unit `bits` (or `bit`) string into an `f64` value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input cannot be parsed as a finite value with a `bits` or `bit`
+    /// unit, or if deserialization fails.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
         thaum::serde_prefixed::deserialize_with(
             deserializer,

@@ -9,6 +9,11 @@ macro_rules! fixed_unit_adapter {
         pub mod $mod_name {
             use super::*;
 
+            /// Serialize a finite value in the preferred unit, falling back to coherent SI if needed.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if `value` is not finite or if serialization fails.
             pub fn serialize<S: Serializer>(value: &$ty, serializer: S) -> Result<S::Ok, S::Error> {
                 let si = crate::PrefixedUnit::to_si_f64(*value);
                 if !si.is_finite() {
@@ -29,6 +34,12 @@ macro_rules! fixed_unit_adapter {
                 }
             }
 
+            /// Deserialize an explicit-unit string into this quantity type.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a string, lacks valid units,
+            /// or cannot be parsed into this quantity type.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<$ty, D::Error> {
@@ -48,6 +59,11 @@ pub mod celsius {
     use super::*;
     use crate::f64::{Temperature, degree_celsius, kelvin as kelvin_unit};
 
+    /// Serialize a finite temperature point in `"degC"`, falling back to `"K"` if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serializer error if `value` is not finite or if serialization fails.
     pub fn serialize<S: Serializer>(value: &Temperature, serializer: S) -> Result<S::Ok, S::Error> {
         let k = value.in_unit(kelvin_unit);
         let c = value.in_unit(degree_celsius);
@@ -65,6 +81,12 @@ pub mod celsius {
         }
     }
 
+    /// Deserialize an explicit-unit temperature string into [`Temperature`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a deserializer error if the input is not a string or is not a valid
+    /// temperature point.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Temperature, D::Error> {
@@ -83,6 +105,11 @@ pub mod kelvin {
     use super::*;
     use crate::f64::{Temperature, kelvin as kelvin_unit};
 
+    /// Serialize a finite temperature point in `"K"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serializer error if `value` is not finite or if serialization fails.
     pub fn serialize<S: Serializer>(value: &Temperature, serializer: S) -> Result<S::Ok, S::Error> {
         let k = value.in_unit(kelvin_unit);
         if !k.is_finite() {
@@ -94,6 +121,12 @@ pub mod kelvin {
         serializer.collect_str(&format_args!("{clean} K"))
     }
 
+    /// Deserialize an explicit-unit temperature string into [`Temperature`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a deserializer error if the input is not a string or is not a valid
+    /// temperature point.
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Temperature, D::Error> {

@@ -78,6 +78,7 @@ fn directed_bits_survive_rounding_modes_flush_to_zero_and_concurrent_threads() {
                     macro_rules! batch {
                         ($f:ident,$u:ty) => {{
                             use thaum_interval as enclosure;
+                            use thaum_interval::EnclosureValue;
                             use thaum::{Matrix, Vector, Zero};
                             use thaum_arrays::{MatrixView, MatrixViewMut};
                             let tiny = Enclosure::point(std::hint::black_box($f::from_bits(1))).unwrap();
@@ -90,7 +91,6 @@ fn directed_bits_survive_rounding_modes_flush_to_zero_and_concurrent_threads() {
                             assert_eq!(near_max.midpoint().unwrap().to_bits(), half_max_bits - 1);
                             let absolute_zero = Enclosure::<thaum::$f::Temperature>::parse_bounds("-273.15 degC", "-273.15 degC").unwrap();
                             let (lo, hi) = absolute_zero.bounds().unwrap();
-                            use thaum_interval::EnclosureValue;
                             assert_eq!((lo.into_endpoint().to_bits(), hi.into_endpoint().to_bits()), (1 as $u << (<$u>::BITS - 1), 0));
                             let half = Enclosure::point(0.5 as $f).unwrap();
                             let fixed = Matrix::from_array([[tiny; 2]; 2]);

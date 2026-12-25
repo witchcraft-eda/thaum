@@ -1,4 +1,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
+#![deny(missing_docs)]
+#![deny(unsafe_code)]
 //! Physical quantities with compile-time checks and unit-aware input.
 //!
 //! Start with [`mod@f64`] or [`mod@f32`] for quantities and unit constants.
@@ -243,6 +245,7 @@ mod measurement;
 mod number;
 mod numeric;
 pub mod parsing;
+#[allow(unsafe_code)]
 mod physical_quantity;
 mod prefixed;
 mod quantity;

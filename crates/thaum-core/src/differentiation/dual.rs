@@ -35,7 +35,9 @@ use super::{
 /// An ordinary value and its directional derivative, with independent physical kinds.
 #[derive(Clone, Copy, Debug)]
 pub struct Dual<V, D> {
+    /// Primal value.
     pub value: V,
+    /// First-order directional derivative (tangent).
     pub tangent: D,
 }
 
@@ -43,6 +45,7 @@ impl<V: Copy, D: Copy> crate::VectorFactor for Dual<V, D> {}
 impl<V: Copy, D: Copy> broomstick_complex::ComplexFactor for Dual<V, D> {}
 
 impl<V, D> Dual<V, D> {
+    /// Construct a dual number from a primal `value` and directional `tangent`.
     pub fn new(value: V, tangent: D) -> Self {
         Self { value, tangent }
     }

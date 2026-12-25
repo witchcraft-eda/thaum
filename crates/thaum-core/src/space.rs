@@ -57,6 +57,9 @@ macro_rules! __scalar_space {
 /// For linear spaces, implementations must preserve the coordinate count and
 /// order; one second must map rate coordinates to change coordinates unchanged.
 pub trait TimeDerivative {
+    /// Time rate type corresponding to one unit of `Self` per SI second.
     type Rate;
+
+    /// Duration type paired with [`Self::Rate`] in this precision.
     type Time;
 }

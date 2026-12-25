@@ -26,6 +26,13 @@ impl<T: KernelScalar, I: SparseIndex> TypedSymbolicLu<'_, T, I> {
     }
 
     /// Normalize and factor the analyzed matrix. The resulting solver owns its factors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InsufficientScratch`] if `stack` is too small,
+    /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do not match
+    /// the matrix spaces, or [`SolveError`] if execution is cancelled, options are invalid,
+    /// normalization fails, or numeric factorization fails.
     pub fn factor(
         self,
         scales: ScaleDescriptor<T::Real>,
@@ -85,6 +92,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     }
 
     /// Analyze the pattern before sizing the numeric workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, or [`SolveError::Backend`] if
+    /// symbolic analysis fails.
     pub fn analyze<'a>(
         mat: &'a TypedCompressedMat<T, I>,
         options: SymbolicLuOptions,
@@ -111,6 +123,13 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Analyze, normalize (`D_b⁻¹ A D_x`), and factorize a CSC or CSR matrix from
     /// [`crate::TypedCoo::compile_csc`] or [`crate::TypedCoo::compile_csr`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small,
+    /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do not match,
+    /// or [`SolveError`] if analysis, normalization, or factorization fails.
     pub fn analyze_and_factor(
         mat: &TypedCompressedMat<T, I>,
         scales: ScaleDescriptor<T::Real>,
@@ -126,6 +145,7 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
         )
     }
 
+    /// Borrow the current physical reference scales.
     #[inline]
     pub fn scales(&self) -> &ScaleDescriptor<T::Real> {
         &self.scales
@@ -133,6 +153,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Update physical reference scales before the next [`Self::refactor`] call without
     /// re-running symbolic analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales`
+    /// do not match this solver's spaces.
     pub fn set_scales(&mut self, scales: ScaleDescriptor<T::Real>) -> Result<(), SolveError> {
         scales.check_spaces(&self.domain, &self.codomain)?;
         self.scales = scales;
@@ -146,11 +171,13 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
         gemmstone_core::Factorization::as_preconditioner(&self.numeric)
     }
 
+    /// Pivot reuse status of the last refactorization, or `None` after initial factorization.
     #[inline]
     pub fn status(&self) -> Option<RefactorStatus> {
         self.numeric.status()
     }
 
+    /// Transient workspace required by [`Self::refactor`].
     pub fn refactor_scratch_req(&self, exec: Executor<'_>) -> StackReq {
         self.numeric.symbolic().refactor_scratch_req::<T>(exec)
     }
@@ -164,6 +191,8 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
         }
     }
 
+    /// Transient workspace required by [`Self::solve_into`], [`Self::solve_adjoint_into`],
+    /// [`Self::solve_transpose_into`], and [`Self::solve_si_into`].
     #[inline]
     pub fn solve_scratch_req(&self, exec: Executor<'_>) -> StackReq {
         self.direct().solve_scratch_req(exec)
@@ -189,6 +218,7 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
             .or(self.direct().rcond_scratch_req(exec))
     }
 
+    /// Transient workspace required by [`Self::refine_in_place`].
     #[inline]
     pub fn refine_scratch_req(&self, exec: Executor<'_>) -> StackReq {
         let n = self.domain.dim();
@@ -214,6 +244,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Re-normalize `mat` (`D_b⁻¹ A D_x`) into internal storage and run fast pattern-reusing
     /// sparse LU refactorization with **zero heap allocations** on `RefactorStatus::Reused`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if
+    /// normalization, pattern validation, or numeric refactorization fails.
     pub fn refactor(
         mut self,
         mat: &TypedCompressedMat<T, I>,
@@ -237,6 +273,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Solve `A x = b` in physical units (`b_hat = D_b⁻¹ b`, solve `A_hat x_hat = b_hat`,
     /// `x = D_x x_hat`) with **zero heap allocations**. Errors leave `sol` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if scaling,
+    /// solving, or unscaling fails.
     pub fn solve_into(
         &self,
         rhs: PartitionedVectorView<'_, T>,
@@ -249,6 +291,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Solve multiple right-hand sides `A X = B` stored column-by-column in canonical SI units
     /// with **zero heap allocations**. Errors leave `sol` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `sol` shapes do not match,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if scaling,
+    /// solving, or unscaling fails.
     pub fn solve_multi_into(
         &self,
         rhs: gemmstone_core::MatrixView<'_, T>,
@@ -261,6 +309,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Estimate the reciprocal 1-norm condition number `rcond_1(A_hat)` of the normalized
     /// system `A_hat = D_b⁻¹ A D_x` against the factored matrix pattern.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `original` belongs to different spaces,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError::Backend`]
+    /// if norm or condition estimation fails.
     pub fn estimate_rcond_1(
         &self,
         original: &TypedCompressedMat<T, I>,
@@ -277,6 +331,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     }
 
     /// Solve `Aᴴ y = c` for the sensitivities of the same objective on both spaces.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if scaling,
+    /// solving, or unscaling fails.
     pub fn solve_adjoint_into<O: PhysicalQuantity<T>>(
         &self,
         rhs: &DualVector<T, O>,
@@ -288,6 +348,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     }
 
     /// Solve `Aᵀ y = c` without conjugating complex coefficients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if scaling,
+    /// solving, or unscaling fails.
     pub fn solve_transpose_into<O: PhysicalQuantity<T>>(
         &self,
         rhs: &DualVector<T, O>,
@@ -302,6 +368,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     /// For `A: V -> A`, a transpose solve takes objective/volt and returns objective/ampere.
     /// Both transpose modes solve `op(A_hat) (D_b y) = D_x c` in normalized coordinates.
     /// Uses the same workspace as [`Self::solve_into`]. Errors leave `sol` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `sol` length does not match the
+    /// system dimension, [`SolveError::InsufficientScratch`] if `stack` is too small, or
+    /// [`SolveError`] if scaling, solving, or unscaling fails.
     pub fn solve_si_into(
         &self,
         trans: ConjTrans,
@@ -315,6 +387,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Perform iterative refinement on `sol` in place for `A x = b` in normalized coordinates
     /// with **zero heap allocations**.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if spaces do not match, [`SolveError::InvalidPattern`]
+    /// if `original` has a different nonzero count, [`SolveError::InsufficientScratch`] if `stack`
+    /// is too small, or [`SolveError`] if normalization, scaling, refinement, or unscaling fails.
     pub fn refine_in_place(
         &self,
         original: &TypedCompressedMat<T, I>,
@@ -361,6 +439,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     /// For intermediate iterates use [`Self::solve_into`] and call
     /// [`Self::report`] when diagnostics are needed. Errors leave `sol` unchanged,
     /// including when diagnostics fail after a successful solve.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if spaces do not match,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if solving
+    /// or residual reporting fails.
     pub fn solve_into_with_report(
         &self,
         original: &TypedCompressedMat<T, I>,
@@ -375,6 +459,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
 
     /// Like [`Self::solve_into_with_report`], additionally populating
     /// [`SolveReport::condition_estimate`] with `rcond_1(A_hat)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if spaces do not match,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if solving,
+    /// residual reporting, or condition estimation fails.
     pub fn solve_into_with_full_report(
         &self,
         original: &TypedCompressedMat<T, I>,
@@ -394,6 +484,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLu<T, I> {
     }
 
     /// Check an existing solution against the supplied physical matrix without solving again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if spaces do not match,
+    /// [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError::Backend`]
+    /// if backward-error evaluation fails.
     pub fn report(
         &self,
         original: &TypedCompressedMat<T, I>,

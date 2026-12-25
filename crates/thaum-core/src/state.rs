@@ -12,9 +12,13 @@ pub use thaum_model::state::{BodyUpdate, Linear, RotationError, StateError, Worl
 pub enum StepPath<I> {
     /// Only the two states are known. This loses the direction of long rotations.
     Endpoints,
+    /// A single-stage step represented by one local increment.
     Single(I),
+    /// A two-stage step represented by two consecutive local increments.
     TwoStages {
+        /// Local increment of the first stage.
         first: I,
+        /// Local increment of the second stage.
         second: I,
     },
 }
@@ -43,16 +47,35 @@ pub trait StateSpace<C = Linear>: Copy {
     type Increment: QuantitySpace + Copy;
 
     /// Apply a local displacement to this state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StateError::NonFinite` if `self`, `increment`, or the result is
+    /// non-finite, `StateError::OutsideDomain` if the resulting state leaves its
+    /// valid physical domain, or `StateError::Rotation` if a rotational update fails.
     fn retract(self, increment: Self::Increment) -> Result<Self, StateError>;
 
     /// Recover the displacement from `reference` to this state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StateError::NonFinite` if either state or the resulting increment
+    /// is non-finite, `StateError::OutsideDomain` if the states lie outside the
+    /// chart domain, or `StateError::Rotation` if a rotational difference fails.
     fn difference(self, reference: Self) -> Result<Self::Increment, StateError>;
+
+    /// Whether all coordinates of this state are finite.
     fn is_finite(self) -> bool;
 
     /// Express the previous state in the current chart for multistep methods.
     /// `path` runs forward from `self` to `current`. For states with multiple
     /// possible paths, preserve the accepted branch or return
     /// [`StateError::AmbiguousHistory`] when the path cannot be recovered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::AmbiguousHistory`] when the taken branch cannot be
+    /// uniquely recovered, or any error returned by [`Self::difference`].
     fn history_difference(
         self,
         current: Self,
@@ -70,6 +93,13 @@ pub trait StateSpace<C = Linear>: Copy {
 
     /// Decode a trial in the chart anchored at `self`. Override together with
     /// [`Self::chart_origin`] when using a nonzero starting coordinate.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StateError` if `coordinates` cannot be decoded into a valid
+    /// finite state in the chart anchored at `self` (for example
+    /// `StateError::NonFinite`, `StateError::OutsideDomain`, or
+    /// `StateError::Rotation`).
     fn chart_state(self, coordinates: Self::Increment) -> Result<Self, StateError> {
         self.retract(coordinates)
     }
@@ -114,6 +144,12 @@ pub trait AffineState: StateSpace {
     fn displacement(self) -> Self::Increment;
 
     /// Reconstruct and validate a physical point from that displacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StateError::NonFinite` if `value` contains non-finite
+    /// coordinates, or `StateError::OutsideDomain` if the reconstructed point
+    /// lies outside its valid physical domain.
     fn try_from_origin(value: Self::Increment) -> Result<Self, StateError>;
 }
 

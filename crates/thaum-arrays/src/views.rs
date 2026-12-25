@@ -88,6 +88,10 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         Q: Clone;
 
     /// Copy into a fixed-size [`Matrix`] if the runtime shape matches `(R, C)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.shape() != (R, C)`.
     fn try_to_fixed<const R: usize, const C: usize>(&self) -> Result<Matrix<Q, R, C>, ShapeError>
     where
         Q: Copy;
@@ -102,6 +106,11 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         <Q as Div<Unit<Q, S>>>::Output: Into<<Q as Coordinate>::Scalar>;
 
     /// Matrix-vector product into existing storage with shape validation before writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `rhs.len() != self.ncols()` or
+    /// `output.len() != self.nrows()`.
     fn apply_into<T: Copy>(
         &self,
         rhs: VectorView<'_, T>,
@@ -112,6 +121,11 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         <Q as Mul<T>>::Output: Copy + Zero;
 
     /// Matrix-matrix product into existing storage with shape validation before writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.ncols() != rhs.nrows()` or
+    /// `output.shape() != (self.nrows(), rhs.ncols())`.
     fn matmul_into<T: Copy>(
         &self,
         rhs: MatrixView<'_, T>,
@@ -122,6 +136,10 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         <Q as Mul<T>>::Output: Copy + Zero;
 
     /// Workspace for a typed product with the given executor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.ncols() != rhs.nrows()`.
     #[cfg(feature = "linalg")]
     fn matmul_scratch_req<T: Copy>(
         &self,
@@ -135,6 +153,11 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
     /// Compute into existing storage using caller workspace. Use
     /// [`Self::matmul_scratch_req`] for the full kernel workspace.
     /// Custom products retain their own arithmetic and dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.ncols() != rhs.nrows()` or
+    /// `output.shape() != (self.nrows(), rhs.ncols())`.
     #[cfg(feature = "linalg")]
     fn matmul_into_with_scratch<T: Copy>(
         &self,
@@ -148,6 +171,10 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         <Q as Mul<T>>::Output: Copy + Zero;
 
     /// Allocate output once and compute `self * rhs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `rhs.len() != self.ncols()`.
     fn apply<T: Copy>(
         &self,
         rhs: VectorView<'_, T>,
@@ -157,6 +184,10 @@ pub trait QuantityMatrixViewExt<Q>: Sized {
         <Q as Mul<T>>::Output: Copy + Zero;
 
     /// Allocate output once and compute `self * rhs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ShapeError`] if `self.ncols() != rhs.nrows()` or output allocation fails.
     fn matmul<T: Copy>(
         &self,
         rhs: MatrixView<'_, T>,
@@ -497,6 +528,10 @@ pub trait QuantityVectorViewExt<Q>: Sized {
         Q: Clone;
 
     /// Copy into a fixed-size [`Vector`] if the runtime length matches `N`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != N`.
     fn try_to_fixed<const N: usize>(&self) -> Result<Vector<Q, N>, ShapeError>
     where
         Q: Copy;
@@ -511,6 +546,10 @@ pub trait QuantityVectorViewExt<Q>: Sized {
         <Q as Div<Unit<Q, S>>>::Output: Into<<Q as Coordinate>::Scalar>;
 
     /// Ordinary left-to-right dot product using the registered [`DotProduct`] kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     fn dot<R: Copy>(
         &self,
         rhs: VectorView<'_, R>,
@@ -524,11 +563,19 @@ pub trait QuantityVectorViewExt<Q>: Sized {
         Q: Coordinate;
 
     /// Allocate a dimensionless unit vector without intermediate norm overflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`NormalizeError`] if the vector has zero norm or non-finite components.
     fn try_normalized(&self) -> Result<DynamicVector<<Q as Coordinate>::Scalar>, NormalizeError>
     where
         Q: Coordinate;
 
     /// Compensated dot product of products rounded in the input precision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     fn dot_with<A: SumAlgorithm, R: Copy>(
         &self,
         rhs: VectorView<'_, R>,
@@ -539,6 +586,10 @@ pub trait QuantityVectorViewExt<Q>: Sized {
         <Q as Coordinate>::Scalar: RealScalar;
 
     /// Compensated `f64` working products with product-error recovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     fn dot_accurate<R: Coordinate<Scalar = <Q as Coordinate>::Scalar>>(
         &self,
         rhs: VectorView<'_, R>,
@@ -771,6 +822,10 @@ pub trait ComplexVectorViewExt<Q: Coordinate>: Sized {
 
     /// Hermitian inner product `sum conj(self[i]) * rhs[i]` computed with extended-range
     /// compensated accumulation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
     fn hermitian_dot<R: Coordinate<Scalar = Q::Scalar>>(
         &self,
         rhs: VectorView<'_, Complex<R>>,

@@ -20,18 +20,29 @@ use crate::{ParseQuantityError, PrefixedUnit, QuantityKind};
 /// Recognized physical unit tail parsed after a SPICE/SI numeric scalar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpiceUnitTail {
+    /// Length unit tail (`m`, `mil`).
     Length,
+    /// Capacitance unit tail (`F`).
     Capacitance,
+    /// Voltage unit tail (`V`).
     Voltage,
+    /// Electric current unit tail (`A`).
     Current,
+    /// Unambiguous time unit tail (`sec`).
     Time,
+    /// Unambiguous electrical conductance unit tail (`S`).
     Conductance,
     /// Lowercase `"s"` in SPICE may denote seconds or lowercased Siemens.
     TimeOrConductance,
+    /// Frequency unit tail (`Hz`).
     Frequency,
+    /// Electrical resistance unit tail (`ohm`, `ohms`, `Ω`).
     Resistance,
+    /// Inductance unit tail (`H`).
     Inductance,
+    /// Power unit tail (`W`).
     Power,
+    /// Temperature unit tail (`degC`, `°C`, `℃`).
     Temperature,
 }
 
@@ -396,6 +407,13 @@ fn check_spice_quantity<Q: PrefixedUnit>(
 
 /// Parse a SPICE literal (such as `"10k"`, `"4.7pF"`, `"15.5 MHz"`, `"24 MΩ"`, `"10mil"`) into
 /// a typed linear quantity `Q`, accepting omitted unit tails and rejecting mismatched unit tails.
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError::Invalid`] if `raw` is not a valid finite SPICE literal
+/// or falls outside the representable range of `Q`, or
+/// [`ParseQuantityError::DimensionMismatch`] if an explicit unit tail does not match
+/// the dimension of `Q`.
 pub fn parse_spice<Q: PrefixedUnit>(raw: &str) -> Result<Q, ParseQuantityError> {
     let (value, tail) = parse_spice_scalar_with_tail(raw).ok_or_else(|| {
         ParseQuantityError::new(format!("invalid SPICE {} literal '{raw}'", Q::LABEL))
@@ -405,6 +423,13 @@ pub fn parse_spice<Q: PrefixedUnit>(raw: &str) -> Result<Q, ParseQuantityError> 
 
 /// Parse a leading SPICE literal (including optional `dc`/`ac` prefix and trailing directives)
 /// into a typed linear quantity `Q`, rejecting mismatched unit tails.
+///
+/// # Errors
+///
+/// Returns [`ParseQuantityError::Invalid`] if `raw` does not start with a valid finite
+/// SPICE value or falls outside the representable range of `Q`, or
+/// [`ParseQuantityError::DimensionMismatch`] if an explicit unit tail does not match
+/// the dimension of `Q`.
 pub fn parse_spice_leading_quantity<Q: PrefixedUnit>(raw: &str) -> Result<Q, ParseQuantityError> {
     let (value, tail) = parse_spice_leading_with_tail(raw).ok_or_else(|| {
         ParseQuantityError::new(format!("invalid SPICE {} value '{raw}'", Q::LABEL))

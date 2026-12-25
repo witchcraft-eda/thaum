@@ -55,6 +55,13 @@ impl Catalog {
     }
 
     /// Return an extended catalog, rejecting collisions with built-ins or customs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::ReservedName`] if any alias or prefixed expansion collides
+    /// with a built-in unit, [`CatalogError::DuplicateName`] if it collides with an
+    /// existing custom spelling, or [`CatalogError::InvalidScale`] if a prefixed scale
+    /// overflows or underflows `f64`.
     pub fn with<Q: CatalogUnit>(
         &self,
         definition: UnitDefinition<Q>,
@@ -72,6 +79,11 @@ impl Catalog {
 
     /// Register a named unit under its own symbol. For aliases and prefixes
     /// pass `unit.definition(name)?` to [`Self::with`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the unit's symbol or scale is invalid or collides
+    /// with a built-in or existing custom spelling.
     pub fn with_unit<Q: CatalogUnit, E: crate::unit::Entry>(
         &self,
         unit: crate::Unit<Q, crate::unit::Named<E>>,
@@ -90,6 +102,11 @@ impl Catalog {
     }
 
     /// Resolve a linear expression, including products of local and built-in units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `label` is not a valid linear unit expression
+    /// or fails the dimension or quantity-kind check for `Q`.
     pub fn linear_scale<Q: crate::PrefixedUnit>(
         &self,
         label: &str,
@@ -101,6 +118,11 @@ impl Catalog {
 
     /// Merge two catalogs without mutating either. Duplicate definitions are errors,
     /// even when their scales agree; there is no registration-order override.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::DuplicateName`] if `other` contains any spelling already
+    /// registered in `self`.
     pub fn merge(&self, other: &Self) -> Result<Self, CatalogError> {
         for name in other.spellings.keys() {
             if self.spellings.contains_key(name) {
@@ -116,6 +138,11 @@ impl Catalog {
     }
 
     /// Parse a quantity, checking dimensions and the selected precision's range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `text` is malformed, uses unknown or
+    /// incompatible units, or falls outside the representable range of `Q`.
     pub fn parse<Q: CatalogQuantity>(&self, text: &str) -> Result<Q, ParseQuantityError> {
         Q::parse_with_catalog(text, self)
     }

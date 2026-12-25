@@ -44,6 +44,7 @@ impl<R> Temperature<R> {
 }
 
 impl<R: Zero> Temperature<R> {
+    /// Absolute zero (`0 K`).
     pub const ABSOLUTE_ZERO: Self = Self(R::ZERO);
 }
 
@@ -132,6 +133,10 @@ impl<F: RealScalar> Temperature<F> {
     }
 
     /// Check explicit inclusive, exclusive, or one-sided bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RangeError` if `self` is `NaN` or lies outside `range`.
     pub fn ensure_within(
         self,
         range: impl RangeBounds<Self>,

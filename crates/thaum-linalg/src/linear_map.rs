@@ -26,6 +26,11 @@ where
     A: QuantitySpace<Scalar = R>,
     B: QuantitySpace<Scalar = R>,
 {
+    /// Construct positive reference scales from sample input and output quantities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InvalidScale`] if any input or output coordinate is non-finite or non-positive.
     pub fn new(input: A, output: B) -> Result<Self, SolveError> {
         let raw = ScaleDescriptor::from_raw(
             input.into_coordinates().as_ref().to_vec(),
@@ -41,6 +46,11 @@ where
 /// Compute diagnostics for an existing fixed-size factorization.
 pub trait LinearMapFactorizationExt<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> {
     /// Solve `A x = b` and report componentwise backward error using `scales` (`D_x`, `D_b`) and the retained original map coefficients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `scales` or `original` dimensions do not match,
+    /// [`SolveError::Fixed`] if the solve fails, or [`SolveError::Backend`] if residual reporting fails.
     fn solve_with_report<R>(
         &self,
         original: LinearMap<A, B>,
@@ -144,6 +154,12 @@ pub use gemmstone::dense::LuOptions as DenseLuOptions;
 /// Accelerated factorization for a typed map.
 pub trait LinearMapExt<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> {
     /// Apply physical reference scales and factor using automatic scratch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if the map is not square, [`SolveError::DimensionMismatch`]
+    /// if `scales` dimensions do not match, or [`SolveError::NonFinite`], [`SolveError::OutOfRange`],
+    /// or [`SolveError::Backend`] if rescaling or factorization fails.
     fn factor<R>(
         self,
         scales: MapScales<A, B, R>,
@@ -166,6 +182,12 @@ pub trait LinearMapExt<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> {
     }
 
     /// Set dense LU options and provide fixed scratch for a physically scaled map.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if the map is not square, [`SolveError::DimensionMismatch`]
+    /// if `scales` dimensions do not match, or [`SolveError::NonFinite`], [`SolveError::OutOfRange`],
+    /// or [`SolveError::Backend`] if rescaling, scratch allocation, or factorization fails.
     fn factor_with_scratch<R>(
         self,
         options: DenseLuOptions<R>,
@@ -254,6 +276,7 @@ where
     B: QuantitySpace<Scalar = R>,
     R: gemmstone::kernels::GemmScalar + gemmstone_core::KernelReal,
 {
+    /// Scratch memory required by [`Self::solve_with_scratch`] and [`Self::solve_with_report`].
     pub fn solve_scratch_req(
         &self,
         exec: gemmstone_core::Executor<'_>,
@@ -262,6 +285,10 @@ where
     }
 
     /// Solve without computing residuals.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError`] if scaling, unscaling, or the underlying dense LU solve fails.
     pub fn solve(&self, rhs: B) -> Result<A, SolveError> {
         let exec = crate::Executor::Seq;
         let mut scratch = crate::MemBuffer::new(self.solve_scratch_req(exec));
@@ -269,6 +296,11 @@ where
     }
 
     /// Reuse fixed scratch. Coordinates stay in the map's fixed-size arrays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if
+    /// scaling, unscaling, execution cancellation, or the underlying dense LU solve fails.
     pub fn solve_with_scratch(
         &self,
         rhs: B,
@@ -298,6 +330,12 @@ where
         Ok(work)
     }
 
+    /// Solve `A x = b` using `stack` and return the solution together with a physical [`SolveReport`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::InsufficientScratch`] if `stack` is too small, or [`SolveError`] if
+    /// scaling, solving, unscaling, or residual reporting fails.
     pub fn solve_with_report(
         &self,
         rhs: B,

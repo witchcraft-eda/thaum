@@ -1,6 +1,7 @@
 //! Certified closed real enclosures with quantity kinds and directed rounding.
 //! Use `Enclosure<Q>` with the same quantity types as `thaum`. Enable `linalg`
 //! for verified linear solves and `serde` for lossless interval serialization.
+#![deny(missing_docs)]
 #![deny(unsafe_code)]
 mod batch;
 mod conversion;
@@ -38,15 +39,26 @@ use std::{
 /// relationships must multiply canonical coordinates; the output kind can
 /// differ from scalar `Mul`.
 pub trait EnclosureValue: Copy {
+    /// Backing floating-point scalar type for interval endpoints.
     type Scalar: EnclosureScalar;
+    /// Canonical SI unit expression used when parsing and validating unit scales.
     const SI_UNIT: &'static str;
+    /// Stable quantity kind identifier embedded in lossless interval encodings.
     const KIND: &'static str;
+    /// Whether values represent affine points (such as temperatures) rather than linear coordinates.
     const IS_POINT: bool = false;
+    /// Convert this value into its canonical SI scalar endpoint without altering bits.
     fn into_endpoint(self) -> Self::Scalar;
+    /// Reconstruct a typed value from its canonical SI scalar endpoint without altering bits.
     fn from_endpoint(value: Self::Scalar) -> Self;
 
     /// Resolve a linear endpoint. Unregistered kinds use the dimension of
     /// `SI_UNIT`. Registered quantities also enforce the catalog's named kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`thaum::ParseQuantityError`] if `SI_UNIT` or `text` cannot be resolved in
+    /// `catalog`, or if `text` has an incompatible dimension or named quantity kind.
     fn linear_scale(
         text: &str,
         catalog: Option<&thaum::Catalog>,
@@ -67,30 +79,43 @@ pub trait EnclosureValue: Copy {
 /// A construction, domain, or certified-conversion failure.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EnclosureError {
+    /// A NaN value was supplied as an enclosure endpoint.
     #[error("NaN cannot be an enclosure endpoint")]
     NaN,
+    /// The lower bound exceeded the upper bound, or a negative radius was supplied.
     #[error("enclosure bounds are reversed")]
     ReversedBounds,
+    /// Certified endpoint ranges overlapped without establishing their exact order.
     #[error("certified endpoint ranges overlap without establishing their order")]
     AmbiguousBounds,
+    /// An infinite value was supplied where a finite real point was required.
     #[error("infinity denotes an unbounded direction, not a real point")]
     InfinitePoint,
+    /// An operation required a nonempty enclosure, but received an empty one.
     #[error("an empty enclosure has no possible values")]
     Empty,
+    /// A nonempty divisor enclosure contained zero.
     #[error("divisor enclosure contains zero")]
     DivisionByZero,
+    /// A nonempty enclosure extended outside the domain of an elementary function.
     #[error("nonempty enclosure extends outside the function domain")]
     OutsideDomain,
+    /// Arithmetic on infinite endpoints had an indeterminate form.
     #[error("indeterminate arithmetic on infinite endpoints")]
     Indeterminate,
+    /// A decimal literal was malformed or exceeded parsing resource limits.
     #[error("invalid decimal or decimal resource limit exceeded")]
     InvalidDecimal,
+    /// A serialized enclosure encoding was malformed or had an unexpected kind or precision.
     #[error("unsupported or invalid enclosure encoding")]
     InvalidEncoding,
+    /// The requested unit has no supported certified definition or exceeded scale limits.
     #[error("unit has no supported certified definition")]
     UnsupportedConversion,
+    /// A certified scale factor was non-finite, non-positive, or unordered.
     #[error("certified scale must be finite, positive, and ordered")]
     InvalidScale,
+    /// Underlying unit or quantity parsing failed.
     #[error("{0}")]
     Parse(#[from] thaum::ParseQuantityError),
 }
@@ -288,12 +313,21 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     fn raw(bounds: StoredBounds<Q::Scalar>) -> Self {
         Self::wrap(Interval::from_endpoints(bounds).expect("ordered certified endpoints"))
     }
+    /// Return the empty enclosure containing no real values.
     pub fn empty() -> Self {
         Self::wrap(Interval::empty())
     }
+    /// Return the unbounded enclosure `[-inf, +inf]` containing all finite real values.
     pub fn entire() -> Self {
         Self::wrap(Interval::entire())
     }
+    /// Construct an enclosure `[lower, upper]` from stored binary endpoint values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::NaN`] if either bound is NaN,
+    /// [`EnclosureError::ReversedBounds`] if `lower > upper`, or
+    /// [`EnclosureError::InfinitePoint`] if both bounds are the same infinity.
     pub fn from_bounds(lower: Q, upper: Q) -> Result<Self, EnclosureError> {
         Ok(Self::wrap(Interval::from_bounds(
             lower.into_endpoint(),
@@ -322,7 +356,13 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     }
 
     /// Construct `[midpoint - radius, midpoint + radius]` using outward directed
-    /// rounding. Rejects NaN, infinite inputs, or negative radius.
+    /// rounding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::NaN`] if `midpoint` or `radius` is NaN,
+    /// [`EnclosureError::InfinitePoint`] if either input is infinite, or
+    /// [`EnclosureError::ReversedBounds`] if `radius` is negative.
     pub fn from_midpoint_radius(
         midpoint: Q,
         radius: <Q as Sub>::Output,
@@ -343,15 +383,28 @@ impl<Q: EnclosureValue> Enclosure<Q> {
         Ok(Self::wrap(Interval::from_endpoints(Some((lo, hi)))?))
     }
 
+    /// Construct a point enclosure `[value, value]` for a finite stored value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::NaN`] if `value` is NaN or
+    /// [`EnclosureError::InfinitePoint`] if `value` is infinite.
     pub fn point(value: Q) -> Result<Self, EnclosureError> {
         Self::from_bounds(value, value)
     }
+    /// Return `true` if the enclosure contains no values.
     pub fn is_empty(self) -> bool {
         self.inner.is_empty()
     }
+    /// Return `true` if the enclosure is nonempty and both endpoints are finite.
     pub fn is_bounded(self) -> bool {
         self.inner.is_bounded()
     }
+    /// Return `self` if nonempty, or an error if empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::Empty`] if `self` is empty.
     pub fn require_nonempty(self) -> Result<Self, EnclosureError> {
         Ok(Self::wrap(self.inner.require_nonempty()?))
     }
@@ -362,9 +415,11 @@ impl<Q: EnclosureValue> Enclosure<Q> {
             .bounds()
             .map(|(a, b)| (Q::from_endpoint(a), Q::from_endpoint(b)))
     }
+    /// Lower endpoint, or `None` if the enclosure is empty.
     pub fn lower(self) -> Option<Q> {
         self.inner.lower().map(Q::from_endpoint)
     }
+    /// Upper endpoint, or `None` if the enclosure is empty.
     pub fn upper(self) -> Option<Q> {
         self.inner.upper().map(Q::from_endpoint)
     }
@@ -378,9 +433,11 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     pub fn is_subset_of(self, other: Self) -> bool {
         self.inner.is_subset_of(other.inner)
     }
+    /// Return `true` if `self` and `other` share at least one real value.
     pub fn overlaps(self, other: Self) -> bool {
         self.inner.overlaps(other.inner)
     }
+    /// Largest enclosure contained in both `self` and `other`, or [`Self::empty`] if disjoint.
     pub fn intersection(self, other: Self) -> Self {
         Self::wrap(self.inner.intersection(other.inner))
     }
@@ -460,7 +517,10 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     }
     /// Multiplicative inverse `1 / self`, preserving registered reciprocal kinds
     /// (for example `Enclosure<Resistance>` -> `Enclosure<ElectricalConductance>`).
-    /// Rejects a nonempty interval containing zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::DivisionByZero`] if `self` is nonempty and contains zero.
     #[allow(clippy::type_complexity)]
     pub fn recip(
         self,
@@ -472,6 +532,14 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     {
         Ok(Enclosure::wrap(self.inner.recip()?))
     }
+    /// Checked interval division `self / rhs`, preserving the physical quotient kind.
+    ///
+    /// Empty operands propagate before checking the divisor domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::DivisionByZero`] if `rhs` is nonempty and contains zero, or
+    /// [`EnclosureError::Indeterminate`] if infinite endpoints produce an indeterminate form.
     pub fn checked_div<R>(self, rhs: Enclosure<R>) -> Result<Enclosure<Q::Output>, EnclosureError>
     where
         R: EnclosureValue<Scalar = Q::Scalar>,

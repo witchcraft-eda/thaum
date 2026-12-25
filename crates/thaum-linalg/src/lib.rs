@@ -4,6 +4,7 @@
 //! `DynamicSolve` infers the units of a dense solution. `LinearMapExt`
 //! adds physical scaling to fixed maps. Use [`PartitionedSpace`], `TypedCoo`
 //! and `TypedSparseLuWorkspace` for heterogeneous sparse systems.
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "dense")]

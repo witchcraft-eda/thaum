@@ -138,10 +138,23 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     ///
     /// For compliance with decimal limits, use [`Self::check_bounds`]. Parsing
     /// the limits here can widen the permitted range through outward rounding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::InvalidDecimal`] for malformed or oversized decimal literals,
+    /// [`EnclosureError::Parse`] for invalid or incompatible units,
+    /// [`EnclosureError::UnsupportedConversion`] or [`EnclosureError::InvalidScale`] if a unit
+    /// lacks a supported certified definition, [`EnclosureError::AmbiguousBounds`] if
+    /// mixed-unit bounds overlap without an exact comparison, or
+    /// [`EnclosureError::ReversedBounds`] if `lower > upper`.
     pub fn parse_bounds(lower: &str, upper: &str) -> Result<Self, EnclosureError> {
         Self::parse_with(lower, upper, None)
     }
     /// Like [`Self::parse_bounds`], resolving units with a custom catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`EnclosureError`] variants as [`Self::parse_bounds`].
     pub fn parse_bounds_with_catalog(
         lower: &str,
         upper: &str,
@@ -163,13 +176,21 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     /// Only [`BoundsCheck::Within`] certifies compliance. This requires the
     /// enclosure to fit even after rounding the limits inward. A result of
     /// [`BoundsCheck::Outside`] requires disjointness after rounding outward.
-    /// An empty enclosure returns [`EnclosureError::Empty`]. Limits follow the
-    /// same syntax and ordering rules as [`Self::parse_bounds`].
+    /// Limits follow the same syntax and ordering rules as [`Self::parse_bounds`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::Empty`] if `self` is empty, or any parsing, conversion, or
+    /// bound-ordering [`EnclosureError`] from [`Self::parse_bounds`].
     pub fn check_bounds(self, lower: &str, upper: &str) -> Result<BoundsCheck, EnclosureError> {
         self.check_with(lower, upper, None)
     }
 
     /// Like [`Self::check_bounds`], resolving units with a custom catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`EnclosureError`] variants as [`Self::check_bounds`].
     pub fn check_bounds_with_catalog(
         self,
         lower: &str,

@@ -12,15 +12,27 @@ use broomstick_core::Magnitude;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error as _};
 
 macro_rules! scalar_f64_from_qty {
-    ($mod_name:ident, $qty:path, $unit_const:path) => {
+    ($mod_name:ident, $qty:path, $unit_const:path, $doc:literal) => {
+        #[doc = $doc]
         pub mod $mod_name {
             use super::*;
 
+            /// Serialize a finite raw `f64` value as an auto-prefixed explicit-unit string.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if `value` is not finite or if serialization fails.
             pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
                 let q: $qty = (*value) * $unit_const;
                 crate::serde_prefixed::serialize(&q, serializer)
             }
 
+            /// Deserialize an explicit-unit string into a raw `f64` value.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a string, lacks valid units,
+            /// or cannot be parsed into the expected quantity kind.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<f64, D::Error> {
@@ -33,18 +45,54 @@ macro_rules! scalar_f64_from_qty {
     };
 }
 
-scalar_f64_from_qty!(time_s, crate::f64::Time, crate::f64::second);
-scalar_f64_from_qty!(freq_hz, crate::f64::Frequency, crate::f64::hertz);
-scalar_f64_from_qty!(voltage_v, crate::f64::Voltage, crate::f64::volt);
-scalar_f64_from_qty!(current_a, crate::f64::Current, crate::f64::ampere);
+scalar_f64_from_qty!(
+    time_s,
+    crate::f64::Time,
+    crate::f64::second,
+    "Explicit-unit Serde adapter for raw `f64` time values in seconds."
+);
+scalar_f64_from_qty!(
+    freq_hz,
+    crate::f64::Frequency,
+    crate::f64::hertz,
+    "Explicit-unit Serde adapter for raw `f64` frequency values in hertz."
+);
+scalar_f64_from_qty!(
+    voltage_v,
+    crate::f64::Voltage,
+    crate::f64::volt,
+    "Explicit-unit Serde adapter for raw `f64` voltage values in volts."
+);
+scalar_f64_from_qty!(
+    current_a,
+    crate::f64::Current,
+    crate::f64::ampere,
+    "Explicit-unit Serde adapter for raw `f64` current values in amperes."
+);
 scalar_f64_from_qty!(
     conductance_s,
     crate::f64::ElectricalConductance,
-    crate::f64::siemens
+    crate::f64::siemens,
+    "Explicit-unit Serde adapter for raw `f64` electrical conductance values in siemens."
 );
-scalar_f64_from_qty!(power_w, crate::f64::Power, crate::f64::watt);
-scalar_f64_from_qty!(capacitance_f, crate::f64::Capacitance, crate::f64::farad);
-scalar_f64_from_qty!(resistance_ohm, crate::f64::Resistance, crate::f64::ohm);
+scalar_f64_from_qty!(
+    power_w,
+    crate::f64::Power,
+    crate::f64::watt,
+    "Explicit-unit Serde adapter for raw `f64` power values in watts."
+);
+scalar_f64_from_qty!(
+    capacitance_f,
+    crate::f64::Capacitance,
+    crate::f64::farad,
+    "Explicit-unit Serde adapter for raw `f64` capacitance values in farads."
+);
+scalar_f64_from_qty!(
+    resistance_ohm,
+    crate::f64::Resistance,
+    crate::f64::ohm,
+    "Explicit-unit Serde adapter for raw `f64` resistance values in ohms."
+);
 
 fn read_linear<Q: PrefixedUnit>(
     text: &str,
@@ -103,13 +151,25 @@ fn write_scalar<S: Serializer>(value: f64, symbol: &str, serializer: S) -> Resul
 
 macro_rules! fixed_scalar {
     ($name:ident, $symbol:literal, parse = $parse:expr) => {
+        #[doc = concat!("Explicit-unit Serde adapter for raw `f64` readings in `\"", $symbol, "\"`.")]
         pub mod $name {
             use super::*;
 
+            /// Serialize a finite raw `f64` reading with its declared unit symbol.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if `value` is not finite or if serialization fails.
             pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
                 write_scalar(*value, $symbol, serializer)
             }
 
+            /// Deserialize an explicit-unit string losslessly into the declared unit.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a string, has incompatible
+            /// units, or cannot be represented losslessly in the declared unit.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<f64, D::Error> {
@@ -141,13 +201,24 @@ fixed_scalar!(deg, "deg", unit = degree);
 fixed_scalar!(v_per_us, "V/us", unit = volt_per_microsecond);
 fixed_scalar!(ma_per_um, "mA/um", unit = milliampere_per_micrometer);
 
+/// Explicit-unit Serde adapter for raw `f64` percentage values (`"%"`).
 pub mod pct {
     use super::*;
 
+    /// Serialize a finite raw `f64` percentage value using [`Percent`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a serializer error if `value` is not finite or if serialization fails.
     pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         Percent::new(*value).serialize(serializer)
     }
 
+    /// Deserialize a percentage string into its raw `f64` percentage value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a deserializer error if the input cannot be deserialized as [`Percent`].
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
         Percent::deserialize(deserializer).map(Percent::value)
     }

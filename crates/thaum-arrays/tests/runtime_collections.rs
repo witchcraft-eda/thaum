@@ -40,6 +40,8 @@ fn construction_calls_once_in_column_order_and_checks_shapes_first() {
 
 #[test]
 fn iteration_is_row_major_after_transpose_and_steps_and_obeys_iterator_contracts() {
+    struct NotClone;
+
     let matrix = DynamicMatrix::try_from_fn(5, 6, |r, c| (r * 6 + c) as i32).unwrap();
     let selected = matrix
         .view()
@@ -90,7 +92,7 @@ fn iteration_is_row_major_after_transpose_and_steps_and_obeys_iterator_contracts
     assert!(columns.next().is_none());
     let repeated = MatrixView::from_strided(&[7], 2, 3, 0, 0).unwrap();
     assert_eq!(repeated.iter().copied().collect::<Vec<_>>(), [7; 6]);
-    struct NotClone;
+
     let opaque = DynamicVector::from_fn(2, |_| NotClone);
     assert_eq!(opaque.view().iter().clone().count(), 2);
     let opaque_matrix = DynamicMatrix::try_from_fn(2, 3, |_, _| NotClone).unwrap();

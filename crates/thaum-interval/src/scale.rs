@@ -72,6 +72,12 @@ pub struct CertifiedUnit<Q> {
 /// Typed unit conversion into a certified definition, or an explicit unsupported
 /// error. Implemented for built-in units, temperature units and CertifiedUnit.
 pub trait EnclosureUnit<Q: EnclosureValue> {
+    /// Resolve this unit into a [`CertifiedUnit`] for `Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::UnsupportedConversion`] if this unit does not have a
+    /// supported certified definition for `Q`.
     fn certified(&self) -> Result<CertifiedUnit<Q>, EnclosureError>;
 }
 impl<Q: EnclosureValue> EnclosureUnit<Q> for CertifiedUnit<Q> {
@@ -118,6 +124,12 @@ impl<Q: EnclosureValue, S> EnclosureUnit<Q> for thaum::TemperatureUnit<Q, S> {
 impl<Q: EnclosureValue> CertifiedUnit<Q> {
     /// An exact positive rational multiple of a certified reference unit.
     /// For temperature points the reference origin is preserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::InvalidScale`] if `numerator` or `denominator` is zero, or
+    /// [`EnclosureError::UnsupportedConversion`] if `reference` is unsupported or the composed
+    /// scale exceeds certified precision limits.
     pub fn exact_ratio(
         numerator: u128,
         denominator: u128,
@@ -136,6 +148,12 @@ impl<Q: EnclosureValue> CertifiedUnit<Q> {
     }
     /// A user-certified positive finite scale interval, expressed relative to a
     /// certified reference. The user supplies the modeling guarantee on the scale.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::InvalidScale`] if `lower` or `upper` is not finite,
+    /// `lower <= 0.0`, or `lower > upper`; or [`EnclosureError::UnsupportedConversion`] if
+    /// `reference` is unsupported or the composed scale exceeds certified precision limits.
     pub fn enclosing_scale(
         lower: f64,
         upper: f64,
@@ -194,6 +212,11 @@ pub(super) fn transform<F: EnclosureScalar>(
 impl<Q: EnclosureValue> Enclosure<Q> {
     /// Convert certified SI bounds into readings in a compatible unit. The
     /// conversion encloses each scale/offset operation before rounding endpoints.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::UnsupportedConversion`] if `unit` does not have a supported
+    /// certified definition for `Q`.
     pub fn in_unit(
         self,
         unit: impl EnclosureUnit<Q>,
@@ -211,6 +234,13 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     }
     /// Enclose already-stored binary readings and their certified conversion.
     /// Use `parse_bounds` when the readings originate as exact decimal text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::NaN`], [`EnclosureError::ReversedBounds`], or
+    /// [`EnclosureError::InfinitePoint`] if `[lower, upper]` is not a valid enclosure, or
+    /// [`EnclosureError::UnsupportedConversion`] if `unit` does not have a supported
+    /// certified definition for `Q`.
     pub fn from_readings(
         lower: Q::Scalar,
         upper: Q::Scalar,

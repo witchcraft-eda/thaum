@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 use broomstick_sum::sum_mapped;
@@ -23,24 +24,53 @@ pub use trace::{EdgeDirection, Trace, TraceError, TraceRef, check_axis};
 /// A failed conversion or integration, with sample indices in storage order.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SeriesError {
+    /// Underlying trace validation or interpolation failure.
     #[error(transparent)]
     InvalidTrace(#[from] TraceError),
+    /// Two traces have different axis coordinates at the same sample index.
     #[error("axis coordinates differ at sample {index}")]
-    AxisMismatch { index: usize },
+    AxisMismatch {
+        /// Zero-based index of the first mismatching sample.
+        index: usize,
+    },
+    /// A computed or converted sample falls outside the representable range.
     #[error("result at sample {index} is outside the representable range")]
-    SampleRange { index: usize },
+    SampleRange {
+        /// Zero-based index of the out-of-range sample.
+        index: usize,
+    },
+    /// Sample count does not match the number of axis coordinates.
     #[error("expected {samples} coordinates, got {coordinates}")]
-    LengthMismatch { samples: usize, coordinates: usize },
+    LengthMismatch {
+        /// Number of samples.
+        samples: usize,
+        /// Number of axis coordinates.
+        coordinates: usize,
+    },
+    /// Allocating a temporary buffer for time coordinates failed.
     #[error("unable to allocate {samples} time coordinates")]
-    Allocation { samples: usize },
+    Allocation {
+        /// Number of time coordinates requested.
+        samples: usize,
+    },
+    /// Converting a sample to the requested unit failed.
     #[error("sample {index}: {source}")]
     Conversion {
+        /// Zero-based index of the failing sample.
         index: usize,
+        /// Underlying unit conversion error.
         #[source]
         source: thaum::ReadingError,
     },
+    /// Caller-supplied output buffer length does not match the series length.
     #[error("expected an output buffer of length {expected}, got {actual}")]
-    OutputLength { expected: usize, actual: usize },
+    OutputLength {
+        /// Required output buffer length.
+        expected: usize,
+        /// Provided output buffer length.
+        actual: usize,
+    },
+    /// Numerical quadrature failed.
     #[error("integration failed: {0}")]
     Integration(#[from] broomstick_quadrature::Error),
 }
@@ -244,6 +274,12 @@ impl<Q: PrefixedUnit + Coordinate> PrefixedSeries<Q> {
     /// Application-defined symbols require a local catalog. For those units
     /// the series uses a portable SI header and converts the samples once.
     ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any reading is non-finite, underflows to zero
+    /// or overflows when converted to SI or narrowed to `Q`, or if the derived unit
+    /// header fails validation.
+    ///
     /// ```
     /// use thaum::f32::*;
     /// use thaum_series::PrefixedSeries;
@@ -302,6 +338,11 @@ impl<Q: PrefixedUnit + Coordinate> PrefixedSeries<Q> {
     }
 
     /// Collect checked readings without an intermediate SI buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Conversion`] if any sample cannot be converted to `unit`
+    /// within `Q`'s representable range.
     pub fn try_readings<S: StaticUnit>(
         &self,
         unit: Unit<Q, S>,
@@ -311,6 +352,12 @@ impl<Q: PrefixedUnit + Coordinate> PrefixedSeries<Q> {
 
     /// Write numbers in the requested scale into an existing buffer.
     /// Validation runs before any writes. On error the output is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::OutputLength`] if `output.len() != self.len()`, or
+    /// [`SeriesError::Conversion`] if any sample cannot be converted to `unit` within
+    /// `Q`'s representable range.
     pub fn try_convert_into<S: StaticUnit>(
         &self,
         unit: Unit<Q, S>,
@@ -363,6 +410,11 @@ impl<Q: PrefixedUnit> Default for PrefixedSeries<Q> {
 
 impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     /// Import a project-specific unit expression under a portable SI header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `label` cannot be resolved for `Q` in `catalog`,
+    /// or if any value is non-finite or overflows/underflows `Q`'s representable range.
     pub fn from_catalog(
         catalog: &thaum::Catalog,
         label: &str,
@@ -379,6 +431,11 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     }
 
     /// Build a serializable series, rejecting non-finite readings at their original indices.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any quantity is non-finite or outside `Q`'s
+    /// representable range after scaling.
     pub fn try_from_quantities(qs: &[Q]) -> Result<Self, ParseQuantityError> {
         let si: Vec<_> = qs.iter().map(|q| q.to_si_f64()).collect();
         Self::try_from_si_slice(&si)
@@ -386,6 +443,11 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
 
     /// Build a serializable SI series. Reject non-finite readings and values
     /// that overflow or underflow the precision of `Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or overflows/underflows
+    /// `Q`'s representable range.
     pub fn try_from_si_slice(si_values: &[f64]) -> Result<Self, ParseQuantityError> {
         let series = Self::from_si_slice(si_values);
         series.validate_readings()?;
@@ -423,6 +485,11 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     /// Build a compact engineering-prefixed series chosen from the peak magnitude,
     /// allowing ≤1 ULP decimal scaling on computed waveforms (unlike [`Self::try_from_quantities`]
     /// which falls back to unprefixed SI whenever any sample differs by 1 ULP).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any quantity is non-finite or outside `Q`'s
+    /// representable range.
     pub fn from_quantities_engineering(qs: &[Q]) -> Result<Self, ParseQuantityError> {
         let si: Vec<f64> = qs.iter().map(|q| q.to_si_f64()).collect();
         Self::from_si_engineering(&si)
@@ -431,6 +498,11 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     /// Build an engineering-prefixed series from canonical SI values, selecting a
     /// shared SI prefix from the peak magnitude when `Q::WIRE_PREFIXABLE` and no sample
     /// overflows or underflows under that prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or outside `Q`'s
+    /// representable range.
     pub fn from_si_engineering(si_values: &[f64]) -> Result<Self, ParseQuantityError> {
         validate_all_finite(si_values)?;
         if !Q::WIRE_PREFIXABLE || si_values.is_empty() {
@@ -457,6 +529,12 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     /// Build a series from typed quantities using an explicit SI prefix (e.g. `Some(SiPrefix::Nano)`).
     /// Applying a requested prefix can round individual samples. Use
     /// [`Self::try_from_quantities`] to preserve all finite SI readings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if a prefix is supplied for a non-prefixable unit,
+    /// if any sample is non-finite, or if any sample overflows or underflows under the
+    /// requested prefix or `Q`'s representable range.
     pub fn from_quantities_with_prefix(
         qs: &[Q],
         prefix: Option<SiPrefix>,
@@ -505,6 +583,12 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     /// Construct and strictly validate a series from explicit `(prefix, unit, values)`.
     /// For temperature differences a kelvin header is made explicit, e.g.
     /// `("m", "K")` becomes `("", "delta_mK")` to preserve its meaning on the wire.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `unit` is empty, `prefix` is unknown or disallowed
+    /// for `unit`, the parsed dimension does not match `Q`, the unit scale is unrepresentable,
+    /// or any sample is non-finite or outside `Q`'s representable range.
     pub fn from_parts(
         prefix: impl AsRef<str>,
         unit: impl AsRef<str>,
@@ -581,17 +665,23 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
         self.values
     }
 
+    /// Number of samples stored in the series.
     #[inline]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
+    /// Returns `true` if the series contains no samples.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
     /// Write SI readings into caller storage. Reject a length mismatch before writing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`thaum::ShapeError`] if `out.len() != self.len()`.
     pub fn copy_si_into(&self, out: &mut [f64]) -> Result<(), thaum::ShapeError> {
         thaum_simd::convert_slice(&self.values, self.conversion, out)
     }
@@ -641,6 +731,12 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
 
     /// Integrate in sample order with the trapezoidal rule. The product
     /// of sample kind and time determines the result, e.g. power yields energy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::LengthMismatch`] if `time.len() != self.len()`,
+    /// [`SeriesError::Allocation`] if allocating the SI time buffer fails, or
+    /// [`SeriesError::Integration`] if trapezoidal quadrature fails.
     pub fn integrate(
         &self,
         time: &PrefixedSeries<thaum::f64::Time>,
@@ -712,6 +808,11 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
     ///
     /// Each adjacent pair contributes `(yᵢ + yᵢ₊₁) (xᵢ₊₁ − xᵢ) / 2`.
     /// The areas are accumulated with extended-range compensation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::LengthMismatch`] if `x_si.len() != self.len()`, or
+    /// [`SeriesError::Integration`] if trapezoidal quadrature fails.
     pub fn trapezoidal_integral_si(&self, x_si: &[f64]) -> Result<f64, SeriesError> {
         self.check_axis(x_si.len())?;
         Ok(broomstick_quadrature::trapezoid_iter(x_si, self.iter_si())?)
@@ -720,11 +821,21 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
 
 impl PrefixedSeries<thaum::f64::Angle> {
     /// Construct an angle series stored in degrees (`{ "prefix": "", "unit": "deg", "values": [...] }`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or outside the
+    /// representable range when converted to radians.
     pub fn from_degree_values(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::from_parts("", "deg", values)
     }
 
     /// Convert typed `Angle` values into a degree-headered `PrefixedSeries<Angle>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any converted angle is non-finite or outside
+    /// the representable range.
     pub fn from_angles_deg(angles: &[thaum::f64::Angle]) -> Result<Self, ParseQuantityError> {
         let mut degs = vec![0.0_f64; angles.len()];
         thaum_simd::to_unit_slice(angles, thaum::f64::degree, &mut degs)

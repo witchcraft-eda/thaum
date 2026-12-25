@@ -6,10 +6,12 @@ use broomstick_sum::{Accumulable, SumAlgorithm};
 use core::ops::{Div, DivAssign, Mul, MulAssign};
 
 impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
+    /// Return the absolute value of this reading in its current scale.
     pub fn abs(self) -> Self {
         Self::from_raw(Q::Scalar::from_f64(Magnitude::abs(self.raw.to_f64())))
     }
 
+    /// Compare two readings in the same scale against `tolerance`.
     pub fn is_close(self, other: Self, tolerance: Tolerance<Q>) -> bool {
         tolerance.is_close(self, other)
     }

@@ -35,25 +35,28 @@ macro_rules! suite {
                 }
                 assert_eq!(Matrix3::identity().solve(rhs).unwrap(), rhs);
 
-                #[derive(Clone, Copy, thaum::QuantitySpace)]
-                struct State {
-                    x: Length,
-                    y: Length,
-                    z: Length,
-                }
-                let map = thaum::linear_map!(|s: State| State {
-                    x: s.x,
-                    y: 0.5 * s.y + 0.5 * s.z,
-                    z: 0.5 * s.y + 0.75 * s.z,
-                });
-                if let Ok(result) = map.factorize().unwrap().solve(State {
-                    x: large * meter,
-                    y: u * meter,
-                    z: (2.0 * u) * meter,
-                }) {
-                    assert_eq!(result.x, large * meter);
-                    assert_eq!(result.y, (-2.0 * u) * meter);
-                    assert_eq!(result.z, (4.0 * u) * meter);
+                {
+                    #[derive(Clone, Copy, thaum::QuantitySpace)]
+                    struct State {
+                        x: Length,
+                        y: Length,
+                        z: Length,
+                    }
+
+                    let map = thaum::linear_map!(|s: State| State {
+                        x: s.x,
+                        y: 0.5 * s.y + 0.5 * s.z,
+                        z: 0.5 * s.y + 0.75 * s.z,
+                    });
+                    if let Ok(result) = map.factorize().unwrap().solve(State {
+                        x: large * meter,
+                        y: u * meter,
+                        z: (2.0 * u) * meter,
+                    }) {
+                        assert_eq!(result.x, large * meter);
+                        assert_eq!(result.y, (-2.0 * u) * meter);
+                        assert_eq!(result.z, (4.0 * u) * meter);
+                    }
                 }
             }
         }

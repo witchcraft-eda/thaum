@@ -22,6 +22,11 @@ macro_rules! __thaum_serde_collections {
             use super::*;
             use serde::Deserialize;
 
+            /// Serialize an optional value using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if the inner value cannot be serialized or serialization fails.
             pub fn serialize<S: Serializer>(
                 value: &Option<$ty>,
                 serializer: S,
@@ -32,6 +37,11 @@ macro_rules! __thaum_serde_collections {
                 }
             }
 
+            /// Deserialize an optional value using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is malformed or the inner value fails to parse.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<Option<$ty>, D::Error> {
@@ -46,6 +56,11 @@ macro_rules! __thaum_serde_collections {
             use alloc::vec::Vec;
             use serde::{Deserialize, ser::SerializeSeq};
 
+            /// Serialize a slice of values using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if any element cannot be serialized or serialization fails.
             pub fn serialize<S: Serializer>(
                 values: &[$ty],
                 serializer: S,
@@ -57,6 +72,11 @@ macro_rules! __thaum_serde_collections {
                 seq.end()
             }
 
+            /// Deserialize a sequence of values into a `Vec` using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a sequence or any element fails to parse.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<Vec<$ty>, D::Error> {
@@ -72,6 +92,11 @@ macro_rules! __thaum_serde_collections {
             use alloc::vec::Vec;
             use serde::{Deserialize, Serialize};
 
+            /// Serialize an optional vector of values using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if any element cannot be serialized or serialization fails.
             pub fn serialize<S: Serializer>(
                 values: &Option<Vec<$ty>>,
                 serializer: S,
@@ -88,6 +113,11 @@ macro_rules! __thaum_serde_collections {
                 }
             }
 
+            /// Deserialize an optional sequence of values using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is malformed or any element fails to parse.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<Option<Vec<$ty>>, D::Error> {
@@ -101,6 +131,11 @@ macro_rules! __thaum_serde_collections {
             use super::*;
             use serde::{Deserialize, Serialize};
 
+            /// Serialize a two-element array using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if either element cannot be serialized or serialization fails.
             pub fn serialize<S: Serializer>(
                 values: &[$ty; 2],
                 serializer: S,
@@ -108,6 +143,11 @@ macro_rules! __thaum_serde_collections {
                 [Field(&values[0]), Field(&values[1])].serialize(serializer)
             }
 
+            /// Deserialize a two-element array using the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a two-element sequence or either element fails to parse.
             pub fn deserialize<'de, D: Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<[$ty; 2], D::Error> {
@@ -123,6 +163,11 @@ macro_rules! __thaum_serde_collections {
             use alloc::collections::BTreeMap;
             use serde::{Deserialize, Serialize, ser::SerializeMap};
 
+            /// Serialize a `BTreeMap`, formatting its values with the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a serializer error if any key or value cannot be serialized or serialization fails.
             pub fn serialize<K, S>(map: &BTreeMap<K, $ty>, serializer: S) -> Result<S::Ok, S::Error>
             where
                 K: Ord + Serialize,
@@ -135,6 +180,11 @@ macro_rules! __thaum_serde_collections {
                 ser.end()
             }
 
+            /// Deserialize a `BTreeMap`, parsing its values with the parent module's adapter.
+            ///
+            /// # Errors
+            ///
+            /// Returns a deserializer error if the input is not a map or any key or value fails to deserialize.
             pub fn deserialize<'de, K, D>(deserializer: D) -> Result<BTreeMap<K, $ty>, D::Error>
             where
                 K: Ord + Deserialize<'de>,

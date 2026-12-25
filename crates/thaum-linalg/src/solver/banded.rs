@@ -39,6 +39,11 @@ impl<Q: PhysicalQuantity<f64>> TypedBandLuWorkspace<Q> {
 
     /// Factor an `n × n` banded matrix with `lower` subdiagonals and `upper` superdiagonals.
     /// `entry(row, col)` is called once per in-band entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Backend`] if the band dimensions are invalid, workspace allocation
+    /// fails, or the matrix is singular.
     pub fn factor(
         &mut self,
         n: usize,
@@ -57,6 +62,11 @@ impl<Q: PhysicalQuantity<f64>> TypedBandLuWorkspace<Q> {
 
     /// Factor a tridiagonal system from `lower` (`len = n - 1`), `diagonal` (`len = n`),
     /// and `upper` (`len = n - 1`) slices of typed quantities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Backend`] if the slice lengths are inconsistent, workspace allocation
+    /// fails, or the matrix is singular.
     pub fn tridiagonal(
         &mut self,
         lower: &[Q],
@@ -77,6 +87,11 @@ impl<Q: PhysicalQuantity<f64>> TypedBandLuWorkspace<Q> {
 
 impl<Q: PhysicalQuantity<f64>> TypedBandLu<'_, Q> {
     /// Allocate and solve `A x = rhs`, inferring `X` from `B / Q`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Backend`] if output allocation fails or `rhs` length does not match
+    /// the factored dimension.
     pub fn solve<B, X>(&self, rhs: &[B]) -> Result<DynamicVector<X>, SolveError>
     where
         B: PhysicalQuantity<f64> + Div<Q, Output = X>,
@@ -91,6 +106,11 @@ impl<Q: PhysicalQuantity<f64>> TypedBandLu<'_, Q> {
 
     /// Solve `A x = rhs` into `out` with **zero heap allocations**.
     /// Errors leave `out` untouched if lengths mismatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` and `out` have different lengths, or
+    /// [`SolveError::Backend`] if their length does not match the factored dimension.
     pub fn solve_into<B, X>(&self, rhs: &[B], out: &mut [X]) -> Result<(), SolveError>
     where
         B: PhysicalQuantity<f64> + Div<Q, Output = X>,

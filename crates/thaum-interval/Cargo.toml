@@ -13,6 +13,9 @@ description = "Outward-rounded intervals and certified bounds for physical quant
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [features]
 default = []
 serde = ["dep:serde"]

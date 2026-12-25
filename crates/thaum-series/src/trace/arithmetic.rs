@@ -11,6 +11,11 @@ use thaum_signals::{CurrentNoiseDensity, CurrentPsd, VoltageNoiseDensity, Voltag
 
 /// Require exact coordinates after conversion to a common scale. Callers
 /// can explicitly resample a trace if the two axes have different knots.
+///
+/// # Errors
+///
+/// Returns [`SeriesError::LengthMismatch`] if `left` and `right` have different lengths,
+/// or [`SeriesError::AxisMismatch`] if their coordinates differ at any index.
 pub fn check_axis<X: SampleValue>(left: &[X], right: &[X]) -> Result<(), SeriesError> {
     if left.len() != right.len() {
         return Err(SeriesError::LengthMismatch {
@@ -52,7 +57,15 @@ fn apply_scale(scaled: Scaled<f64>, scale: LinearScale) -> Scaled<f64> {
 
 macro_rules! binary {
     ($method:ident, $op:ident, $action:ident) => {
-        #[doc = concat!("Apply `", stringify!($op), "` to samples on identical axes.")]
+        #[doc = concat!(
+            "Apply `",
+            stringify!($op),
+            "` to samples on identical axes.\n\n",
+            "# Errors\n\n",
+            "Returns [`SeriesError::LengthMismatch`] or [`SeriesError::AxisMismatch`] if the ",
+            "two traces do not share identical axis coordinates, or [`SeriesError::InvalidTrace`] ",
+            "if any resulting sample fails trace validation.",
+        )]
         pub fn $method<Z, C, D>(
             &self,
             other: &Trace<X, Z, C, D>,
@@ -85,6 +98,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
 
     /// Interpolate at new, strictly increasing knots within the original domain,
     /// reusing a segment cursor so monotonic grids run in $O(M + N)$ instead of $O(M \log N)$.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::InvalidTrace`] if any target knot is non-finite or outside
+    /// [`Self::domain`], or if `axis` fails trace validation.
     pub fn resample(&self, axis: &[X]) -> Result<Trace<X, Y>, SeriesError> {
         let mut cursor = Cursor::default();
         let mut values = Vec::with_capacity(axis.len());
@@ -98,6 +116,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     /// by the samples and the axis step, for example watts times seconds.
     /// Readings on either axis apply their step scales in extended range before
     /// narrowing to `Z`, avoiding intermediate overflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::SampleRange`] if the integrated result is non-finite or
+    /// overflows the precision of `Z`.
     pub fn integrate<Z: Coordinate>(&self) -> Result<Z, SeriesError>
     where
         Y: SampleValue<Step = Y>,
@@ -124,6 +147,12 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     }
 
     /// Accumulated area at every knot, starting at zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Integration`] if cumulative quadrature fails,
+    /// [`SeriesError::SampleRange`] if any accumulated value overflows `Z`, or
+    /// [`SeriesError::InvalidTrace`] if the resulting trace is invalid.
     pub fn cumulative_integral<Z: Coordinate>(&self) -> Result<Trace<X, Z>, SeriesError>
     where
         Y: SampleValue<Step = Y>,
@@ -144,6 +173,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     /// Continuous axis-weighted mean `(1 / (x_end - x_start)) ∫ y(x) dx` over the
     /// piecewise-linear curve. Unlike discrete sample averaging, this is accurate on
     /// non-uniform adaptive time grids and works for affine types such as `Temperature`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::SampleRange`] if the computed mean is non-finite or
+    /// cannot be represented as `Y`.
     pub fn mean(&self) -> Result<Y, SeriesError> {
         let (x0, x1) = self.curve.domain();
         let span = Scaled::from(x1) - Scaled::from(x0);
@@ -172,6 +206,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     /// Continuous axis-weighted root-mean-square `√((1 / (x_end - x_start)) ∫ y(x)² dx)`
     /// over the piecewise-linear curve using the exact quadratic segment integral
     /// `∫ (a(1-t) + bt)² dt = (h / 3)(a² + ab + b²)` in extended range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::SampleRange`] if the computed RMS value is non-finite or
+    /// overflows the precision of `Y`.
     pub fn rms(&self) -> Result<Y::StepQuantity, SeriesError>
     where
         Y: SampleValue<Step = Y>,
@@ -204,6 +243,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     /// Three-point derivative on a possibly nonuniform grid, with one-sided
     /// secants at the two ends. Point values are differentiated as differences.
     /// The derivative uses the physical ratio even when the scales differ.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::SampleRange`] if any slope overflows or cannot be
+    /// converted to `Z`, or [`SeriesError::InvalidTrace`] if the resulting trace is invalid.
     pub fn derivative<Z: Coordinate>(&self) -> Result<Trace<X, Z>, SeriesError>
     where
         Y::StepQuantity: Div<X::StepQuantity, Output = Z>,
@@ -214,6 +258,11 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
 
     /// One derivative per knot, in axis order. Uses the same stencil as
     /// [`derivative`](Self::derivative) and also supports unnamed quotients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::SampleRange`] if any knot slope is non-finite or outside
+    /// the representable range of [`Slope`].
     pub fn slopes(&self) -> Result<Vec<Slope<X, Y>>, SeriesError> {
         self.map_slopes(Ok)
     }
@@ -258,6 +307,11 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[VoltageNoiseDensity]>>
 {
     /// Log-log power-law integrated RMS voltage `√(∫ vₙ(f)² df)` over the frequency trace.
     /// Exact for $1/f$ flicker + white noise spectra across arbitrary decade spans.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Integration`] if power-law quadrature fails (for example,
+    /// non-positive frequency knots or negative noise density values).
     pub fn integrated_rms(&self) -> Result<Voltage, SeriesError> {
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let vn: Vec<f64> = self.values().iter().map(|y| y.v_per_rthz()).collect();
@@ -270,6 +324,11 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[CurrentNoiseDensity]>>
     Trace<Frequency, CurrentNoiseDensity, A, B>
 {
     /// Log-log power-law integrated RMS current `√(∫ iₙ(f)² df)` over the frequency trace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Integration`] if power-law quadrature fails (for example,
+    /// non-positive frequency knots or negative noise density values).
     pub fn integrated_rms(&self) -> Result<Current, SeriesError> {
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let in_: Vec<f64> = self.values().iter().map(|y| y.a_per_rthz()).collect();
@@ -280,6 +339,11 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[CurrentNoiseDensity]>>
 
 impl<A: AsRef<[Frequency]>, B: AsRef<[VoltagePsd]>> Trace<Frequency, VoltagePsd, A, B> {
     /// Log-log power-law integrated RMS voltage `√(∫ S_v(f) df)` over the voltage PSD trace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Integration`] if power-law quadrature fails (for example,
+    /// non-positive frequency knots or negative PSD values).
     pub fn integrated_rms(&self) -> Result<Voltage, SeriesError> {
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let psd: Vec<f64> = self.values().iter().map(|y| y.v2_per_hz()).collect();
@@ -290,6 +354,11 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[VoltagePsd]>> Trace<Frequency, VoltagePsd,
 
 impl<A: AsRef<[Frequency]>, B: AsRef<[CurrentPsd]>> Trace<Frequency, CurrentPsd, A, B> {
     /// Log-log power-law integrated RMS current `√(∫ S_i(f) df)` over the current PSD trace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeriesError::Integration`] if power-law quadrature fails (for example,
+    /// non-positive frequency knots or negative PSD values).
     pub fn integrated_rms(&self) -> Result<Current, SeriesError> {
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let psd: Vec<f64> = self.values().iter().map(|y| y.a2_per_hz()).collect();

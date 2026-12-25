@@ -3,6 +3,13 @@ use super::*;
 /// Build a zero-diagonal-safe [`JacobiPreconditioner`] in normalized `D_b⁻¹ A D_x`
 /// coordinates for a square [`TypedCompressedMat`] (substituting `fallback_diag` wherever
 /// a diagonal entry is absent or zero, such as MNA voltage-source/inductor rows).
+///
+/// # Errors
+///
+/// Returns [`SolveError::NonSquare`] if `mat` is not square, [`SolveError::SpaceMismatch`] or
+/// [`SolveError::DimensionMismatch`] if `scales` do not match, [`SolveError::OutOfRange`] or
+/// [`SolveError::NonFinite`] if diagonal rescaling fails, or [`SolveError::Backend`] if
+/// constructing the Jacobi preconditioner fails.
 #[cfg(feature = "sparse")]
 pub fn normalized_jacobi_preconditioner<T: KernelScalar, I: SparseIndex>(
     mat: &TypedCompressedMat<T, I>,
@@ -54,6 +61,12 @@ where
     Y: PhysicalQuantity<T>,
     Op: Operator<DynamicSpace<X>, DynamicSpace<Y>>,
 {
+    /// Wrap a dynamic homogeneous operator with unbound `D_x` and `D_b` scales.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `scales` are bound to a partitioned space, or
+    /// [`SolveError::DimensionMismatch`] if `scales` dimensions do not match `(nrows, ncols)`.
     pub fn new(
         op: &'a Op,
         scales: &'a ScaleDescriptor<T::Real>,
@@ -177,6 +190,12 @@ pub struct NormalizedPartitionedLinOp<'a, T: KernelScalar, Op> {
 impl<'a, T: KernelScalar, Op: Operator<Partitioned<T>, Partitioned<T>>>
     NormalizedPartitionedLinOp<'a, T, Op>
 {
+    /// Wrap a partitioned operator with `D_x` and `D_b` scales validated against `domain` and `codomain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do
+    /// not match `domain` and `codomain`.
     pub fn new(
         op: &'a Op,
         domain: &'a PartitionedSpace<T>,

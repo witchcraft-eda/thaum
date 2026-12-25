@@ -10,32 +10,53 @@ pub use ticks::{Grid, Rounding};
 /// A span between two adjacent quantity values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Interval<Q> {
+    /// Start point of the interval.
     pub start: Q,
+    /// End point of the interval.
     pub end: Q,
+    /// Width of the interval (`end - start`).
     pub width: Q,
 }
 
 /// A quantity grid has invalid bounds or cannot advance in this precision.
 #[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GridError {
+    /// One or both grid bounds (or the grid origin) are non-finite.
     #[error("grid bounds must be finite")]
     InvalidBounds,
+    /// The grid step is not positive and finite.
     #[error("grid step must be positive and finite")]
     InvalidStep,
+    /// The range requires more steps than can be indexed exactly.
     #[error("grid has too many steps")]
     TooManySteps,
+    /// Adjacent grid points collapsed at the target precision.
     #[error("grid step {index} cannot advance in this precision")]
-    UnresolvedStep { index: usize },
+    UnresolvedStep {
+        /// Zero-based index of the step that failed to advance.
+        index: usize,
+    },
+    /// The supplied coordinate is non-finite.
     #[error("grid coordinate must be finite")]
     InvalidCoordinate,
+    /// The tick index has magnitude greater than or equal to `2^53`.
     #[error("tick index must be smaller than 2^53 in magnitude")]
     TickOutOfRange,
+    /// An integer grid coordinate or tick overflowed the `i64` range.
     #[error("integer grid coordinate or tick is outside the i64 range")]
     IntegerOverflow,
+    /// The tick cannot be represented distinctly from its neighbors at this precision.
     #[error("tick {tick} cannot be represented distinctly at this precision")]
-    UnresolvedTick { tick: i64 },
+    UnresolvedTick {
+        /// Signed tick index that collapsed into a neighbor.
+        tick: i64,
+    },
+    /// The tick maps outside the coordinate's valid domain.
     #[error("tick {tick} lies outside the coordinate domain")]
-    OutsideDomain { tick: i64 },
+    OutsideDomain {
+        /// Signed tick index outside the coordinate domain.
+        tick: i64,
+    },
 }
 
 /// Unit-aware iteration over a range of linear quantities.
@@ -51,15 +72,27 @@ pub enum GridError {
 /// The convenience methods `steps` and `intervals` panic for non-finite bounds, a non-positive or non-finite step,
 /// or a grid whose count or adjacent points cannot be represented reliably.
 pub trait QuantityRangeExt: Sized {
+    /// Quantity type stepped over by this range.
     type Quantity: Copy + PartialOrd + Sub<Output = Self::Quantity>;
 
     /// Validate the bounds now and report precision loss at the affected interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::InvalidBounds`] if either bound is non-finite,
+    /// [`GridError::InvalidStep`] if `width` is not positive and finite, or
+    /// [`GridError::TooManySteps`] if the step count cannot be indexed exactly.
     fn try_intervals(
         self,
         width: Self::Quantity,
     ) -> Result<TryIntervals<Self::Quantity>, GridError>;
 
     /// Iterate over widths with the same checks as [`Self::try_intervals`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`GridError`] variants as [`Self::try_intervals`] for
+    /// non-finite bounds, a non-positive or non-finite `width`, or too many steps.
     fn try_steps(
         self,
         width: Self::Quantity,
@@ -67,7 +100,20 @@ pub trait QuantityRangeExt: Sized {
         Ok(self.try_intervals(width)?.map(|step| step.map(|i| i.width)))
     }
 
+    /// Iterate over the typed widths of adjacent intervals across the range.
+    ///
+    /// # Panics
+    ///
+    /// Panics for invalid bounds, an invalid `width`, too many steps, or an
+    /// unresolved step in the quantity's precision.
     fn steps(self, width: Self::Quantity) -> Steps<Self::Quantity>;
+
+    /// Iterate over adjacent [`Interval`]s across the range.
+    ///
+    /// # Panics
+    ///
+    /// Panics for invalid bounds, an invalid `width`, too many steps, or an
+    /// unresolved step in the quantity's precision.
     fn intervals(self, width: Self::Quantity) -> Intervals<Self::Quantity> {
         self.try_intervals(width).expect("invalid quantity grid").0
     }

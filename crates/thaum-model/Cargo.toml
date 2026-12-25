@@ -13,6 +13,9 @@ description = "Coordinate spaces, state increments, rates and checked linear map
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror.workspace = true
 broomstick-core.workspace = true

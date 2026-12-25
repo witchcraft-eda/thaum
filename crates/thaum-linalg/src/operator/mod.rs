@@ -37,7 +37,9 @@ use thaum_arrays::{
 
 /// Borrowed input/output view contract for a physical vector space.
 pub trait VectorSpace {
+    /// Borrowed immutable view of a vector in this space.
     type Input<'a>;
+    /// Borrowed mutable view of a vector in this space.
     type Output<'a>;
 }
 
@@ -70,6 +72,7 @@ impl<T: KernelScalar> VectorSpace for Partitioned<T> {
 
 /// Vector space with a known real precision for solver residuals.
 pub trait ResidualSpace {
+    /// Real floating-point scalar type used for residual norms.
     type Real: gemmstone_core::KernelReal;
 }
 
@@ -83,8 +86,10 @@ impl<T: KernelScalar> ResidualSpace for Partitioned<T> {
 /// - [`Self::apply_into`] overwrites `output` by default.
 /// - [`Self::apply_add_into`] accumulates into `output`.
 pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
+    /// Error type returned when operator validation or application fails.
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// Transient scratch memory required by [`Self::apply_into`] and [`Self::apply_add_into`].
     #[inline]
     fn apply_scratch_req(&self, _exec: Executor<'_>) -> StackReq {
         StackReq::EMPTY
@@ -95,9 +100,13 @@ pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
         StackReq::EMPTY
     }
 
-    /// Maximum rowwise |b - Ax| / (|A||x| + |b|), if coefficients are available.
+    /// Maximum rowwise `|b - Ax| / (|A||x| + |b|)`, if coefficients are available.
     /// Matrix-free operators can leave this unavailable. Both supported real
-    /// precisions are represented exactly by the returned f64.
+    /// precisions are represented exactly by the returned `f64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if space validation, scratch allocation, or evaluation fails.
     fn componentwise_backward_error(
         &self,
         _rhs: Codomain::Input<'_>,
@@ -111,6 +120,10 @@ pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
     /// backward error. Accumulate the RHS together with the row products. Returning
     /// `None` without visiting any rows selects a fresh [`Self::apply_into`] call,
     /// whose rounding and cancellation cannot be checked independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if space validation, scratch allocation, or evaluation fails.
     fn backward_error_with_residuals(
         &self,
         _rhs: Codomain::Input<'_>,
@@ -125,11 +138,15 @@ pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
         Ok(None)
     }
 
-    /// Optional direct application of D_b⁻¹ A D_x in normalized coordinates.
+    /// Optional direct application of `D_b⁻¹ A D_x` in normalized coordinates.
     /// Returning `Ok(false)` selects the matrix-free adapter. Operators with explicit
     /// coefficients can scale each entry before multiplying it by the input.
     /// Both views use normalized coordinates and the scales must have the
     /// same precision as the operator's real components.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if space validation, scale checks, or normalized evaluation fail.
     fn apply_normalized_into<R: gemmstone_core::KernelReal>(
         &self,
         _input: Domain::Input<'_>,
@@ -143,6 +160,11 @@ pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
     }
 
     /// Overwrite `output` with `self(input)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if input or output spaces or dimensions are incompatible, or if
+    /// operator evaluation fails.
     fn apply_into(
         &self,
         input: Domain::Input<'_>,
@@ -152,6 +174,11 @@ pub trait Operator<Domain: VectorSpace, Codomain: VectorSpace> {
     ) -> Result<(), Self::Error>;
 
     /// Accumulate `self(input)` into `output`: `output += self(input)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if input or output spaces or dimensions are incompatible, or if
+    /// operator evaluation fails.
     fn apply_add_into(
         &self,
         input: Domain::Input<'_>,
@@ -312,11 +339,13 @@ where
         }
     }
 
+    /// Number of output rows.
     #[inline]
     pub fn nrows(&self) -> usize {
         self.nrows
     }
 
+    /// Number of input columns.
     #[inline]
     pub fn ncols(&self) -> usize {
         self.ncols
@@ -394,6 +423,7 @@ where
     Inner: Operator<DynamicSpace<X>, DynamicSpace<Mid>, Error = ShapeError>,
     Outer: Operator<DynamicSpace<Mid>, DynamicSpace<Y>, Error = ShapeError>,
 {
+    /// Compose `outer` after `inner`, allocating `mid_len` intermediate elements on `&mut MemStack`.
     pub fn new(outer: Outer, inner: Inner, mid_len: usize) -> Self {
         Self {
             outer,

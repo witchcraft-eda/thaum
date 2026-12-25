@@ -161,13 +161,14 @@ mod differentiation {
 
     #[test]
     fn renamed_dependency_supports_differentiation_and_map_selectors() {
+        type Position = State<Values>;
+
         let state: State<Values> = State { x: 3.0 * meter };
         let local = linearize(doubled, state).unwrap();
         let velocity = local.jacobian.apply_rate(Rates {
             x: 1.0 * meter / second,
         });
         assert_eq!(velocity.x, 2.0 * meter / second);
-        type Position = State<Values>;
         let manual = linear_map! { Position => Position { x: {x:2.0} } };
         assert_eq!((local.jacobian * state).x, (manual * state).x);
         assert_eq!((state + velocity * (0.5 * second)).x, 4.0 * meter);

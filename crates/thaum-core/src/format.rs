@@ -121,10 +121,12 @@ pub struct DisplayIn<S = &'static str> {
 }
 
 impl<S: DisplayUnit> DisplayIn<S> {
+    /// Create a display wrapper pairing a converted reading value with its unit label.
     pub const fn new(value: f64, symbol: S) -> Self {
         Self { value, symbol }
     }
 
+    /// Return the converted numeric reading value.
     pub const fn value(&self) -> f64 {
         self.value
     }
@@ -181,6 +183,7 @@ pub struct DisplaySi {
 }
 
 impl DisplaySi {
+    /// Create an engineering SI display wrapper for a canonical SI value and base symbol.
     #[inline]
     pub const fn new(si_value: f64, base_symbol: &'static str) -> Self {
         Self {
@@ -377,6 +380,7 @@ pub enum UnitNotation {
 /// Composable formatting configuration for physical quantities (`#![no_std]` compatible).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayStyle {
+    /// Unit and prefix spelling convention (Unicode, ASCII, SPICE, or LaTeX).
     pub notation: UnitNotation,
     /// Fixed decimal precision, or `None` for adaptive precision (2 below 100, 1 at/above 100; 0 for zero).
     pub precision: Option<usize>,
@@ -439,36 +443,42 @@ impl DisplayStyle {
         ..Self::ENGINEERING
     };
 
+    /// Override the decimal precision with a fixed number of fractional digits.
     #[inline]
     pub const fn with_precision(mut self, precision: usize) -> Self {
         self.precision = Some(precision);
         self
     }
 
+    /// Set whether the base unit symbol is emitted after the prefix.
     #[inline]
     pub const fn with_unit(mut self, include_unit: bool) -> Self {
         self.include_unit = include_unit;
         self
     }
 
+    /// Set whether a space separates the formatted number from the prefix and unit.
     #[inline]
     pub const fn with_space(mut self, space_before_unit: bool) -> Self {
         self.space_before_unit = space_before_unit;
         self
     }
 
+    /// Set whether trailing fractional zeros and a trailing decimal point are stripped.
     #[inline]
     pub const fn with_trim_zeros(mut self, trim_trailing_zeros: bool) -> Self {
         self.trim_trailing_zeros = trim_trailing_zeros;
         self
     }
 
+    /// Set the placeholder text emitted for `NaN` and infinite values.
     #[inline]
     pub const fn with_non_finite(mut self, marker: &'static str) -> Self {
         self.non_finite = marker;
         self
     }
 
+    /// Restrict the engineering prefix exponents to `[min_exp, max_exp]` (multiples of 3 in `-18..=12`).
     #[inline]
     pub const fn with_prefix_range(mut self, min_exp: i8, max_exp: i8) -> Self {
         self.min_prefix_exp = min_exp;
@@ -486,6 +496,7 @@ pub struct DisplayWith<'a> {
 }
 
 impl<'a> DisplayWith<'a> {
+    /// Create a display wrapper pairing a canonical SI value, base symbol, and [`DisplayStyle`].
     #[inline]
     pub const fn new(si_value: f64, base_symbol: &'a str, style: DisplayStyle) -> Self {
         Self {

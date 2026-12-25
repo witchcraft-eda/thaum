@@ -163,6 +163,7 @@ macro_rules! impl_float_quantity {
         }
 
         // SAFETY: `Quantity<K, $scalar>` is `#[repr(transparent)]` over `$scalar` storing canonical SI.
+        #[allow(unsafe_code)]
         unsafe impl<K: BuiltinLinearKind> crate::PhysicalQuantity<$scalar>
             for Quantity<K, $scalar>
         {
@@ -435,21 +436,25 @@ impl<K: LinearKind, I: IntScalar> Quantity<K, I> {
         self.0
     }
 
+    /// Checked addition, returning `None` on integer overflow.
     #[inline]
     pub fn checked_add(self, rhs: Self) -> Option<Self> {
         self.0.checked_add_int(rhs.0).map(Self::from_repr)
     }
 
+    /// Checked subtraction, returning `None` on integer overflow.
     #[inline]
     pub fn checked_sub(self, rhs: Self) -> Option<Self> {
         self.0.checked_sub_int(rhs.0).map(Self::from_repr)
     }
 
+    /// Saturating addition, clamping at the integer type's bounds on overflow.
     #[inline]
     pub fn saturating_add(self, rhs: Self) -> Self {
         Self::from_repr(self.0.saturating_add_int(rhs.0))
     }
 
+    /// Saturating subtraction, clamping at the integer type's bounds on overflow.
     #[inline]
     pub fn saturating_sub(self, rhs: Self) -> Self {
         Self::from_repr(self.0.saturating_sub_int(rhs.0))

@@ -94,6 +94,11 @@ impl DynQuantity {
     }
 
     /// Parse a quantity string (linear, compound, temperature point, referenced pressure, or `dBm`/`dBV`).
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` cannot be split into a finite number and unit,
+    /// the unit cannot be parsed or requires a reference, or the converted SI value is outside
+    /// the representable range.
     pub fn parse(text: &str) -> Result<Self, ParseQuantityError> {
         let (number, unit_text) = crate::parsing::split_quantity(text)?;
         let unit = RuntimeUnit::parse(unit_text)?;
@@ -101,6 +106,11 @@ impl DynQuantity {
     }
 
     /// Parse a quantity string using additional definitions from `catalog`.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` cannot be split into a finite number and unit,
+    /// the unit is unknown in both SI and `catalog` or requires a reference, or the converted SI
+    /// value is outside the representable range.
     pub fn parse_with_catalog(text: &str, catalog: &Catalog) -> Result<Self, ParseQuantityError> {
         let (number, unit_text) = crate::parsing::split_quantity(text)?;
         let unit = catalog.runtime_unit(unit_text)?;
@@ -111,6 +121,10 @@ impl DynQuantity {
     ///
     /// Bare scaled numbers without a unit tail (e.g. `"10k"`) carry [`Dimension::DIMENSIONLESS`] and `kind() == None`.
     /// Temperature tails (`"25 degC"`, `"25°C"`) are converted to kelvin with `QuantityKind::Temperature`.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` is not a valid SPICE literal or a temperature
+    /// conversion overflows `f64`.
     pub fn parse_spice(text: &str) -> Result<Self, ParseQuantityError> {
         let (value, tail) = crate::parsing::spice::parse_spice_scalar_with_tail(text)
             .ok_or_else(|| ParseQuantityError::new(format!("invalid SPICE quantity '{text}'")))?;
@@ -215,6 +229,10 @@ impl DynQuantity {
     }
 
     /// Convert to a compile-time linear quantity `Q`, verifying dimension and nominal kind compatibility.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this quantity is a point value, its dimension or nominal
+    /// kind is incompatible with `Q`, or the SI value overflows or underflows to zero in `Q`.
     pub fn try_as<Q: PrefixedUnit>(&self) -> Result<Q, ParseQuantityError> {
         if self.is_point() {
             return Err(ParseQuantityError::KindMismatch {
@@ -250,6 +268,10 @@ impl DynQuantity {
     }
 
     /// Convert to a typed [`Temperature<F>`], requiring a temperature point value.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this quantity is not a temperature point or its kelvin
+    /// value is outside the representable range of `F`.
     pub fn try_as_temperature<F: RealScalar>(&self) -> Result<Temperature<F>, ParseQuantityError> {
         if self.kind != Some(QuantityKind::Temperature) {
             return Err(ParseQuantityError::KindMismatch {
@@ -269,6 +291,10 @@ impl DynQuantity {
     }
 
     /// Convert to a typed [`AbsolutePressure<F>`], requiring an absolute pressure value.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this quantity is not an absolute pressure, its value is
+    /// outside the representable range of `F`, or it fails absolute pressure validation.
     pub fn try_as_absolute_pressure<F: RealScalar>(
         &self,
     ) -> Result<AbsolutePressure<F>, ParseQuantityError> {
@@ -291,6 +317,10 @@ impl DynQuantity {
     }
 
     /// Convert to a typed [`GaugePressure<F>`], requiring a gauge pressure value.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this quantity is not a gauge pressure, its value is
+    /// outside the representable range of `F`, or it fails gauge pressure validation.
     pub fn try_as_gauge_pressure<F: RealScalar>(
         &self,
     ) -> Result<GaugePressure<F>, ParseQuantityError> {
@@ -313,6 +343,10 @@ impl DynQuantity {
     }
 
     /// Extract the numeric value in a compile-time linear unit after checking compatibility.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if this quantity is incompatible with `Q` or the scaled
+    /// reading overflows or underflows to zero in `Q::Scalar`.
     pub fn in_unit<Q: PrefixedUnit + Coordinate>(
         &self,
         unit: Unit<Q, impl UnitSpec>,
@@ -328,6 +362,11 @@ impl DynQuantity {
     }
 
     /// Express this quantity in a target [`RuntimeUnit`], checking dimension, kind, and point references.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `target` has an incompatible dimension, nominal kind,
+    /// point kind, or pressure reference, requires a reference, or the converted value is outside
+    /// the representable range (including non-positive values for logarithmic units).
     pub fn in_runtime_unit(&self, target: &RuntimeUnit) -> Result<f64, ParseQuantityError> {
         if !target.dimension().accepts_input(self.dimension) || self.dimension != target.dimension()
         {
@@ -382,6 +421,10 @@ impl DynQuantity {
     }
 
     /// Add two dimensionally compatible linear quantities.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if either operand is a point quantity, the dimensions
+    /// differ, or both operands carry distinct nominal kinds.
     pub fn try_add(&self, rhs: &Self) -> Result<Self, ParseQuantityError> {
         if self.is_point() || rhs.is_point() {
             return Err(ParseQuantityError::new(
@@ -412,6 +455,10 @@ impl DynQuantity {
     }
 
     /// Subtract two compatible quantities (subtracting two temperatures yields a temperature difference).
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if the dimensions differ, either operand is an incompatible
+    /// point quantity, or both operands carry distinct nominal kinds.
     pub fn try_sub(&self, rhs: &Self) -> Result<Self, ParseQuantityError> {
         if self.dimension != rhs.dimension {
             return Err(ParseQuantityError::new(
@@ -465,6 +512,10 @@ impl DynQuantity {
     }
 
     /// Multiply two linear dynamic quantities, combining their physical dimensions.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if either operand is a point quantity or combining
+    /// dimension exponents overflows `i16`.
     pub fn try_mul(&self, rhs: &Self) -> Result<Self, ParseQuantityError> {
         if self.is_point() || rhs.is_point() {
             return Err(ParseQuantityError::new(
@@ -476,6 +527,10 @@ impl DynQuantity {
     }
 
     /// Divide two linear dynamic quantities, combining their physical dimensions.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if either operand is a point quantity or combining
+    /// dimension exponents overflows `i16`.
     pub fn try_div(&self, rhs: &Self) -> Result<Self, ParseQuantityError> {
         if self.is_point() || rhs.is_point() {
             return Err(ParseQuantityError::new(
@@ -504,6 +559,9 @@ impl DynQuantity {
     }
 
     /// Format as a lossless ASCII wire string suitable for persistence and re-parsing.
+    ///
+    /// # Errors
+    /// Returns an error message if the underlying SI value is not finite.
     pub fn to_wire_string(&self) -> Result<String, &'static str> {
         if !self.si.is_finite() {
             return Err("cannot format a non-finite dynamic quantity");

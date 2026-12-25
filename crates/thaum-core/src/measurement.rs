@@ -4,14 +4,21 @@ use crate::{Arithmetic, ConstantMetadata, Coordinate, RealScalar};
 /// Scalar point and the linear difference used by differentiation, tables,
 /// uncertainty and local state updates. Reconstruction may leave the domain.
 pub trait LocalValue: Copy {
+    /// Backing floating-point precision.
     type Scalar: RealScalar;
+    /// Linear difference type representing local displacements and uncertainties.
     type Difference: Coordinate<Scalar = Self::Scalar>;
+
+    /// Return the nominal coordinate in canonical SI units as `f64`.
     fn nominal_si_f64(self) -> f64;
+
+    /// Reconstruct a value from a canonical SI `f64` coordinate, returning `None` if outside the valid domain.
     fn try_from_nominal_si_f64(si: f64) -> Option<Self>;
 }
 
 /// Measurements which can represent every floating-point nominal coordinate.
 pub trait UncertainValue: LocalValue {
+    /// Construct a value from a canonical SI `f64` coordinate.
     fn from_nominal_si_f64(si: f64) -> Self;
 }
 

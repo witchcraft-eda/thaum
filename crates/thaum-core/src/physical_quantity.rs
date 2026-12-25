@@ -30,9 +30,13 @@ pub(crate) mod sealed {
 pub unsafe trait PhysicalQuantity<T: Arithmetic>: sealed::Sealed + Copy + 'static {
     /// The nominal kind for checking arithmetic with runtime-selected operands.
     const KIND: PhysicalKind;
+    /// Human-readable name of this quantity kind for diagnostics.
     const KIND_NAME: &'static str;
 
+    /// Extract the underlying numerical field value in canonical SI units.
     fn into_field(self) -> T;
+
+    /// Construct a quantity from a raw numerical field value in canonical SI units.
     fn from_field(value: T) -> Self;
 }
 

@@ -73,6 +73,7 @@ impl<S: RateRepresentation> PerSecond<S> {
         Self(change.divide_by_time(duration))
     }
 
+    /// Integrate this constant rate over `duration` to obtain the resulting change.
     pub fn integrated(self, duration: S::Time) -> S {
         self.0.multiply_by_time(duration)
     }

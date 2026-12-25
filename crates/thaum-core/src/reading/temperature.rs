@@ -28,6 +28,12 @@ impl<F: RealScalar, S: TemperatureScale> TemperatureUnit<Temperature<F>, S> {
     }
 
     /// Reject non-finite readings and range errors on conversion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if `point` is not finite,
+    /// [`ReadingError::Overflow`] if converting to this scale overflows, or
+    /// [`ReadingError::Underflow`] if a nonzero point rounds to zero on a zero-offset scale.
     pub fn try_reading_from(
         self,
         point: Temperature<F>,
@@ -43,6 +49,7 @@ impl<F: RealScalar, S: TemperatureScale> TemperatureUnit<Temperature<F>, S> {
 }
 
 impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
+    /// Recover the temperature unit for this reading's scale.
     pub const fn unit(self) -> TemperatureUnit<Temperature<F>, S> {
         S::UNIT.retype()
     }
@@ -52,6 +59,13 @@ impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
         self.unit().at(self.raw())
     }
 
+    /// Convert to a canonical temperature point in kelvin, checking for range errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if this reading is not finite,
+    /// [`ReadingError::Overflow`] if converting to kelvin overflows, or
+    /// [`ReadingError::Underflow`] if a nonzero reading rounds to zero on a zero-offset scale.
     pub fn try_into_quantity(self) -> Result<Temperature<F>, ReadingError> {
         let quantity = self.into_quantity();
         ReadingError::check_affine(
@@ -62,6 +76,7 @@ impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
         Ok(quantity)
     }
 
+    /// Convert this temperature reading to another temperature scale.
     pub fn convert_to<T: TemperatureScale>(
         self,
         target: TemperatureUnit<Temperature<F>, T>,
@@ -69,6 +84,14 @@ impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
         target.reading(self.in_unit(target))
     }
 
+    /// Convert this temperature reading to another scale, checking for range errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadingError::NonFinite`] if this reading is not finite,
+    /// [`ReadingError::Overflow`] if the converted reading overflows, or
+    /// [`ReadingError::Underflow`] if a nonzero reading rounds to zero between
+    /// equal-offset scales.
     pub fn try_convert_to<T: TemperatureScale>(
         self,
         target: TemperatureUnit<Temperature<F>, T>,

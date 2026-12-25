@@ -8,8 +8,11 @@ pub struct StateLinearization<A: StateSpace<C>, B: StateSpace<D>, C = Linear, D 
 where
     B::Increment: QuantitySpace<Scalar = <A::Increment as QuantitySpace>::Scalar>,
 {
+    /// Model output state evaluated at the linearization point.
     pub value: B,
+    /// Local linear map (Jacobian) from input chart increments to output chart increments.
     pub jacobian: LinearMap<A::Increment, B::Increment>,
+    /// Number of model evaluations performed to construct this linearization.
     pub evaluations: usize,
 }
 
@@ -31,6 +34,13 @@ where
 /// Linearize a state-valued model in explicitly selected input/output charts.
 /// Linear states and points use `Linear`; orientation/pose conventions must be
 /// chosen explicitly by an implementation of `DifferentiableState`.
+///
+/// # Errors
+///
+/// Returns [`crate::DifferentiationError::EmptySpace`] if `A::Increment` has zero dimension,
+/// [`crate::DifferentiationError::NonFinite`] if `state`, any primal output, or any
+/// tangent coordinate is non-finite, or [`crate::DifferentiationError::InconsistentModel`]
+/// if primal outputs differ across basis evaluations.
 pub fn linearize_state<A, O, C, D>(
     model: impl Fn(A::Seeded) -> O,
     state: A,
@@ -48,6 +58,12 @@ where
 
 /// Fallible state linearization. Models must be pure and seed-independent, as for
 /// `linearize`. Checks all primal states and tangent coordinates for finiteness.
+///
+/// # Errors
+///
+/// Returns [`LinearizationError::Model`] if `model` returns an error, or
+/// [`LinearizationError::Differentiation`] if `A::Increment` is empty, any state
+/// or tangent is non-finite, or primal outputs disagree across seeds.
 pub fn try_linearize_state<A, O, E, C, D>(
     model: impl Fn(A::Seeded) -> Result<O, E>,
     state: A,

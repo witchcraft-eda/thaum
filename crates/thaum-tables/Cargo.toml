@@ -13,6 +13,9 @@ description = "Unit-aware curves and rectilinear maps with derivatives"
 [package.metadata.docs.rs]
 all-features = true
 
+[lints]
+workspace = true
+
 [dependencies]
 broomstick-complex = { workspace = true, optional = true }
 broomstick-core.workspace = true

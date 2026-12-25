@@ -50,6 +50,13 @@ macro_rules! typed_symmetric_solver {
             ///
             /// `scales` must satisfy the congruence condition (`d_x[i] * d_b[i]` constant)
             /// so `A_hat = D_b⁻¹ A D_x` remains symmetric/Hermitian.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::NonSquare`] if `mat` is not square,
+            /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do
+            /// not match, [`SolveError::InvalidScale`] if `scales` violate congruence, or
+            /// [`SolveError::Backend`] if symbolic analysis or buffer allocation fails.
             pub fn analyze(
                 mat: &TypedCompressedMat<T, I>,
                 scales: ScaleDescriptor<T::Real>,
@@ -58,6 +65,14 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Analyze a symmetric/Hermitian pattern with explicit [`CholeskyOptions`].
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::NonSquare`] if `mat` is not square,
+            /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do
+            /// not match, [`SolveError::InvalidScale`] if `scales` violate congruence, or
+            /// [`SolveError::Backend`] if options are invalid, symbolic analysis fails, or buffer
+            /// allocation fails.
             pub fn analyze_with(
                 mat: &TypedCompressedMat<T, I>,
                 scales: ScaleDescriptor<T::Real>,
@@ -75,6 +90,13 @@ macro_rules! typed_symmetric_solver {
 
             /// Analyze a matrix inspecting numerical values (e.g., deferring structurally
             /// or numerically zero diagonal rows in quasi-definite saddle-point systems).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::NonSquare`] if `mat` is not square,
+            /// [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if `scales` do
+            /// not match, [`SolveError::InvalidScale`] if `scales` violate congruence, or
+            /// [`SolveError`] if normalization, numeric analysis, or buffer allocation fails.
             pub fn analyze_matrix(
                 mat: &TypedCompressedMat<T, I>,
                 scales: ScaleDescriptor<T::Real>,
@@ -114,12 +136,19 @@ macro_rules! typed_symmetric_solver {
                 })
             }
 
+            /// Borrow the current physical congruence scales.
             #[inline]
             pub fn scales(&self) -> &ScaleDescriptor<T::Real> {
                 &self.scales
             }
 
             /// Update physical congruence scales without re-running symbolic analysis.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if the
+            /// spaces or `scales` do not match this workspace, or [`SolveError::InvalidScale`] if
+            /// `scales` violate congruence.
             pub fn set_scales(
                 &mut self,
                 domain: &PartitionedSpace<T>,
@@ -135,11 +164,17 @@ macro_rules! typed_symmetric_solver {
                 Ok(())
             }
 
+            /// Transient workspace required for numeric factorization or refactorization.
             pub fn factor_scratch_req(&self, exec: Executor<'_>) -> StackReq {
                 self.numeric.factor_scratch_req(exec)
             }
 
             /// Normalize and factor/refactor `mat`, reusing internal storage.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+            /// [`SolveError`] if normalization, pattern matching, or numeric factorization fails.
             pub fn factor<'a>(
                 &'a mut self,
                 mat: &'a TypedCompressedMat<T, I>,
@@ -148,6 +183,12 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Normalize and factor/refactor `mat` with the requested executor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+            /// [`SolveError`] if execution is cancelled, normalization fails, or numeric
+            /// factorization fails.
             pub fn factor_with_executor<'a>(
                 &'a mut self,
                 mat: &'a TypedCompressedMat<T, I>,
@@ -180,6 +221,7 @@ macro_rules! typed_symmetric_solver {
                 gemmstone_core::Factorization::as_preconditioner(self.factor)
             }
 
+            /// Transient workspace required for a single right-hand side solve.
             pub fn solve_scratch_req(&self, exec: Executor<'_>) -> StackReq {
                 let n = self.domain.dim();
                 StackReq::new_aligned::<T>(n, LANE_ALIGN)
@@ -187,6 +229,12 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Allocate and solve `A x = b` in physical units.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to the wrong space,
+            /// [`SolveError::Operator`] if output allocation fails, or [`SolveError`] if scaling,
+            /// solving, or unscaling fails.
             pub fn solve(
                 &mut self,
                 rhs: &PartitionedVector<T>,
@@ -197,6 +245,11 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Solve `A x = b` into `sol`, reusing internal scratch. Errors leave `sol` unchanged.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space,
+            /// or [`SolveError`] if scratch allocation, scaling, solving, or unscaling fails.
             pub fn solve_into(
                 &mut self,
                 rhs: &PartitionedVector<T>,
@@ -223,6 +276,11 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Solve multiple right-hand sides `A X = B` stored column-by-column in canonical SI.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `sol` shapes do not match,
+            /// or [`SolveError`] if scratch allocation, scaling, solving, or unscaling fails.
             pub fn solve_multi_into(
                 &mut self,
                 rhs: MatrixView<'_, T>,
@@ -278,6 +336,11 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Estimate the reciprocal 1-norm condition number of the normalized system `A_hat`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::Backend`] if scratch allocation, Hermitian 1-norm computation,
+            /// or condition estimation fails.
             pub fn estimate_rcond_1(&mut self) -> Result<T::Real, SolveError> {
                 let exec = Executor::Seq;
                 let n = self.domain.dim();
@@ -293,6 +356,12 @@ macro_rules! typed_symmetric_solver {
             }
 
             /// Solve and build a physical residual & backward-error [`SolveReport`].
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to the wrong space,
+            /// [`SolveError::Operator`] if output allocation fails, or [`SolveError`] if solving
+            /// or backward-error reporting fails.
             pub fn solve_with_report(
                 &mut self,
                 rhs: &PartitionedVector<T>,

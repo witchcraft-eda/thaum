@@ -3,6 +3,11 @@ use core::marker::PhantomData;
 
 impl Catalog {
     /// Deserialize a quantity string with this catalog explicitly supplied as context.
+    ///
+    /// # Errors
+    ///
+    /// Returns a deserializer error if the input is not a string or fails to parse as
+    /// `Q` under this catalog.
     pub fn deserialize<'de, Q: CatalogQuantity, D: serde::Deserializer<'de>>(
         &self,
         deserializer: D,

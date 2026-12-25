@@ -23,6 +23,12 @@ pub struct TypedSparseLuRef<'a, T: KernelScalar, I: SparseIndex = usize> {
 
 impl<T: KernelScalar, I: SparseIndex> TypedSparseLuWorkspace<T, I> {
     /// Analyze the pattern once. Coefficients may be stamped after analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, [`SolveError::SpaceMismatch`] or
+    /// [`SolveError::DimensionMismatch`] if `scales` do not match, or [`SolveError::Backend`] if
+    /// symbolic analysis or workspace allocation fails.
     pub fn analyze(
         mat: &TypedCompressedMat<T, I>,
         scales: ScaleDescriptor<T::Real>,
@@ -31,6 +37,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuWorkspace<T, I> {
     }
 
     /// Choose ordering and pivot policy for every numeric update.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::NonSquare`] if `mat` is not square, [`SolveError::SpaceMismatch`] or
+    /// [`SolveError::DimensionMismatch`] if `scales` do not match, or [`SolveError::Backend`] if
+    /// options are invalid, symbolic analysis fails, or workspace allocation fails.
     pub fn analyze_with(
         mat: &TypedCompressedMat<T, I>,
         scales: ScaleDescriptor<T::Real>,
@@ -67,6 +79,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuWorkspace<T, I> {
     }
 
     /// Update physical reference scales without re-running symbolic analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] or [`SolveError::DimensionMismatch`] if the spaces
+    /// or `scales` do not match this workspace.
     pub fn set_scales(
         &mut self,
         domain: &PartitionedSpace<T>,
@@ -82,6 +99,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuWorkspace<T, I> {
     }
 
     /// Factor the current values, reusing pivots and buffers when possible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError`] if normalization, pattern matching, or numeric factorization fails.
     pub fn factor<'a>(
         &'a mut self,
         mat: &'a TypedCompressedMat<T, I>,
@@ -95,6 +117,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuWorkspace<T, I> {
     }
 
     /// Use a supplied executor and checked scratch for the numeric update.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `mat` belongs to different spaces, or
+    /// [`SolveError`] if execution is cancelled, `scratch` is insufficient, normalization fails,
+    /// or numeric factorization fails.
     pub fn factor_with_scratch<'a, 's>(
         &'a mut self,
         mat: &'a TypedCompressedMat<T, I>,
@@ -149,6 +177,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Allocate the solution in the matrix's domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to the wrong space,
+    /// [`SolveError::Operator`] if output allocation fails, or [`SolveError`] if scaling, solving,
+    /// or unscaling fails.
     pub fn solve(
         &mut self,
         rhs: &PartitionedVector<T>,
@@ -159,6 +193,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Reuse the workspace's solve buffer. Errors leave the destination unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space, or
+    /// [`SolveError`] if scratch preparation, scaling, solving, or unscaling fails.
     pub fn solve_into(
         &mut self,
         rhs: &PartitionedVector<T>,
@@ -177,6 +216,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve with caller-provided execution and fixed or growable scratch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space, or
+    /// [`SolveError`] if `scratch` is insufficient, execution is cancelled, or scaling, solving,
+    /// or unscaling fails.
     pub fn solve_into_with_scratch<'s>(
         &self,
         rhs: &PartitionedVector<T>,
@@ -191,6 +236,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve and measure residuals against the exact coefficients that were factored.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to the wrong space,
+    /// [`SolveError::Operator`] if output allocation fails, or [`SolveError`] if solving or
+    /// residual reporting fails.
     pub fn solve_with_report(
         &mut self,
         rhs: &PartitionedVector<T>,
@@ -210,6 +261,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve `Aᴴ y = c` for objective sensitivities using the workspace's solve buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space, or
+    /// [`SolveError`] if scaling, solving, or unscaling fails.
     pub fn solve_adjoint_into<O: PhysicalQuantity<T>>(
         &mut self,
         rhs: &DualVector<T, O>,
@@ -222,6 +278,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve `Aᵀ y = c` without conjugating complex coefficients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space, or
+    /// [`SolveError`] if scaling, solving, or unscaling fails.
     pub fn solve_transpose_into<O: PhysicalQuantity<T>>(
         &mut self,
         rhs: &DualVector<T, O>,
@@ -234,6 +295,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve in canonical SI coordinates with explicit transpose/adjoint mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `sol` length does not match the
+    /// system dimension, or [`SolveError`] if scaling, solving, or unscaling fails.
     pub fn solve_si_into(
         &mut self,
         trans: ConjTrans,
@@ -247,6 +313,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve multiple right-hand sides `A X = B` stored column-by-column in canonical SI units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::DimensionMismatch`] if `rhs` or `sol` shapes do not match, or
+    /// [`SolveError`] if scaling, solving, or unscaling fails.
     pub fn solve_multi_into(
         &mut self,
         rhs: gemmstone_core::MatrixView<'_, T>,
@@ -260,6 +331,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Perform iterative refinement on `sol` in place against the factored matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` or `sol` belongs to the wrong space, or
+    /// [`SolveError`] if scaling, iterative refinement, or unscaling fails.
     pub fn refine_in_place(
         &mut self,
         rhs: &PartitionedVector<T>,
@@ -302,6 +378,11 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Estimate the reciprocal 1-norm condition number `rcond_1(A_hat)` of the normalized system.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::Backend`] if scratch allocation, norm computation, or condition
+    /// estimation fails.
     pub fn estimate_rcond_1(&mut self) -> Result<T::Real, SolveError> {
         let exec = Executor::Seq;
         let req = self.direct.rcond_scratch_req(exec);
@@ -312,6 +393,12 @@ impl<T: KernelScalar, I: SparseIndex> TypedSparseLuRef<'_, T, I> {
     }
 
     /// Solve and build a full [`SolveReport`] including [`SolveReport::condition_estimate`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolveError::SpaceMismatch`] if `rhs` belongs to the wrong space,
+    /// [`SolveError::Operator`] if output allocation fails, or [`SolveError`] if solving,
+    /// residual reporting, or condition estimation fails.
     pub fn solve_with_full_report(
         &mut self,
         rhs: &PartitionedVector<T>,

@@ -1,3 +1,4 @@
+#![deny(missing_docs)]
 //! Four-lane SIMD bulk quantity slice kernels (`aarch64` NEON with portable 4-lane
 //! fallback on all other targets) and [`BlockedNeumaier`](thaum::BlockedNeumaier)
 //! compensated reductions.
@@ -178,7 +179,11 @@ fn mismatch(e: broomstick_simd::LengthMismatch) -> ShapeError {
 }
 
 /// Apply a shared unit conversion to a slice, widening single-precision
-/// inputs to f64 for scaling. Reject length mismatches before writing.
+/// inputs to f64 for scaling. Rejects length mismatches before writing.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 pub fn convert_slice<T: SimdScalar>(
     values: &[T],
     scale: LinearScale,
@@ -201,6 +206,10 @@ pub fn convert_slice<T: SimdScalar>(
 
 /// Convert a slice of linear quantities `values` into scalar readings in `unit`, writing
 /// into `out` with zero heap allocations and exact bit parity with `q.in_unit(unit)`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 pub fn to_unit_slice<Q>(
     values: &[Q],
     unit: Unit<Q, impl thaum::UnitSpec>,
@@ -215,6 +224,10 @@ where
 
 /// Convert a slice of scalar readings in `unit` into canonical SI quantities `out`
 /// with zero heap allocations and exact bit parity with `v * unit`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `raw.len() != out.len()`.
 pub fn from_unit_slice<Q>(
     raw: &[<Q as Coordinate>::Scalar],
     unit: Unit<Q, impl thaum::UnitSpec>,
@@ -257,6 +270,10 @@ where
 }
 
 /// Bulk affine conversion of numeric Kelvin readings into Celsius readings (`K - 273.15`).
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `kelvin_readings.len() != celsius_out.len()`.
 pub fn kelvin_to_celsius_slice<S: SimdScalar>(
     kelvin_readings: &[S],
     celsius_out: &mut [S],
@@ -266,6 +283,10 @@ pub fn kelvin_to_celsius_slice<S: SimdScalar>(
 }
 
 /// Bulk affine conversion of numeric Celsius readings into Kelvin readings (`°C + 273.15`).
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `celsius_readings.len() != kelvin_out.len()`.
 pub fn celsius_to_kelvin_slice<S: SimdScalar>(
     celsius_readings: &[S],
     kelvin_out: &mut [S],
@@ -275,6 +296,10 @@ pub fn celsius_to_kelvin_slice<S: SimdScalar>(
 }
 
 /// Extract Celsius readings from a slice of typed [`Temperature`](thaum::f64::Temperature) points.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `temps.len() != celsius_out.len()`.
 pub fn temperatures_to_celsius_slice<T: SimdTemperature>(
     temps: &[T],
     celsius_out: &mut [T::Scalar],
@@ -283,6 +308,10 @@ pub fn temperatures_to_celsius_slice<T: SimdTemperature>(
 }
 
 /// Construct typed [`Temperature`](thaum::f64::Temperature) points from a slice of Celsius readings.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `celsius_readings.len() != temps_out.len()`.
 pub fn temperatures_from_celsius_slice<T: SimdTemperature>(
     celsius_readings: &[T::Scalar],
     temps_out: &mut [T],
@@ -291,6 +320,10 @@ pub fn temperatures_from_celsius_slice<T: SimdTemperature>(
 }
 
 /// Extract Kelvin readings from a slice of typed [`Temperature`](thaum::f64::Temperature) points.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `temps.len() != kelvin_out.len()`.
 pub fn temperatures_to_kelvin_slice<T: SimdTemperature>(
     temps: &[T],
     kelvin_out: &mut [T::Scalar],
@@ -301,6 +334,10 @@ pub fn temperatures_to_kelvin_slice<T: SimdTemperature>(
 }
 
 /// Construct typed [`Temperature`](thaum::f64::Temperature) points from a slice of Kelvin readings.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `kelvin_readings.len() != temps_out.len()`.
 pub fn temperatures_from_kelvin_slice<T: SimdTemperature>(
     kelvin_readings: &[T::Scalar],
     temps_out: &mut [T],
@@ -312,6 +349,10 @@ pub fn temperatures_from_kelvin_slice<T: SimdTemperature>(
 
 /// Extract readings in an arbitrary [`TemperatureUnit`] from typed temperature points,
 /// matching `t.in_unit(unit)` bit-for-bit.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `temps.len() != out.len()`.
 pub fn temperatures_to_unit_slice<T: SimdTemperature>(
     temps: &[T],
     unit: TemperatureUnit<T, impl Copy>,
@@ -322,6 +363,10 @@ pub fn temperatures_to_unit_slice<T: SimdTemperature>(
 
 /// Construct typed temperature points from readings in an arbitrary [`TemperatureUnit`],
 /// matching `unit.at(v)` bit-for-bit.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `readings.len() != out.len()`.
 pub fn temperatures_from_unit_slice<T: SimdTemperature>(
     readings: &[T::Scalar],
     unit: TemperatureUnit<T, impl Copy>,
@@ -405,6 +450,10 @@ where
 
 /// Four-lane [`BlockedNeumaier`](thaum::BlockedNeumaier) compensated dot product over two
 /// contiguous slices using their registered [`DotProduct`] physical output kind.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `left.len() != right.len()`.
 #[inline]
 #[cfg(feature = "dot")]
 pub fn dot_blocked_neumaier<Q, R>(
@@ -426,6 +475,10 @@ where
 
 /// Elementwise slice addition `out[i] = a[i] + b[i]` for linear quantities.
 /// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
 pub fn add_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
     Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
@@ -445,6 +498,10 @@ where
 
 /// Elementwise slice subtraction `out[i] = a[i] - b[i]` for linear quantities.
 /// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
 pub fn sub_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
     Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
@@ -464,6 +521,10 @@ where
 
 /// Bulk SIMD scaling `out[i] = values[i] * factor` using `f64` intermediate scaling.
 /// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 pub fn scale_slice<Q>(values: &[Q], factor: f64, out: &mut [Q]) -> Result<(), ShapeError>
 where
     Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
@@ -479,6 +540,10 @@ where
 
 /// In-place slice AXPY `y[i] += alpha * x[i]` for linear quantities.
 /// Rejects length mismatches before modifying `y`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `x.len() != y.len()`.
 pub fn axpy_slice<Q>(
     alpha: <Q as Coordinate>::Scalar,
     x: &[Q],
@@ -497,6 +562,10 @@ where
 
 /// Elementwise absolute value `out[i] = |values[i]|` for linear quantities.
 /// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 pub fn abs_slice<Q>(values: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
     Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
@@ -537,7 +606,11 @@ where
     broomstick_sum::rms(Q::as_scalar_slice(values).iter().copied()).map(Q::from_si)
 }
 
-/// Strided view overloads enabled with the `views` feature.
+/// Strided view overload of [`to_unit_slice`] enabled with the `views` feature.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 #[cfg(feature = "views")]
 pub fn to_unit_view<Q>(
     values: broomstick_views::VectorView<'_, Q>,
@@ -560,6 +633,10 @@ where
 }
 
 /// Strided view overload of [`from_unit_slice`] enabled with the `views` feature.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `raw.len() != out.len()`.
 #[cfg(feature = "views")]
 pub fn from_unit_view<Q>(
     raw: broomstick_views::VectorView<'_, <Q as Coordinate>::Scalar>,

@@ -3,7 +3,9 @@ use super::*;
 /// Per-block physical residual summary (homogeneous within each physical quantity kind).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockResidual<R: KernelReal> {
+    /// Block name matching the corresponding [`SpaceBlock`].
     pub name: &'static str,
+    /// Static physical kind name for this block.
     pub kind_name: &'static str,
     /// Maximum absolute residual in canonical SI units within this block.
     pub max_abs_si: R,
@@ -27,7 +29,12 @@ pub enum ErrorMeasure<R> {
     ComponentwiseBackward(R),
     /// Relative residual. Matrix-free solves use `‖r‖₂ / (‖Ax‖₂ + ‖b‖₂)`
     /// in scaled coordinates. Rail solves use the physical KCL infinity norm.
-    RelativeResidual { norm: ResidualNorm, value: R },
+    RelativeResidual {
+        /// Norm used to measure the residual.
+        norm: ResidualNorm,
+        /// Computed dimensionless relative residual.
+        value: R,
+    },
     /// Diagnostics could not be evaluated at the last iterate.
     Unavailable,
 }
@@ -54,14 +61,20 @@ impl<R: Copy> ErrorMeasure<R> {
 /// unavailable the block list is empty and the normalized residual is absent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolveReport<R: KernelReal> {
+    /// Per-block physical residuals in canonical SI units.
     pub physical_residuals: Vec<BlockResidual<R>>,
     /// Scaled residual `‖D_b⁻¹ (Ax − b)‖₂ / max(1, ‖D_b⁻¹ b‖₂)` for typed systems.
     pub normalized_residual: Option<R>,
+    /// Primary accuracy or backward-error measurement for the solve.
     pub error: ErrorMeasure<R>,
+    /// Estimated reciprocal 1-norm condition number `rcond_1(A_hat)`, when requested.
     pub condition_estimate: Option<R>,
+    /// Pivot-reuse status reported by a sparse direct refactorization, if applicable.
     #[cfg(feature = "sparse")]
     pub refactor_status: Option<RefactorStatus>,
+    /// Number of Krylov iterations performed, for iterative solves.
     pub iterations: Option<usize>,
+    /// Reason an iterative solver terminated without converging, if applicable.
     pub termination_reason: Option<TerminationReason>,
 }
 
@@ -70,16 +83,23 @@ pub struct SolveReport<R: KernelReal> {
 pub enum IterativeSolveError<R: KernelReal> {
     /// Size the workspace with the same plan and executor as the solve.
     InsufficientScratch {
+        /// Minimum aligned scratch size required, in bytes.
         required_bytes: usize,
+        /// Scratch capacity provided by the caller, in bytes.
         available_bytes: usize,
     },
+    /// The iterative solver stopped before reaching the requested tolerance.
     NotConverged {
+        /// Reason the Krylov method stopped.
         reason: TerminationReason,
         /// Absolute residual from the Krylov solver in normalized coordinates.
         last_residual: R,
+        /// Diagnostics evaluated at the final iterate, or marked unavailable if non-representable.
         report: SolveReport<R>,
     },
+    /// Error from a partitioned space or typed operator operation.
     Operator(OperatorError),
+    /// Scaling, validation, cancellation, or accuracy error from the solver.
     Solve(SolveError),
 }
 

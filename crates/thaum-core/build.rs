@@ -1,3 +1,5 @@
+//! Code generator for `thaum-core` SI quantities, prefixes, units, and arithmetic tables.
+
 use std::{env, fs, path::PathBuf};
 
 #[path = "build/catalog.rs"]

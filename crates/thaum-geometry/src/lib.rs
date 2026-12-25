@@ -1,0 +1,109 @@
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+//! Frame-safe length points and proper rigid transforms. Rotations are active,
+//! right-handed, and act on column vectors. `b * a` applies a first, then b.
+//! Re-expressing velocity components does not compute motion in a moving frame.
+mod promotion;
+mod representation;
+#[doc(hidden)]
+pub use promotion::DimensionlessKind;
+use thaum::family::{Common, FamilyScalar, LiftFrom, Merge, Repr, kinds};
+
+/// Representation selected by a rotation and a vector's family.
+#[doc(hidden)]
+pub type VectorValue<Q, V> = Repr<V, Common<Q, <V as FamilyScalar>::Family>>;
+/// Representation selected by orientation, angular velocity and duration.
+#[doc(hidden)]
+pub type Integrated<Q, W, T> =
+    Common<Common<Q, <W as FamilyScalar>::Family>, <T as FamilyScalar>::Family>;
+
+mod planar;
+mod point;
+mod pose;
+mod quaternion;
+mod rotation;
+mod unframed;
+pub use planar::{Aabb2, FrameRotation2, Point2, Rect2, RigidTransform2, Rotation2};
+pub use point::{Point3, SpatialLength};
+pub use pose::RigidTransform3;
+#[doc(hidden)]
+pub use rotation::IntegratedRotation;
+pub use rotation::{FrameRotation, OrdinaryGeometry};
+pub use thaum::RotationError;
+pub use unframed::Rotation3;
+
+mod state;
+pub use state::PoseIncrement;
+
+#[cfg(feature = "autodiff")]
+mod differentiation;
+
+#[cfg(any(feature = "euclid", feature = "nalgebra"))]
+pub mod backends;
+
+#[cfg(all(doctest, feature = "autodiff", feature = "serde"))]
+#[doc = include_str!("contracts.md")]
+mod contracts {}
+
+fn framed<V, const N: usize, F>(values: [V; N]) -> thaum::Vector<V, N, F> {
+    thaum::Vector::from_array(values).assert_frame()
+}
+
+/// Adds point construction to every [`thaum::Frame`].
+pub trait FramePoints: thaum::Frame {
+    /// Assert length coordinates measured from this frame's origin. Accepts a
+    /// typed array or an unframed vector; already framed values remain rejected.
+    fn point<L: SpatialLength>(
+        coordinates: impl Into<thaum::Vector<L, 3>>,
+    ) -> Point3<Self, L::Family> {
+        Point3 {
+            coordinates: coordinates.into().assert_frame(),
+        }
+    }
+}
+impl<F: thaum::Frame> FramePoints for F {}
+
+macro_rules! precision {
+    ($p:ident) => {
+        pub use crate::FramePoints;
+        pub use thaum::$p::*;
+        #[doc = concat!("Unframed 2D active rotation using `", stringify!($p), "`.")]
+        pub type Rotation2 = crate::Rotation2<$p>;
+        #[doc = concat!("Frame-checked 2D active rotation using `", stringify!($p), "`.")]
+        pub type FrameRotation2<A, B> = crate::FrameRotation2<A, B, $p>;
+        #[doc = concat!("Frame-checked 2D rigid transform defaulting to `", stringify!($p), "` lengths.")]
+        pub type RigidTransform2<A, B, Q = Length> = crate::RigidTransform2<A, B, Q, $p>;
+        #[doc = concat!("2D point defaulting to `", stringify!($p), "` lengths.")]
+        pub type Point2<Q = Length, F = ()> = crate::Point2<Q, F>;
+        #[doc = concat!("Axis-aligned 2D rectangle defaulting to `", stringify!($p), "` lengths.")]
+        pub type Rect2<Q = Length, F = ()> = crate::Rect2<Q, F>;
+        #[doc = concat!("Axis-aligned 2D bounding box defaulting to `", stringify!($p), "` lengths.")]
+        pub type Aabb2<Q = Length, F = ()> = crate::Aabb2<Q, F>;
+        #[doc = concat!("Unframed 3D active rotation using `", stringify!($p), "`.")]
+        pub type Rotation3 = crate::Rotation3<$p>;
+        crate::unframed::rotation_integration!($p);
+        #[doc = concat!("Framed 3D length point defaulting to `", stringify!($p), "` values.")]
+        pub type Point3<F, Q = thaum::family::$p::Values> = crate::Point3<F, Q>;
+        #[doc = concat!("Framed 3D pose increment defaulting to `", stringify!($p), "` values.")]
+        pub type PoseIncrement<F, Q = thaum::family::$p::Values> = crate::PoseIncrement<F, Q>;
+        #[doc = concat!("Frame-checked 3D active rotation defaulting to `", stringify!($p), "` values.")]
+        pub type FrameRotation<A, B, Q = thaum::family::$p::Values> = crate::FrameRotation<A, B, Q>;
+        #[doc = concat!("Frame-checked 3D rigid transform defaulting to `", stringify!($p), "` values.")]
+        pub type RigidTransform3<A, B, Q = thaum::family::$p::Values> =
+            crate::RigidTransform3<A, B, Q>;
+    };
+}
+
+/// Double-precision quantities and framed geometry.
+pub mod f64 {
+    precision!(f64);
+}
+
+/// Single-precision quantities and framed geometry.
+pub mod f32 {
+    precision!(f32);
+}
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

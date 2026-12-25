@@ -3,9 +3,13 @@
 /// Downstream geometry crates can also re-export this error for direct rotation operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RotationError {
+    /// A rotation axis vector had zero length.
     ZeroAxis,
+    /// A quaternion had zero norm and could not be normalized.
     ZeroQuaternion,
+    /// A rotation input or intermediate value was NaN, infinite, or unrepresentable.
     NonFinite,
+    /// An interpolation fraction was non-finite or outside `[0, 1]`.
     InvalidFraction,
 }
 
@@ -32,12 +36,16 @@ pub struct BodyUpdate;
 #[derive(Debug)]
 pub struct WorldUpdate;
 
+/// Error produced while retracting or differencing manifold state values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateError {
     /// The endpoints do not determine the signed path between them.
     AmbiguousHistory,
+    /// The resulting state lies outside its valid physical domain.
     OutsideDomain,
+    /// A state coordinate or increment was non-finite.
     NonFinite,
+    /// A rotational component failed validation or update.
     Rotation(RotationError),
 }
 impl From<RotationError> for StateError {

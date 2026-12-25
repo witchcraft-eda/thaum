@@ -1,3 +1,4 @@
+#![deny(missing_docs)]
 //! First-order correlated measurement and parameter uncertainty propagation.
 //!
 //! The first-order law in the *Guide to the Expression of Uncertainty in
@@ -131,22 +132,34 @@ impl SourceId {
 /// Validation or registration errors when constructing uncertainty sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UncertaintyError {
+    /// A nominal value, sensitivity, standard uncertainty, or covariance entry was NaN or infinite.
     #[error("nominal values, sensitivities, uncertainties and covariances must be finite")]
     NonFinite,
+    /// A standard uncertainty, variance, half-width, or coverage factor was negative.
     #[error("standard uncertainties and variances must be non-negative")]
     NegativeUncertainty,
+    /// Labels, nominals, samples, or covariance matrix dimensions were mismatched or insufficient.
     #[error("labels, nominals and square covariance matrix dimensions must match")]
     DimensionMismatch,
+    /// Storage for the square covariance matrix could not be allocated.
     #[error("unable to allocate storage for a {dimension} × {dimension} covariance matrix")]
-    CovarianceAllocation { dimension: usize },
+    CovarianceAllocation {
+        /// Row and column count of the covariance matrix that failed to allocate.
+        dimension: usize,
+    },
+    /// A covariance matrix was not symmetric within tolerance.
     #[error("covariance matrix must be symmetric")]
     AsymmetricCovariance,
+    /// A covariance matrix failed positive-semidefiniteness validation or a correlation was outside `[-1, 1]`.
     #[error("covariance matrix must be symmetric positive semidefinite")]
     NotPositiveSemidefinite,
+    /// A referenced [`SourceId`] does not belong to the queried [`UncertaintyModel`].
     #[error("uncertainty source does not belong to this model")]
     UnknownSource,
+    /// A source or [`ConstantMetadata`] does not match the requested quantity kind or precision.
     #[error("uncertainty source or constant metadata has a different quantity kind or precision")]
     KindMismatch,
+    /// An untyped source registered via [`UncertaintyModel::correlated_sources`] requires [`UncertaintyModel::bind_source_si`].
     #[error("untyped covariance data requires an explicit SI binding")]
     UntypedSource,
 }
@@ -175,8 +188,11 @@ pub trait UncertainSqrt: UncertainValue {
 /// [`thaum::f32::constants`] with its [`ConstantMetadata`] provenance and standard uncertainty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalConstant<Q> {
+    /// Human-readable label registered for this physical constant.
     pub label: &'static str,
+    /// Typed nominal value of the physical constant.
     pub value: Q,
+    /// Provenance and canonical SI standard uncertainty metadata.
     pub metadata: ConstantMetadata,
 }
 
@@ -316,6 +332,11 @@ impl UncertaintyModel {
 
     /// Register an independent uncertain quantity with nominal value `nominal` and
     /// non-negative standard uncertainty `std_uncertainty`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` or `std_uncertainty` is not
+    /// finite, or [`UncertaintyError::NegativeUncertainty`] if `std_uncertainty` is negative.
     pub fn independent<Q: UncertainValue + 'static>(
         &mut self,
         label: impl Into<String>,
@@ -352,6 +373,17 @@ impl UncertaintyModel {
     ///
     /// Validates finite nominals and covariances, symmetry, non-negative diagonal
     /// variances, and positive semidefiniteness after power-of-two equilibration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::DimensionMismatch`] if `labels`, `nominals`, and
+    /// `covariance_si` dimensions do not match; [`UncertaintyError::NonFinite`] if any
+    /// nominal or covariance entry is not finite; [`UncertaintyError::NegativeUncertainty`]
+    /// if any diagonal variance is negative; [`UncertaintyError::AsymmetricCovariance`] if
+    /// `covariance_si` is not symmetric within tolerance;
+    /// [`UncertaintyError::NotPositiveSemidefinite`] if `covariance_si` is not positive
+    /// semidefinite; or [`UncertaintyError::CovarianceAllocation`] if covariance storage
+    /// cannot be allocated.
     pub fn correlated_group<Q, L, Labels, Nominals, Cov>(
         &mut self,
         labels: Labels,
@@ -390,6 +422,16 @@ impl UncertaintyModel {
 
     /// Register a correlated group of `n` canonical SI sources (allowing heterogeneous
     /// quantity kinds to be bound via [`Self::bind_source_si`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::DimensionMismatch`] if `covariance_si` is not `n × n` for
+    /// `n = labels.len()`, [`UncertaintyError::NonFinite`] if any entry is not finite,
+    /// [`UncertaintyError::NegativeUncertainty`] if any diagonal variance is negative,
+    /// [`UncertaintyError::AsymmetricCovariance`] if `covariance_si` is not symmetric within
+    /// tolerance, [`UncertaintyError::NotPositiveSemidefinite`] if `covariance_si` is not
+    /// positive semidefinite, or [`UncertaintyError::CovarianceAllocation`] if storage cannot
+    /// be allocated.
     pub fn correlated_sources<L, Labels, Cov>(
         &mut self,
         labels: Labels,
@@ -447,6 +489,14 @@ impl UncertaintyModel {
 
     /// Bind a typed nominal value `nominal` to a previously registered [`SourceId`],
     /// enabling correlated groups across heterogeneous physical quantity kinds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if `source` does not belong to this model,
+    /// [`UncertaintyError::UntypedSource`] if `source` was registered without a quantity type
+    /// (use [`Self::bind_source_si`]), [`UncertaintyError::KindMismatch`] if `source` has a
+    /// different quantity type than `Q`, or [`UncertaintyError::NonFinite`] if `nominal` is
+    /// not finite.
     pub fn bind_source<Q: UncertainValue + 'static>(
         &self,
         nominal: Q,
@@ -462,6 +512,11 @@ impl UncertaintyModel {
 
     /// Interpret a source as an SI coordinate with unit sensitivity.
     /// The caller supplies the physical meaning and any subsequent conversion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` is not finite, or
+    /// [`UncertaintyError::UnknownSource`] if `source` does not belong to this model.
     pub fn bind_source_si<Q: UncertainValue>(
         &self,
         nominal: Q,
@@ -481,6 +536,15 @@ impl UncertaintyModel {
 
     /// Register two correlated physical quantities (which may have distinct quantity kinds)
     /// from their standard uncertainties and dimensionless Pearson correlation `rho` in `[-1, 1]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if either nominal, standard uncertainty,
+    /// `correlation`, or the resulting covariance matrix is not finite;
+    /// [`UncertaintyError::NegativeUncertainty`] if `std_a` or `std_b` is negative;
+    /// [`UncertaintyError::NotPositiveSemidefinite`] if `correlation` is outside `[-1, 1]`
+    /// or factorization fails; or [`UncertaintyError::CovarianceAllocation`] if internal
+    /// factor storage cannot be allocated.
     #[allow(clippy::too_many_arguments)]
     pub fn correlated_pair<A: UncertainValue + 'static, B: UncertainValue + 'static>(
         &mut self,
@@ -527,6 +591,12 @@ impl UncertaintyModel {
 
     /// Register a [`PhysicalConstant`] using its canonical SI standard uncertainty from
     /// [`ConstantMetadata`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::KindMismatch`] if `constant.metadata` does not describe `Q`,
+    /// [`UncertaintyError::NonFinite`] if the value or standard uncertainty is not finite, or
+    /// [`UncertaintyError::NegativeUncertainty`] if the standard uncertainty is negative.
     pub fn physical_constant<Q: UncertainValue + 'static>(
         &mut self,
         constant: PhysicalConstant<Q>,
@@ -535,6 +605,13 @@ impl UncertaintyModel {
     }
 
     /// Register a physical constant directly from its value and [`ConstantMetadata`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::KindMismatch`] if `metadata` does not describe `Q`,
+    /// [`UncertaintyError::NonFinite`] if `value` or `metadata.standard_uncertainty_si` is
+    /// not finite, or [`UncertaintyError::NegativeUncertainty`] if the standard uncertainty
+    /// is negative.
     pub fn constant_from_metadata<Q: UncertainValue + 'static>(
         &mut self,
         label: impl Into<String>,
@@ -574,6 +651,12 @@ impl UncertaintyModel {
     /// Uses Welford's algorithm to compute the sample mean and standard uncertainty of
     /// the mean `s / sqrt(n)`, returning `(uncertain_mean, degrees_of_freedom)` where
     /// `degrees_of_freedom = (n - 1) as f64`. Requires at least 2 finite samples.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::DimensionMismatch`] if `samples` has fewer than 2 entries,
+    /// or [`UncertaintyError::NonFinite`] if any sample, the computed mean, or the standard
+    /// uncertainty of the mean is not finite.
     pub fn type_a_mean<Q: UncertainValue + 'static>(
         &mut self,
         label: impl Into<String>,
@@ -608,6 +691,11 @@ impl UncertaintyModel {
 
     /// Register a GUM Type B independent source with symmetric rectangular (uniform)
     /// half-width `half_width` (`u = half_width / sqrt(3)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` or `half_width` is not finite, or
+    /// [`UncertaintyError::NegativeUncertainty`] if `half_width` is negative.
     pub fn type_b_rectangular<Q: UncertainValue + 'static>(
         &mut self,
         label: impl Into<String>,
@@ -628,6 +716,11 @@ impl UncertaintyModel {
 
     /// Register a GUM Type B independent source with symmetric triangular half-width
     /// `half_width` (`u = half_width / sqrt(6)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` or `half_width` is not finite, or
+    /// [`UncertaintyError::NegativeUncertainty`] if `half_width` is negative.
     pub fn type_b_triangular<Q: UncertainValue + 'static>(
         &mut self,
         label: impl Into<String>,
@@ -782,8 +875,12 @@ impl<Q: UncertainValue> Uncertain<Q> {
     /// sensitivities `(SourceId, ∂y_si / ∂x_si)`, e.g. from external adjoint/implicit
     /// differentiation or `thaum-autodiff` Jacobians.
     ///
-    /// Duplicate `SourceId`s are summed and exact zeros are pruned. Rejects non-finite
-    /// nominals or sensitivities.
+    /// Duplicate `SourceId`s are summed and exact zeros are pruned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` or any sensitivity derivative is
+    /// not finite.
     pub fn from_sensitivities(
         nominal: Q,
         sensitivities: impl IntoIterator<Item = (SourceId, f64)>,
@@ -841,6 +938,12 @@ impl<Q: UncertainValue> Uncertain<Q> {
     }
 
     /// Evaluate a standard uncertainty, preserving missing-source and range errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if any active sensitivity references a
+    /// source not belonging to `model`, or [`UncertaintyError::NonFinite`] if any sensitivity
+    /// or the evaluated standard uncertainty is not finite.
     pub fn try_standard_uncertainty(
         &self,
         model: &UncertaintyModel,
@@ -855,7 +958,15 @@ impl<Q: UncertainValue> Uncertain<Q> {
             .ok_or(UncertaintyError::NonFinite)
     }
 
-    /// A zero variance gives no correlation. Invalid inputs return an error.
+    /// Evaluate the Pearson correlation between `self` and `other`.
+    ///
+    /// Returns `Ok(None)` when either quantity has zero variance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if either quantity references a source not
+    /// belonging to `model`, or [`UncertaintyError::NonFinite`] if any sensitivity, standard
+    /// uncertainty, or evaluated correlation is not finite.
     pub fn try_correlation<R: UncertainValue>(
         &self,
         model: &UncertaintyModel,
@@ -937,8 +1048,13 @@ impl<Q: UncertainValue> Uncertain<Q> {
         model.eval_variance_budget(self.sensitivities.as_slice())
     }
 
-    /// Checked covariance `Cov(self, other)` in canonical SI units, returning
-    /// errors for unknown sources or non-finite sensitivities/overflow.
+    /// Checked covariance `Cov(self, other)` in canonical SI units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if either quantity references a source not
+    /// belonging to `model`, or [`UncertaintyError::NonFinite`] if any sensitivity or the
+    /// evaluated covariance is not finite.
     pub fn try_covariance_si<R: UncertainValue>(
         &self,
         model: &UncertaintyModel,
@@ -952,8 +1068,13 @@ impl<Q: UncertainValue> Uncertain<Q> {
             .ok_or(UncertaintyError::NonFinite)
     }
 
-    /// Checked variance attribution breakdown, returning errors for unknown sources
-    /// or non-finite sensitivities/overflow.
+    /// Checked variance attribution breakdown for `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if any active sensitivity references a
+    /// source not belonging to `model`, or [`UncertaintyError::NonFinite`] if any sensitivity
+    /// or the combined standard uncertainty is not finite.
     pub fn try_variance_budget(
         &self,
         model: &UncertaintyModel,
@@ -969,6 +1090,14 @@ impl<Q: UncertainValue> Uncertain<Q> {
 
     /// Expanded uncertainty `U = k * u_c(y)` for a non-negative finite coverage
     /// factor `k` (for example `k = 2.0` for ~95% coverage under a normal model).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `coverage_factor`, any active sensitivity,
+    /// or the resulting expanded uncertainty is not finite;
+    /// [`UncertaintyError::NegativeUncertainty`] if `coverage_factor` is negative; or
+    /// [`UncertaintyError::UnknownSource`] if any active sensitivity references a source not
+    /// belonging to `model`.
     pub fn expanded_uncertainty(
         &self,
         model: &UncertaintyModel,

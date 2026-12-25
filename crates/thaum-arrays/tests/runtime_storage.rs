@@ -244,6 +244,9 @@ fn shared_buffers_feed_typed_operations_families_and_threads() {
 fn serde_preserves_formats_and_constructs_independent_shared_buffers() {
     use thaum_arrays::f64::*;
 
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Component(String);
+
     let matrix =
         DynamicMatrix::from_rows(vec![vec![2.0 * newton / meter, 3.0 * newton / meter]]).unwrap();
     let encoded = serde_json::to_string(&matrix).unwrap();
@@ -258,9 +261,6 @@ fn serde_preserves_formats_and_constructs_independent_shared_buffers() {
         serde_json::from_str::<SharedMatrix<Stiffness>>(r#"{"rows":2,"cols":2,"data":["1N/m"]}"#)
             .is_err()
     );
-
-    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    struct Component(String);
 
     let vector = SharedVector::from_arc(Arc::new(Box::<[_]>::from([Component(
         "no Clone bound".into(),

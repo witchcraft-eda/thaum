@@ -6,8 +6,10 @@ use broomstick_sum::{Accumulator, ProductAccumulator};
 /// only by compensated reductions, so certified enclosures can retain their
 /// own arithmetic and registered physical output kinds.
 pub trait DotProduct<Rhs = Self>: Copy {
+    /// Scalar or physical quantity type produced by the dot product.
     type Output: Zero;
 
+    /// Multiply one pair of corresponding components in the dot product.
     fn dot_component(self, rhs: Rhs) -> Self::Output;
 
     /// Internal reduction customization over library-controlled views. Shapes
@@ -61,8 +63,10 @@ pub trait DotProduct<Rhs = Self>: Copy {
 
 /// A registered cross-product relationship, such as length × force → torque.
 pub trait CrossProduct<Rhs = Self>: Coordinate {
+    /// Component quantity type produced by the cross product.
     type Output: Coordinate<Repr = Self::Repr>;
 
+    /// Multiply one cross-product term `a[j] * b[k]`.
     fn cross_component(self, rhs: Rhs) -> Self::Output;
 }
 

@@ -173,6 +173,12 @@ impl<K: LinearKind, F: RealScalar> Quantity<K, F> {
     }
 
     /// Require named units to match this physical kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ParseQuantityError` if `text` cannot be parsed, specifies
+    /// incompatible physical dimensions or a different nominal kind, or
+    /// overflows the representable range.
     #[cfg(feature = "alloc")]
     pub fn parse_strict(text: &str) -> Result<Self, crate::ParseQuantityError>
     where
@@ -225,6 +231,10 @@ impl<K: LinearKind, F: RealScalar> Quantity<K, F> {
     }
 
     /// Check explicit inclusive, exclusive, or one-sided bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RangeError` if `self` is `NaN` or lies outside `range`.
     pub fn ensure_within(
         self,
         range: impl RangeBounds<Self>,
@@ -233,6 +243,10 @@ impl<K: LinearKind, F: RealScalar> Quantity<K, F> {
     }
 
     /// Check the inclusive interval from zero to `maximum`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RangeError` if `self` is `NaN`, negative, or greater than `maximum`.
     pub fn ensure_between_zero_and(self, maximum: Self) -> Result<(), crate::RangeError<Self>> {
         self.ensure_within(Self::ZERO..=maximum)
     }

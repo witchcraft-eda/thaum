@@ -187,6 +187,12 @@ pub struct SeriesUnit {
 }
 
 impl SeriesUnit {
+    /// Validate and construct a reusable series header from separate `prefix` and `unit` tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `unit` is empty or unrecognized, if `prefix` is
+    /// unknown, duplicate, or disallowed for `unit`, or if the unit scale is unrepresentable.
     pub fn new(prefix: &str, unit: &str) -> Result<Self, ParseQuantityError> {
         let (prefix, unit, kind) = classify_unit_series_header(prefix, unit)?;
         Ok(Self {
@@ -199,6 +205,11 @@ impl SeriesUnit {
 
     /// Resolve a local column once. The stored series uses its portable SI
     /// header so readers do not need a copy of the importing catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `label` is neither defined in `catalog` nor
+    /// a valid built-in series unit expression.
     pub fn parse_with_catalog(
         label: &str,
         catalog: &thaum::Catalog,
@@ -215,6 +226,10 @@ impl SeriesUnit {
     }
 
     /// Parse a single label, preserving case-sensitive SI prefixes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `label` is empty or not a valid series unit expression.
     pub fn parse(label: &str) -> Result<Self, ParseQuantityError> {
         let label = label.trim();
         if let Ok(unit) = thaum::RuntimeUnit::parse(label)
@@ -225,23 +240,37 @@ impl SeriesUnit {
         Self::new("", label)
     }
 
+    /// Conversion rule from stored values to canonical SI units.
     pub fn conversion(&self) -> UnitConversion {
         self.kind
     }
 
+    /// Canonical ASCII SI prefix token (e.g. `"m"`, `"u"`, or `""`).
     pub fn prefix(&self) -> &str {
         &self.prefix
     }
 
+    /// Canonical base unit token (e.g. `"V"`, `"dBm"`, `"V/rtHz"`, `"degC"`).
     pub fn unit(&self) -> &str {
         &self.unit
     }
 
     /// Attach samples in the declared scale without reparsing the header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite, negative for an
+    /// absolute pressure unit, or overflows/underflows when converted to SI.
     pub fn series(&self, values: Vec<f64>) -> Result<UnitSeries, ParseQuantityError> {
         self.clone().into_series(values)
     }
 
+    /// Consume this header and attach `values` in the declared scale without cloning the header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite, negative for an
+    /// absolute pressure unit, or overflows/underflows when converted to SI.
     pub fn into_series(self, values: Vec<f64>) -> Result<UnitSeries, ParseQuantityError> {
         validate_all_finite(&values)?;
         if let UnitConversion::Pressure(thaum::PressureReference::Absolute, _) = self.kind
@@ -286,6 +315,12 @@ impl UnitSeries {
     }
 
     /// Annotate a column imported from a file with a known schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if the series already carries a different
+    /// [`QuantityKind`], if its unit header cannot be parsed as a [`RuntimeUnit`],
+    /// or if `kind` does not accept the series unit.
     pub fn with_kind(mut self, kind: QuantityKind) -> Result<Self, ParseQuantityError> {
         self.check_kind(Some(kind))?;
         let label = self.unit_label();
@@ -312,6 +347,11 @@ impl UnitSeries {
     }
 
     /// Construct and validate a series from explicit `(prefix, unit, values)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if the header is invalid or if any sample is
+    /// non-finite, negative for absolute pressure, or outside the representable SI range.
     pub fn new(
         prefix: impl AsRef<str>,
         unit: impl AsRef<str>,
@@ -321,6 +361,11 @@ impl UnitSeries {
     }
 
     /// Store typed samples, preserving point references and native reading scales.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample cannot produce a valid stored value,
+    /// or if the resulting header or values fail validation.
     pub fn from_samples<T: thaum::SeriesSample>(samples: &[T]) -> Result<Self, ParseQuantityError> {
         let label = T::sample_unit();
         let values = samples
@@ -342,6 +387,11 @@ impl UnitSeries {
     }
 
     /// Convert a column using a single checked header, including for empty columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if the header cannot be parsed, if the series kind
+    /// or unit is incompatible with `T::Quantity`, or if any sample fails conversion into `T`.
     pub fn to_samples<T: thaum::SeriesSample>(&self) -> Result<Vec<T>, ParseQuantityError> {
         let label = self.unit_label();
         let header = thaum::RuntimeUnit::parse(&label)?;
@@ -366,6 +416,11 @@ impl UnitSeries {
 
     /// Read native values under a single label, choosing a compact prefix
     /// for unprefixed SI base units and spectral densities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `label` is invalid or if any sample is
+    /// non-finite, negative for absolute pressure, or outside the representable SI range.
     pub fn from_label_auto(label: &str, values: &[f64]) -> Result<Self, ParseQuantityError> {
         let header = SeriesUnit::parse(label)?;
         if header.prefix.is_empty()
@@ -389,6 +444,12 @@ impl UnitSeries {
     /// for prefixable symbols (including coherent `"Pa(a)"`, `"Pa(g)"`, `"V/rtHz"`, and
     /// `"A/rtHz"`). Use [`Self::new`] for readings already in a display unit such as
     /// mV, grams, degrees or inches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if `base_unit` is not a coherent unprefixed SI
+    /// or spectral unit, or if any sample is non-finite, negative for absolute pressure,
+    /// or outside the representable range.
     pub fn from_si_auto(base_unit: &str, si_values: &[f64]) -> Result<Self, ParseQuantityError> {
         let base_unit = base_unit.trim();
         let (canon_prefix, canon_unit, kind) = classify_unit_series_header("", base_unit)?;
@@ -403,22 +464,47 @@ impl UnitSeries {
         Self::new(prefix, canon_unit, values)
     }
 
+    /// Construct a decibel (`dB`) series from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_db(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "dB", values)
     }
 
+    /// Construct a full-scale decibel (`dBFS`) series from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbfs(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "dBFS", values)
     }
 
+    /// Construct a voltage-level (`dBV`) series from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbv(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "dBV", values)
     }
 
+    /// Construct a voltage-ratio (`V/V`) series from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_v_per_v(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "V/V", values)
     }
 
+    /// Construct a decibel (`dB`) series from typed [`Decibel`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_decibels(values: &[Decibel]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -427,6 +513,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a power-level (`dBm`) series from typed [`Dbm`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbm(values: &[Dbm]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -435,6 +526,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a power-level (`dBW`) series from typed [`Dbw`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbw(values: &[Dbw]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -443,6 +539,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a voltage-level (`dBV`) series from typed [`Dbv`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbv_typed(values: &[Dbv]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -451,6 +552,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a microvolt-level (`dBuV`) series from typed [`Dbuv`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbuv(values: &[Dbuv]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -459,6 +565,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct an unloaded voltage-level (`dBu`) series from typed [`Dbu`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbu(values: &[Dbu]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -467,6 +578,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a full-scale decibel (`dBFS`) series from typed [`Dbfs`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbfs_typed(values: &[Dbfs]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -475,6 +591,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct an impedance-level (`dBohm`) series from typed [`DbOhm`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_db_ohm(values: &[DbOhm]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -483,6 +604,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a carrier-relative (`dBc`) series from typed [`Dbc`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbc(values: &[Dbc]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -491,6 +617,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a phase-noise (`dBc/Hz`) series from typed [`DbcPerHz`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbc_per_hz(values: &[DbcPerHz]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -499,6 +630,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a power spectral density (`dBm/Hz`) series from typed [`DbmPerHz`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dbm_per_hz(values: &[DbmPerHz]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -507,6 +643,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a roll-off slope (`dB/dec`) series from typed [`DbPerDecade`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_db_per_decade(values: &[DbPerDecade]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -515,6 +656,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a noise-figure (`dB`) series from typed [`NoiseFigure`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_noise_figure(values: &[NoiseFigure]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -523,6 +669,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a neper (`Np`) series from typed [`Neper`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_nepers(values: &[Neper]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -531,6 +682,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct an octave (`oct`) series from typed [`Octave`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_octaves(values: &[Octave]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -539,6 +695,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a decade (`dec`) series from typed [`Decade`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_decades(values: &[Decade]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -547,10 +708,22 @@ impl UnitSeries {
         )
     }
 
+    /// Construct an angle series in degrees (`deg`) from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite or outside the
+    /// representable range when converted to radians.
     pub fn from_deg(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "deg", values)
     }
 
+    /// Construct an angle series in degrees (`deg`) from typed [`Angle`](thaum::f64::Angle) values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any converted degree value is non-finite or
+    /// outside the representable range.
     pub fn from_angles_deg(angles: &[thaum::f64::Angle]) -> Result<Self, ParseQuantityError> {
         let mut degs = vec![0.0_f64; angles.len()];
         thaum_simd::to_unit_slice(angles, thaum::f64::degree, &mut degs)
@@ -560,12 +733,20 @@ impl UnitSeries {
     }
 
     /// Construct an affine Celsius temperature series (`{ "prefix": "", "unit": "degC", "values": [...] }`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_celsius(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "degC", values)
     }
 
     /// Convert canonical Kelvin SI readings into a Celsius `UnitSeries` (`degC`) via SIMD
     /// [`kelvin_to_celsius_slice`](thaum_simd::kelvin_to_celsius_slice).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any input or converted Celsius value is non-finite.
     pub fn from_kelvin_as_celsius(kelvin_values: &[f64]) -> Result<Self, ParseQuantityError> {
         validate_all_finite(kelvin_values)?;
         let mut celsius = vec![0.0_f64; kelvin_values.len()];
@@ -576,6 +757,10 @@ impl UnitSeries {
     }
 
     /// Convert typed [`Temperature`](thaum::f64::Temperature) points into a Celsius `UnitSeries` (`degC`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any converted Celsius value is non-finite.
     pub fn from_temperatures_celsius(
         temps: &[thaum::f64::Temperature],
     ) -> Result<Self, ParseQuantityError> {
@@ -586,6 +771,12 @@ impl UnitSeries {
         Self::new("", "degC", celsius)
     }
 
+    /// Construct a percentage (`%`) series from typed [`Percent`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite or underflows when
+    /// scaled to a dimensionless ratio.
     pub fn from_percent(values: &[Percent]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -594,6 +785,12 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a parts-per-million (`ppm`) series from typed [`Ppm`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite or underflows when
+    /// scaled to a dimensionless ratio.
     pub fn from_ppm(values: &[Ppm]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -602,6 +799,12 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a parts-per-billion (`ppb`) series from typed [`Ppb`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite or underflows when
+    /// scaled to a dimensionless ratio.
     pub fn from_ppb(values: &[Ppb]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -610,6 +813,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a temperature-coefficient (`ppm/degC`) series from typed [`TempCoPpm`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite or underflows when scaled.
     pub fn from_tempco_ppm(values: &[TempCoPpm]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -618,22 +826,48 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a voltage noise density (`V/rtHz`) series from typed [`VoltageNoiseDensity`]
+    /// values with automatic SI prefix selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or outside the
+    /// representable range.
     pub fn from_voltage_noise(values: &[VoltageNoiseDensity]) -> Result<Self, ParseQuantityError> {
         let si: Vec<f64> = values.iter().map(|v| v.v_per_rthz()).collect();
         Self::from_voltage_noise_si(&si)
     }
 
+    /// Construct a voltage noise density (`V/rtHz`) series from SI values with automatic
+    /// SI prefix selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or outside the
+    /// representable range.
     pub fn from_voltage_noise_si(si: &[f64]) -> Result<Self, ParseQuantityError> {
         let (sym, scaled) = auto_scaled_values(si, true);
         Self::new(sym, "V/rtHz", scaled)
     }
 
+    /// Construct a current noise density (`A/rtHz`) series from typed [`CurrentNoiseDensity`]
+    /// values with automatic SI prefix selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite or outside the
+    /// representable range.
     pub fn from_current_noise(values: &[CurrentNoiseDensity]) -> Result<Self, ParseQuantityError> {
         let si: Vec<f64> = values.iter().map(|v| v.a_per_rthz()).collect();
         let (sym, scaled) = auto_scaled_values(&si, true);
         Self::new(sym, "A/rtHz", scaled)
     }
 
+    /// Construct a voltage power spectral density (`V^2/Hz`) series from typed [`VoltagePsd`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite.
     pub fn from_voltage_psd(values: &[VoltagePsd]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -645,6 +879,11 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a current power spectral density (`A^2/Hz`) series from typed [`CurrentPsd`] values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any sample is non-finite.
     pub fn from_current_psd(values: &[CurrentPsd]) -> Result<Self, ParseQuantityError> {
         Self::new(
             "",
@@ -656,11 +895,21 @@ impl UnitSeries {
         )
     }
 
+    /// Construct a dimensionless (`1`) series from raw values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any value is non-finite.
     pub fn from_dimensionless(values: Vec<f64>) -> Result<Self, ParseQuantityError> {
         Self::new("", "1", values)
     }
 
     /// Validate typed readings before copying them into a runtime series.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if any reading in `series` is non-finite or
+    /// outside `Q`'s representable range.
     pub fn try_from_prefixed<Q: PrefixedUnit>(
         series: &PrefixedSeries<Q>,
     ) -> Result<Self, ParseQuantityError> {
@@ -681,33 +930,45 @@ impl UnitSeries {
     }
 
     /// Narrow this runtime-typed series into a compile-time checked `PrefixedSeries<Q>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if the series kind, unit, or values are incompatible
+    /// with `Q`, if it carries a temperature point instead of a delta unit, or if any
+    /// sample is non-finite or outside `Q`'s representable range.
     pub fn into_prefixed<Q: PrefixedUnit>(self) -> Result<PrefixedSeries<Q>, ParseQuantityError> {
         self.check_kind(QuantityKind::of_linear::<Q>())?;
         PrefixedSeries::from_wire(&self.prefix, &self.unit, self.values)
     }
 
+    /// Conversion rule from stored values to canonical SI units.
     #[inline]
     pub fn conversion(&self) -> UnitConversion {
         self.kind
     }
 
+    /// Canonical ASCII SI prefix token (e.g. `"n"`, `"u"`, `"M"`, or `""`).
     pub fn prefix(&self) -> &str {
         &self.prefix
     }
 
+    /// Canonical base unit token (e.g. `"V"`, `"dBm"`, `"V/rtHz"`, `"degC"`).
     #[inline]
     pub fn unit(&self) -> &str {
         &self.unit
     }
 
+    /// Combined wire unit string (`format!("{}{}", self.prefix(), self.unit())`).
     pub fn unit_label(&self) -> String {
         format!("{}{}", self.prefix, self.unit)
     }
 
+    /// Decimal exponent of the prefix (`0` for an empty prefix, `-9` for `"n"`, etc.).
     pub fn exp10(&self) -> i8 {
         SiPrefix::from_symbol(&self.prefix).map_or(0, SiPrefix::exponent)
     }
 
+    /// Borrow the stored values in the declared `(prefix, unit)` scale.
     #[inline]
     pub fn values(&self) -> &[f64] {
         &self.values
@@ -719,11 +980,13 @@ impl UnitSeries {
         self.values
     }
 
+    /// Number of samples stored in the series.
     #[inline]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
+    /// Returns `true` if the series contains no samples.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
@@ -731,6 +994,11 @@ impl UnitSeries {
 
     /// Convert to SI. Absolute logarithmic levels become watts, volts, or ohms.
     /// Relative and device-dependent readings require an explicit reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if the unit requires an external reference (such
+    /// as `dB` or `dBc`) or if converting a logarithmic sample to SI fails.
     pub fn to_si_vec(&self) -> Result<Vec<f64>, ParseQuantityError> {
         match self.kind {
             UnitConversion::ReferenceRequired => Err(ParseQuantityError::new(format!(
@@ -775,6 +1043,10 @@ impl UnitSeries {
 
     /// Convert absolute temperature samples to Celsius without losing
     /// small readings through an unnecessary change of origin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseQuantityError`] if this series does not carry a temperature unit.
     pub fn to_celsius_vec(&self) -> Result<Vec<f64>, ParseQuantityError> {
         let UnitConversion::Temperature(scale) = self.kind else {
             return Err(ParseQuantityError::new(format!(
