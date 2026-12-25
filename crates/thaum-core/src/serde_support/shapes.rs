@@ -16,11 +16,11 @@ impl<Q: serde::Serialize, const N: usize> serde::Serialize for Vector<Q, N> {
 
 impl<'de, Q: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> for Vector<Q, N> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor<Q, const N: usize>(std::marker::PhantomData<Q>);
+        struct Visitor<Q, const N: usize>(core::marker::PhantomData<Q>);
         impl<'de, Q: serde::Deserialize<'de>, const N: usize> serde::de::Visitor<'de> for Visitor<Q, N> {
             type Value = Vector<Q, N>;
 
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "an array of {N} vector components")
             }
 
@@ -29,7 +29,7 @@ impl<'de, Q: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> fo
                 mut seq: A,
             ) -> Result<Self::Value, A::Error> {
                 // Option storage keeps partially deserialized values safely owned on error.
-                let mut components: [Option<Q>; N] = std::array::from_fn(|_| None);
+                let mut components: [Option<Q>; N] = core::array::from_fn(|_| None);
 
                 for (i, slot) in components.iter_mut().enumerate() {
                     *slot = Some(
@@ -45,7 +45,7 @@ impl<'de, Q: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> fo
                 Ok(Vector::from_array(components.map(Option::unwrap)))
             }
         }
-        deserializer.deserialize_tuple(N, Visitor::<Q, N>(std::marker::PhantomData))
+        deserializer.deserialize_tuple(N, Visitor::<Q, N>(core::marker::PhantomData))
     }
 }
 
@@ -55,7 +55,7 @@ impl<Q: serde::Serialize, const R: usize, const C: usize> serde::Serialize for M
         let mut tuple = serializer.serialize_tuple(R)?;
 
         for row in self.as_array() {
-            let row = Vector::from_array(std::array::from_fn::<_, C, _>(|i| &row[i]));
+            let row = Vector::from_array(core::array::from_fn::<_, C, _>(|i| &row[i]));
             tuple.serialize_element(&row)?;
         }
         tuple.end()

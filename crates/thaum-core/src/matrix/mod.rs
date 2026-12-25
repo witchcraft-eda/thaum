@@ -2,7 +2,7 @@ mod ops;
 
 use crate::Zero;
 use crate::{Coordinate, MatrixView, MatrixViewMut, SolveError, Unit, Vector};
-use std::ops::{Div, Index, IndexMut, Mul};
+use core::ops::{Div, Index, IndexMut, Mul};
 
 /// A uniform-quantity matrix stored as row arrays. Vectors are column vectors.
 ///
@@ -95,7 +95,7 @@ type SquareLu<F, const N: usize> = crate::solver::Lu<[[F; N]; N], [F; N], [usize
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixFactorization<Q: Coordinate, const N: usize> {
     factorization: SquareLu<Q::Scalar, N>,
-    quantity: std::marker::PhantomData<fn() -> Q>,
+    quantity: core::marker::PhantomData<fn() -> Q>,
 }
 
 impl<Q, const R: usize, const C: usize> Matrix<Q, R, C> {
@@ -141,16 +141,16 @@ impl<Q, const R: usize, const C: usize> Matrix<Q, R, C> {
 impl<Q: Copy, const R: usize, const C: usize> Matrix<Q, R, C> {
     /// Return the transposed matrix with rows and columns swapped.
     pub fn transpose(self) -> Matrix<Q, C, R> {
-        Matrix::from_array(std::array::from_fn(|r| {
-            std::array::from_fn(|c| self.rows[c][r])
+        Matrix::from_array(core::array::from_fn(|r| {
+            core::array::from_fn(|c| self.rows[c][r])
         }))
     }
 }
 
 impl<Q: Default, const R: usize, const C: usize> Default for Matrix<Q, R, C> {
     fn default() -> Self {
-        Self::from_array(std::array::from_fn(|_| {
-            std::array::from_fn(|_| Q::default())
+        Self::from_array(core::array::from_fn(|_| {
+            core::array::from_fn(|_| Q::default())
         }))
     }
 }
@@ -208,7 +208,7 @@ impl<Q: Coordinate, const N: usize> Matrix<Q, N, N> {
                 [Q::Scalar::zero(); N],
                 [0; N],
             )?,
-            quantity: std::marker::PhantomData,
+            quantity: core::marker::PhantomData,
         })
     }
 

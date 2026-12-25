@@ -30,8 +30,8 @@
 //! let invalid = Complex::from_polar(1.0 * volt, 90.0);
 //! ```
 
-use crate::{Coordinate, RealScalar, Unit};
-use std::ops::Div;
+use crate::{Coordinate, Elementary, Float, RealScalar, Unit};
+use core::ops::Div;
 
 pub use broomstick_complex::Complex;
 
@@ -79,7 +79,7 @@ where
     where
         Q::Scalar: AngleScalar,
     {
-        let (sin, cos) = phase.into_si().to_f64().sin_cos();
+        let (sin, cos) = Elementary::sin_cos(phase.into_si().to_f64());
         let value = magnitude.into_si().to_f64();
         Self::from_cartesian(
             Q::from_si(Q::Scalar::from_f64(value * cos)),
@@ -91,9 +91,10 @@ where
     where
         Q::Scalar: AngleScalar,
     {
-        Coordinate::from_si(Q::Scalar::from_f64(
-            self.im.into_si().to_f64().atan2(self.re.into_si().to_f64()),
-        ))
+        Coordinate::from_si(Q::Scalar::from_f64(Float::atan2(
+            self.im.into_si().to_f64(),
+            self.re.into_si().to_f64(),
+        )))
     }
 
     fn in_unit<O, S: crate::UnitSpec>(self, unit: Unit<Q, S>) -> Complex<Q::Scalar>

@@ -28,7 +28,7 @@ where
     KB: LinearKind,
     F: RealScalar,
 {
-    try_linearize_quantities_jet(|x| Ok::<_, std::convert::Infallible>(model(x)), state)
+    try_linearize_quantities_jet(|x| Ok::<_, core::convert::Infallible>(model(x)), state)
         .map_err(LinearizationError::into_differentiation)
 }
 
@@ -55,7 +55,7 @@ where
     check(state_vec)?;
 
     let seeded: [Quantity<KA, Jet<F, N>>; N] =
-        std::array::from_fn(|i| Quantity::variable_jet(state[i], i));
+        core::array::from_fn(|i| Quantity::variable_jet(state[i], i));
     let output = model(seeded).map_err(LinearizationError::Model)?;
 
     let mut values = [Quantity::<KB, F>::zero(); M];
@@ -93,7 +93,7 @@ where
     A::Scalar: RealScalar,
     B: QuantitySpace<Scalar = A::Scalar> + Copy,
 {
-    try_linearize_jet(|x| Ok::<_, std::convert::Infallible>(model(x)), state)
+    try_linearize_jet(|x| Ok::<_, core::convert::Infallible>(model(x)), state)
         .map_err(LinearizationError::into_differentiation)
 }
 
@@ -121,7 +121,7 @@ where
 
     let coords = state.into_coordinates();
     let seeded: [Jet<A::Scalar, N>; N] =
-        std::array::from_fn(|i| Jet::variable(coords.as_ref()[i], i));
+        core::array::from_fn(|i| Jet::variable(coords.as_ref()[i], i));
     let output = model(seeded).map_err(LinearizationError::Model)?;
 
     let mut primal = B::splat(A::Scalar::zero());

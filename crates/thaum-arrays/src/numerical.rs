@@ -4,7 +4,7 @@ use thaum::{Coordinate, RealScalar, ToleranceValue};
 
 macro_rules! owner_tolerance {
     ($name:ident) => {
-        impl<Q: Coordinate, B: std::ops::Deref> ToleranceValue<Q> for &$name<Q, B>
+        impl<Q: Coordinate, B: core::ops::Deref> ToleranceValue<Q> for &$name<Q, B>
         where
             Q::Scalar: RealScalar,
             B::Target: AsRef<[Q]>,

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 //! Typed first-order differentiation of user-written physical models.
@@ -136,6 +137,10 @@
 //! quantity_space! { struct TemperatureState => Rate { t: Temperature } }
 //! ```
 
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub use thaum::differentiation::{
     AbsoluteTemperature, CheckedBranch, DifferentiableSpace, DifferentiableState,
     DifferentiableValue, DifferentiationError, Dual, Jet, PerSecond, RealFunctions, SeededSpace,
@@ -201,12 +206,12 @@ pub struct Linearization<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>>
     pub evaluations: usize,
 }
 
-impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar> + std::fmt::Debug> std::fmt::Debug
+impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar> + core::fmt::Debug> core::fmt::Debug
     for Linearization<A, B>
 where
-    A::Scalar: std::fmt::Debug,
+    A::Scalar: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Linearization")
             .field("value", &self.value)
             .field("jacobian", &self.jacobian)
@@ -269,8 +274,11 @@ where
     O: SeededSpace,
     O::Values: DifferentiableSpace<Scalar = A::Scalar>,
 {
-    try_linearize(|seed| Ok::<_, std::convert::Infallible>(model(seed)), state)
-        .map_err(LinearizationError::into_differentiation)
+    try_linearize(
+        |seed| Ok::<_, core::convert::Infallible>(model(seed)),
+        state,
+    )
+    .map_err(LinearizationError::into_differentiation)
 }
 
 /// Fallible version of [`linearize`], for checked elementary functions and domains.
@@ -329,7 +337,7 @@ where
     O::Values: DifferentiableSpace<Scalar = A::Scalar>,
 {
     try_directional_derivative(
-        |s| Ok::<_, std::convert::Infallible>(model(s)),
+        |s| Ok::<_, core::convert::Infallible>(model(s)),
         state,
         direction,
     )
@@ -386,7 +394,7 @@ where
     <O::Values as TimeDerivative>::Rate: QuantitySpace<Scalar = A::Scalar>,
 {
     try_time_derivative(
-        |s| Ok::<_, std::convert::Infallible>(model(s)),
+        |s| Ok::<_, core::convert::Infallible>(model(s)),
         state,
         rates,
     )
@@ -427,7 +435,7 @@ pub enum LinearizationError<E> {
     Differentiation(#[from] DifferentiationError),
 }
 
-impl LinearizationError<std::convert::Infallible> {
+impl LinearizationError<core::convert::Infallible> {
     fn into_differentiation(self) -> DifferentiationError {
         match self {
             Self::Differentiation(error) => error,

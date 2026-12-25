@@ -1,7 +1,7 @@
 use super::{MatrixLayout, MatrixView, MatrixViewMut, ShapeError, count, shape};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use broomstick_views::MatrixStorage;
-use std::ops::{Add, Deref, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Range, Sub};
-use std::sync::Arc;
+use core::ops::{Add, Deref, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Range, Sub};
 use thaum::Matrix;
 use thaum::Zero;
 
@@ -67,8 +67,8 @@ pub struct DynamicMatrix<Q, B = Box<[Q]>> {
 /// ```
 pub type SharedMatrix<Q> = DynamicMatrix<Q, Arc<Box<[Q]>>>;
 
-impl<Q, B: std::fmt::Debug> std::fmt::Debug for DynamicMatrix<Q, B> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<Q, B: core::fmt::Debug> core::fmt::Debug for DynamicMatrix<Q, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DynamicMatrix")
             .field("rows", &self.storage.layout().shape().0)
             .field("cols", &self.storage.layout().shape().1)
@@ -808,8 +808,8 @@ pub enum RowsError {
     },
 }
 
-impl std::fmt::Display for RowsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for RowsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Shape(error) => error.fmt(f),
             Self::RaggedRow {
@@ -821,7 +821,7 @@ impl std::fmt::Display for RowsError {
     }
 }
 
-impl std::error::Error for RowsError {}
+impl core::error::Error for RowsError {}
 
 impl From<RowsError> for ShapeError {
     fn from(error: RowsError) -> Self {

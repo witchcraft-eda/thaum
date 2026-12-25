@@ -28,7 +28,8 @@
 //!    contains every solution `A⁻¹ b` for `A ∈ [A]` and `b ∈ [b]`.
 //!    If verification fails, the solver returns [`EnclosureSolveError::ContractionFailed`].
 
-use std::ops::{Add, Div, Mul, Sub};
+use alloc::vec::Vec;
+use core::ops::{Add, Div, Mul, Sub};
 
 use super::{Enclosure, EnclosureScalar, EnclosureValue, Endpoint};
 use broomstick_interval::conversion::Rounding;
@@ -239,7 +240,7 @@ where
     <A as Coordinate>::Scalar: KrawczykScalar,
 {
     let dyn_sol = krawczyk_solve(a.view(), b.view())?;
-    Ok(Vector::from_array(std::array::from_fn(|i| dyn_sol[i])))
+    Ok(Vector::from_array(core::array::from_fn(|i| dyn_sol[i])))
 }
 
 #[inline]

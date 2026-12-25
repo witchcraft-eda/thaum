@@ -1,7 +1,10 @@
 //! Multi-channel [`Dataset`] sharing a single validated `Arc<[X]>` independent axis.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use crate::{SeriesError, Trace, TraceError, UnitSeries};
 use thaum::{ParseQuantityError, SampleValue, SeriesSample};

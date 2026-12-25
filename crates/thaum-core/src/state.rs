@@ -155,7 +155,7 @@ pub trait AffineState: StateSpace {
 
 impl<S> AffineState for S
 where
-    S: QuantitySpace + Copy + std::ops::Add<Output = S> + std::ops::Sub<Output = S>,
+    S: QuantitySpace + Copy + core::ops::Add<Output = S> + core::ops::Sub<Output = S>,
 {
     fn displacement(self) -> S {
         self
@@ -170,7 +170,7 @@ where
 
 impl<S> StateSpace for S
 where
-    S: QuantitySpace + Copy + std::ops::Add<Output = S> + std::ops::Sub<Output = S>,
+    S: QuantitySpace + Copy + core::ops::Add<Output = S> + core::ops::Sub<Output = S>,
 {
     type Increment = S;
 

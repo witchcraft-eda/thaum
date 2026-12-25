@@ -3,6 +3,7 @@
 use super::{
     DifferentiableSpace, DifferentiationError as Error, LinearizationError, SeededSpace, check,
 };
+use alloc::vec::Vec;
 use thaum::{Coordinate, One, QuantitySpace, RealScalar, Zero};
 
 /// Primal output vector and row-major canonical-SI Jacobian for a runtime-sized typed model.
@@ -89,7 +90,7 @@ where
         + Coordinate<Scalar = <Q as Coordinate>::Scalar>,
 {
     try_linearize_dynamic(
-        |seeded| Ok::<_, std::convert::Infallible>(model(seeded)),
+        |seeded| Ok::<_, core::convert::Infallible>(model(seeded)),
         state,
     )
     .map_err(LinearizationError::into_differentiation)
@@ -194,7 +195,7 @@ where
         + Coordinate<Scalar = <Q as Coordinate>::Scalar>,
 {
     try_directional_derivative_dynamic(
-        |seeded| Ok::<_, std::convert::Infallible>(model(seeded)),
+        |seeded| Ok::<_, core::convert::Infallible>(model(seeded)),
         state,
         direction,
     )

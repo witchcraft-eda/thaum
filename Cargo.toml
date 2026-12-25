@@ -16,35 +16,35 @@ categories = ["science", "mathematics"]
 
 [workspace.dependencies]
 thaum-core = { path = "crates/thaum-core", version = "0.1.0", default-features = false }
-thaum-model = { path = "crates/thaum-model", version = "0.1.0" }
+thaum-model = { path = "crates/thaum-model", version = "0.1.0", default-features = false }
 thaum-macros = { path = "crates/thaum-macros", version = "0.1.0" }
-thaum-arrays = { path = "crates/thaum-arrays", version = "0.1.0" }
-thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.1.0" }
-thaum-geometry = { path = "crates/thaum-geometry", version = "0.1.0" }
-thaum-interval = { path = "crates/thaum-interval", version = "0.1.0" }
+thaum-arrays = { path = "crates/thaum-arrays", version = "0.1.0", default-features = false }
+thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.1.0", default-features = false }
+thaum-geometry = { path = "crates/thaum-geometry", version = "0.1.0", default-features = false }
+thaum-interval = { path = "crates/thaum-interval", version = "0.1.0", default-features = false }
 thaum-linalg = { path = "crates/thaum-linalg", version = "0.1.0", default-features = false }
-thaum-series = { path = "crates/thaum-series", version = "0.1.0" }
-thaum-signals = { path = "crates/thaum-signals", version = "0.1.0" }
-thaum-simd = { path = "crates/thaum-simd", version = "0.1.0" }
-thaum-tables = { path = "crates/thaum-tables", version = "0.1.0" }
+thaum-series = { path = "crates/thaum-series", version = "0.1.0", default-features = false }
+thaum-signals = { path = "crates/thaum-signals", version = "0.1.0", default-features = false }
+thaum-simd = { path = "crates/thaum-simd", version = "0.1.0", default-features = false }
+thaum-tables = { path = "crates/thaum-tables", version = "0.1.0", default-features = false }
 thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0" }
-broomstick-core = "0.2.0"
-broomstick-sum = "0.2.0"
+broomstick-core = { version = "0.2.0", default-features = false }
+broomstick-sum = { version = "0.2.0", default-features = false }
 broomstick-complex = "0.2.0"
 broomstick-views = "0.2.0"
 broomstick-differentiation = "0.2.0"
 broomstick-interpolation = "0.2.0"
-broomstick-interval = "0.2.0"
+broomstick-interval = { version = "0.2.0", default-features = false }
 broomstick-quadrature = "0.2.0"
 broomstick-simd = "0.2.0"
 gemmstone = { version = "0.2.0", default-features = false }
 gemmstone-core = "0.2.0"
-gemmstone-fixed = "0.2.0"
+gemmstone-fixed = { version = "0.2.0", default-features = false }
 gemmstone-dense = { version = "0.2.0", default-features = false }
 gemmstone-kernels = { version = "0.2.0", default-features = false }
-thiserror = "2"
-num-traits = "0.2"
-serde = "1"
+thiserror = { version = "2", default-features = false }
+num-traits = { version = "0.2", default-features = false }
+serde = { version = "1", default-features = false }
 serde_json = "1"
 proc-macro2 = "1"
 quote = "1"
@@ -87,27 +87,49 @@ workspace = true
 
 [features]
 default = ["std"]
-alloc = ["thaum-core/alloc"]
-std = ["alloc", "thaum-core/std"]
-linear = ["std", "thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex"]
+alloc = [
+    "thaum-core/alloc",
+    "thaum-arrays?/alloc",
+    "thaum-autodiff?/alloc",
+    "thaum-geometry?/alloc",
+    "thaum-interval?/alloc",
+    "thaum-series?/alloc",
+    "thaum-signals?/alloc",
+    "thaum-simd?/alloc",
+    "thaum-tables?/alloc",
+]
+std = [
+    "alloc",
+    "thaum-core/std",
+    "thaum-model?/std",
+    "thaum-arrays?/std",
+    "thaum-autodiff?/std",
+    "thaum-geometry?/std",
+    "thaum-interval?/std",
+    "thaum-series?/std",
+    "thaum-signals?/std",
+    "thaum-simd?/std",
+    "thaum-tables?/std",
+]
+linear = ["thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex", "thaum-simd?/dot"]
 exact = ["thaum-core/exact"]
 num-traits = ["thaum-core/num-traits"]
 serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-geometry?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
-arrays = ["dep:thaum-arrays", "linear"]
-autodiff = ["dep:thaum-autodiff", "model", "thaum-core/autodiff", "thaum-geometry?/autodiff", "thaum-tables?/autodiff"]
+arrays = ["dep:thaum-arrays", "alloc", "linear"]
+autodiff = ["dep:thaum-autodiff", "alloc", "model", "thaum-core/autodiff", "thaum-geometry?/autodiff", "thaum-tables?/autodiff"]
 geometry = ["dep:thaum-geometry", "model"]
-euclid = ["geometry", "thaum-geometry/euclid"]
-nalgebra = ["geometry", "thaum-geometry/nalgebra"]
-interval = ["dep:thaum-interval", "exact", "linear"]
+euclid = ["std", "geometry", "thaum-geometry/euclid"]
+nalgebra = ["std", "geometry", "thaum-geometry/nalgebra"]
+interval = ["dep:thaum-interval", "alloc", "exact", "linear"]
 linalg = ["linalg-dense", "linalg-sparse"]
-linalg-dense = ["dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense"]
-linalg-sparse = ["dep:thaum-linalg", "model", "arrays", "thaum-linalg/sparse"]
+linalg-dense = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense"]
+linalg-sparse = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/sparse"]
 model = ["dep:thaum-model", "linear", "thaum-core/model"]
-series = ["dep:thaum-series"]
+series = ["dep:thaum-series", "alloc"]
 signals = ["dep:thaum-signals"]
 simd = ["dep:thaum-simd", "linear"]
-tables = ["dep:thaum-tables", "thaum-series?/tables"]
-uncertainty = ["dep:thaum-uncertainty", "model"]
+tables = ["dep:thaum-tables", "alloc", "thaum-series?/tables"]
+uncertainty = ["std", "dep:thaum-uncertainty", "model"]
 full = ["arrays", "autodiff", "geometry", "interval", "linalg", "model", "series", "signals", "simd", "tables", "uncertainty"]
 
 [dependencies]

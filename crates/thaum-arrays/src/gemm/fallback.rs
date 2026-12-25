@@ -1,6 +1,6 @@
 //! Safe portable GEMM fallback for non-native / custom component types.
 use crate::{MatrixView, MatrixViewMut};
-use std::ops::Mul;
+use core::ops::Mul;
 use thaum::Zero;
 
 const KC: usize = 64;

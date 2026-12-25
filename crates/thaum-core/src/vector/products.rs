@@ -97,7 +97,7 @@ float_products!(f64);
 
 /// Right-handed cross product for three components with a registered output kind.
 pub fn cross<L: CrossProduct<R>, R: Copy>(a: [L; 3], b: [R; 3]) -> [L::Output; 3] {
-    std::array::from_fn(|i| {
+    core::array::from_fn(|i| {
         let j = (i + 1) % 3;
         let k = (i + 2) % 3;
         Coordinate::from_scalar(

@@ -7,6 +7,7 @@ use crate::{
     CurrentNoiseDensity, DbOhm, DbPerDecade, Dbc, DbcPerHz, Dbfs, Dbm, DbmPerHz, Dbu, Dbuv, Dbv,
     Dbw, Decibel, NoiseFigure, TempCoPpm, VoltageNoiseDensity,
 };
+use alloc::format;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error as _};
 use thaum::format::normalize_zero;
 

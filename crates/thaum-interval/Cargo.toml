@@ -17,18 +17,20 @@ all-features = true
 workspace = true
 
 [features]
-default = []
-serde = ["dep:serde"]
-linalg = ["thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-kernels", "dep:gemmstone-core"]
+default = ["std"]
+alloc = ["thaum/alloc", "thaum-arrays/alloc"]
+std = ["alloc", "thaum/std", "thaum-arrays/std", "thiserror/std"]
+serde = ["alloc", "dep:serde"]
+linalg = ["std", "thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-kernels", "dep:gemmstone-core"]
 
 [dependencies]
-thiserror.workspace = true
-broomstick-interval.workspace = true
-thaum-arrays.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["exact", "linear"] }
-num-traits.workspace = true
+thiserror = { workspace = true, default-features = false }
+broomstick-interval = { workspace = true, default-features = false, features = ["exact"] }
+thaum-arrays = { workspace = true, default-features = false, features = ["alloc"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "exact", "linear"] }
+num-traits = { workspace = true, default-features = false }
 num-rational = { version = "0.4", default-features = false }
-serde = { workspace = true, optional = true }
+serde = { workspace = true, default-features = false, optional = true, features = ["alloc"] }
 gemmstone-core = { workspace = true, optional = true }
 gemmstone-dense = { workspace = true, optional = true }
 gemmstone-kernels = { workspace = true, optional = true }

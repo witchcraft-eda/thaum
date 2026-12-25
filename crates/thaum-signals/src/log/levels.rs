@@ -4,7 +4,7 @@ impl Decibel {
     /// Construct from a linear amplitude/voltage/current ratio: `20 * log10(|ratio|)`.
     #[inline]
     pub fn from_amplitude_ratio(ratio: f64) -> Self {
-        Self(20.0 * ratio.abs().log10())
+        Self(20.0 * Elementary::log10(ratio.abs()))
     }
 
     /// Checked amplitude ratio conversion rejecting non-positive or non-finite inputs.
@@ -21,7 +21,7 @@ impl Decibel {
     /// Construct from a linear power ratio: `10 * log10(ratio)`.
     #[inline]
     pub fn from_power_ratio(ratio: f64) -> Self {
-        Self(10.0 * ratio.log10())
+        Self(10.0 * Elementary::log10(ratio))
     }
 
     /// Checked power ratio conversion rejecting non-positive or non-finite inputs.
@@ -38,7 +38,7 @@ impl Decibel {
     /// Convert back to a linear amplitude ratio: `10^(dB / 20)`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 20.0)
+        Elementary::powf(10.0_f64, self.0 / 20.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear amplitude ratio.
@@ -55,7 +55,7 @@ impl Decibel {
     /// Convert back to a linear power ratio: `10^(dB / 10)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 10.0)
+        Elementary::powf(10.0_f64, self.0 / 10.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear power ratio.
@@ -85,7 +85,7 @@ impl Decibel {
     #[cfg(feature = "linear")]
     #[inline]
     pub fn from_complex_amplitude(z: thaum::Complex<f64>) -> Self {
-        Self(20.0 * z.norm().log10())
+        Self(20.0 * Elementary::log10(z.norm()))
     }
 
     /// Checked magnitude in decibels of a nonzero finite complex amplitude.
@@ -109,7 +109,7 @@ impl Dbm {
     /// Convert a physical [`Power`] to `dBm`: `10 * log10(P / 1 mW)`.
     #[inline]
     pub fn from_power(power: Power) -> Self {
-        Self(10.0 * power.in_unit(watt).log10() + 30.0)
+        Self(10.0 * Elementary::log10(power.in_unit(watt)) + 30.0)
     }
 
     /// Checked conversion from a finite positive [`Power`] to `dBm`.
@@ -131,7 +131,7 @@ impl Dbm {
     /// Convert `dBm` to a physical [`Power`]: `10^(dBm / 10) * 1 mW`.
     #[inline]
     pub fn to_power(self) -> Power {
-        10.0_f64.powf((self.0 - 30.0) / 10.0) * watt
+        Elementary::powf(10.0_f64, (self.0 - 30.0) / 10.0) * watt
     }
 
     /// Checked conversion from `dBm` to a finite, nonzero [`Power`].
@@ -162,7 +162,7 @@ impl Dbm {
     pub fn from_rms_voltage(v_rms: Voltage, impedance: Resistance) -> Self {
         let v = v_rms.in_unit(volt).abs();
         let r = impedance.in_unit(ohm);
-        Self(20.0 * v.log10() - 10.0 * r.log10() + 30.0)
+        Self(20.0 * Elementary::log10(v) - 10.0 * Elementary::log10(r) + 30.0)
     }
 
     /// Checked RMS [`Voltage`] and load [`Resistance`] to `dBm`.
@@ -180,7 +180,7 @@ impl Dbm {
         }
         let v = v_rms.in_unit(volt).abs();
         let dbv = checked_log10_scaled(20.0, v)?;
-        let out = dbv - 10.0 * r.log10() + 30.0;
+        let out = dbv - 10.0 * Elementary::log10(r) + 30.0;
         out.is_finite()
             .then_some(Self(out))
             .ok_or(LogError::Overflow)
@@ -190,7 +190,7 @@ impl Dbm {
     #[inline]
     pub fn to_rms_voltage(self, impedance: Resistance) -> Voltage {
         let r = impedance.in_unit(ohm);
-        (10.0_f64.powf((self.0 - 30.0) / 20.0) * r.sqrt()) * volt
+        (Elementary::powf(10.0_f64, (self.0 - 30.0) / 20.0) * Elementary::sqrt(r)) * volt
     }
 
     /// Checked conversion to RMS [`Voltage`] across positive `impedance`.
@@ -207,7 +207,7 @@ impl Dbm {
             return Err(LogError::InvalidImpedance);
         }
         let root_p = checked_pow10((self.0 - 30.0) / 20.0)?;
-        let v = root_p * r.sqrt();
+        let v = root_p * Elementary::sqrt(r);
         if !v.is_finite() || v == 0.0 {
             return Err(LogError::Overflow);
         }
@@ -223,12 +223,7 @@ impl Dbm {
     /// Uncorrelated power sum over a slice of `dBm` levels without overflow.
     /// Returns `-∞ dBm` for an empty slice.
     pub fn power_sum_slice(levels: &[Self]) -> Self {
-        // SAFETY-free: map via iterator into a tiny helper without unsafe casts.
-        if levels.is_empty() {
-            return Self(f64::NEG_INFINITY);
-        }
-        let raw: Vec<f64> = levels.iter().map(|l| l.0).collect();
-        Self(log10_power_sum_slice(&raw))
+        Self(log10_power_sum_slice(levels, |l| l.0))
     }
 }
 
@@ -250,7 +245,7 @@ impl Dbw {
     /// Convert a physical [`Power`] to `dBW`: `10 * log10(P / 1 W)`.
     #[inline]
     pub fn from_power(power: Power) -> Self {
-        Self(10.0 * power.in_unit(watt).log10())
+        Self(10.0 * Elementary::log10(power.in_unit(watt)))
     }
 
     /// Checked conversion from a finite positive [`Power`] to `dBW`.
@@ -267,7 +262,7 @@ impl Dbw {
     /// Convert `dBW` to a physical [`Power`]: `10^(dBW / 10) * 1 W`.
     #[inline]
     pub fn to_power(self) -> Power {
-        10.0_f64.powf(self.0 / 10.0) * watt
+        Elementary::powf(10.0_f64, self.0 / 10.0) * watt
     }
 
     /// Checked conversion from `dBW` to a finite, nonzero [`Power`].
@@ -304,7 +299,7 @@ impl Dbv {
     /// Convert an RMS [`Voltage`] to `dBV`: `20 * log10(|V| / 1 V)`.
     #[inline]
     pub fn from_voltage(v: Voltage) -> Self {
-        Self(20.0 * v.in_unit(volt).abs().log10())
+        Self(20.0 * Elementary::log10(v.in_unit(volt).abs()))
     }
 
     /// Checked conversion from a finite nonzero [`Voltage`] to `dBV`.
@@ -321,7 +316,7 @@ impl Dbv {
     /// Convert `dBV` to an RMS [`Voltage`]: `10^(dBV / 20) * 1 V`.
     #[inline]
     pub fn to_voltage(self) -> Voltage {
-        10.0_f64.powf(self.0 / 20.0) * volt
+        Elementary::powf(10.0_f64, self.0 / 20.0) * volt
     }
 
     /// Checked conversion from `dBV` to a finite nonzero [`Voltage`].
@@ -350,33 +345,33 @@ impl Dbv {
     /// Convert from [`Dbu`] (`0 dBu ≈ -2.2185 dBV`).
     #[inline]
     pub fn from_dbu(dbu: Dbu) -> Self {
-        Self(dbu.0 + 20.0 * DBU_REF_VOLT.log10())
+        Self(dbu.0 + 20.0 * Elementary::log10(DBU_REF_VOLT))
     }
 
     /// Convert to [`Dbu`] (`0 dBV ≈ +2.2185 dBu`).
     #[inline]
     pub fn to_dbu(self) -> Dbu {
-        Dbu(self.0 - 20.0 * DBU_REF_VOLT.log10())
+        Dbu(self.0 - 20.0 * Elementary::log10(DBU_REF_VOLT))
     }
 
     /// Convert `dBV` across `impedance` into `dBm`.
     #[inline]
     pub fn to_dbm(self, impedance: Resistance) -> Dbm {
-        Dbm(self.0 - 10.0 * impedance.in_unit(ohm).log10() + 30.0)
+        Dbm(self.0 - 10.0 * Elementary::log10(impedance.in_unit(ohm)) + 30.0)
     }
 
     /// Convert `dBm` across `impedance` into `dBV`.
     #[inline]
     pub fn from_dbm(dbm: Dbm, impedance: Resistance) -> Self {
-        Self(dbm.0 + 10.0 * impedance.in_unit(ohm).log10() - 30.0)
+        Self(dbm.0 + 10.0 * Elementary::log10(impedance.in_unit(ohm)) - 30.0)
     }
 
     /// Magnitude in `dBV` of a complex phasor [`Voltage`].
     #[cfg(feature = "linear")]
     #[inline]
     pub fn from_complex_voltage(z: thaum::Complex<Voltage>) -> Self {
-        let mag = z.re.in_unit(volt).hypot(z.im.in_unit(volt));
-        Self(20.0 * mag.log10())
+        let mag = broomstick_core::Float::hypot(z.re.in_unit(volt), z.im.in_unit(volt));
+        Self(20.0 * Elementary::log10(mag))
     }
 }
 
@@ -412,7 +407,7 @@ impl Dbuv {
     /// Convert an RMS [`Voltage`] to `dBuV`: `20 * log10(|V| / 1 µV)`.
     #[inline]
     pub fn from_voltage(v: Voltage) -> Self {
-        Self(20.0 * v.in_unit(volt).abs().log10() + 120.0)
+        Self(20.0 * Elementary::log10(v.in_unit(volt).abs()) + 120.0)
     }
 
     /// Checked conversion from a finite nonzero [`Voltage`] to `dBuV`.
@@ -429,7 +424,7 @@ impl Dbuv {
     /// Convert `dBuV` to an RMS [`Voltage`]: `10^((dBuV - 120) / 20) * 1 V`.
     #[inline]
     pub fn to_voltage(self) -> Voltage {
-        10.0_f64.powf((self.0 - 120.0) / 20.0) * volt
+        Elementary::powf(10.0_f64, (self.0 - 120.0) / 20.0) * volt
     }
 
     /// Checked conversion from `dBuV` to a finite nonzero [`Voltage`].
@@ -460,7 +455,7 @@ impl Dbu {
     /// Convert an RMS [`Voltage`] to `dBu`: `20 * log10(|V| / √0.6 V)`.
     #[inline]
     pub fn from_voltage(v: Voltage) -> Self {
-        Self(20.0 * (v.in_unit(volt).abs() / DBU_REF_VOLT).log10())
+        Self(20.0 * Elementary::log10(v.in_unit(volt).abs() / DBU_REF_VOLT))
     }
 
     /// Checked conversion from a finite nonzero [`Voltage`] to `dBu`.
@@ -478,7 +473,7 @@ impl Dbu {
     /// Convert `dBu` to an RMS [`Voltage`].
     #[inline]
     pub fn to_voltage(self) -> Voltage {
-        (10.0_f64.powf(self.0 / 20.0) * DBU_REF_VOLT) * volt
+        (Elementary::powf(10.0_f64, self.0 / 20.0) * DBU_REF_VOLT) * volt
     }
 
     /// Checked conversion from `dBu` to a finite nonzero [`Voltage`].
@@ -513,7 +508,7 @@ impl Dbfs {
     /// Construct from a linear full-scale amplitude ratio: `20 * log10(|ratio|)`.
     #[inline]
     pub fn from_amplitude_ratio(ratio: f64) -> Self {
-        Self(20.0 * ratio.abs().log10())
+        Self(20.0 * Elementary::log10(ratio.abs()))
     }
 
     /// Checked conversion from a linear full-scale amplitude ratio to `dBFS`.
@@ -530,7 +525,7 @@ impl Dbfs {
     /// Construct from a linear full-scale power ratio: `10 * log10(ratio)`.
     #[inline]
     pub fn from_power_ratio(ratio: f64) -> Self {
-        Self(10.0 * ratio.log10())
+        Self(10.0 * Elementary::log10(ratio))
     }
 
     /// Checked conversion from a linear full-scale power ratio to `dBFS`.
@@ -547,7 +542,7 @@ impl Dbfs {
     /// Convert back to a linear full-scale amplitude ratio: `10^(dBFS / 20)`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 20.0)
+        Elementary::powf(10.0_f64, self.0 / 20.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear full-scale amplitude ratio.
@@ -564,7 +559,7 @@ impl Dbfs {
     /// Convert back to a linear full-scale power ratio: `10^(dBFS / 10)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 10.0)
+        Elementary::powf(10.0_f64, self.0 / 10.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear full-scale power ratio.
@@ -589,7 +584,7 @@ impl DbOhm {
     /// Convert a [`Resistance`] (or transimpedance magnitude) to `dBΩ`: `20 * log10(|R| / 1 Ω)`.
     #[inline]
     pub fn from_resistance(r: Resistance) -> Self {
-        Self(20.0 * r.in_unit(ohm).abs().log10())
+        Self(20.0 * Elementary::log10(r.in_unit(ohm).abs()))
     }
 
     /// Checked conversion from a finite positive [`Resistance`] to `dBΩ`.
@@ -606,7 +601,7 @@ impl DbOhm {
     /// Convert `dBΩ` to [`Resistance`]: `10^(dBΩ / 20) * 1 Ω`.
     #[inline]
     pub fn to_resistance(self) -> Resistance {
-        10.0_f64.powf(self.0 / 20.0) * ohm
+        Elementary::powf(10.0_f64, self.0 / 20.0) * ohm
     }
 
     /// Checked conversion from `dBΩ` to a finite nonzero [`Resistance`].
@@ -624,8 +619,8 @@ impl DbOhm {
     #[cfg(feature = "linear")]
     #[inline]
     pub fn from_complex_impedance(z: thaum::Complex<Resistance>) -> Self {
-        let mag = z.re.in_unit(ohm).hypot(z.im.in_unit(ohm));
-        Self(20.0 * mag.log10())
+        let mag = broomstick_core::Float::hypot(z.re.in_unit(ohm), z.im.in_unit(ohm));
+        Self(20.0 * Elementary::log10(mag))
     }
 }
 
@@ -633,7 +628,7 @@ impl Dbc {
     /// Construct from a linear amplitude ratio relative to carrier: `20 * log10(|V_spur / V_carrier|)`.
     #[inline]
     pub fn from_amplitude_ratio(ratio: f64) -> Self {
-        Self(20.0 * ratio.abs().log10())
+        Self(20.0 * Elementary::log10(ratio.abs()))
     }
 
     /// Checked conversion from a linear carrier-relative amplitude ratio to `dBc`.
@@ -650,7 +645,7 @@ impl Dbc {
     /// Construct from a linear power ratio relative to carrier: `10 * log10(P_spur / P_carrier)`.
     #[inline]
     pub fn from_power_ratio(ratio: f64) -> Self {
-        Self(10.0 * ratio.log10())
+        Self(10.0 * Elementary::log10(ratio))
     }
 
     /// Checked conversion from a linear carrier-relative power ratio to `dBc`.
@@ -667,7 +662,7 @@ impl Dbc {
     /// Convert back to a linear amplitude ratio relative to carrier: `10^(dBc / 20)`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 20.0)
+        Elementary::powf(10.0_f64, self.0 / 20.0)
     }
 
     /// Checked conversion to a finite, non-underflowing carrier-relative amplitude ratio.
@@ -684,7 +679,7 @@ impl Dbc {
     /// Convert back to a linear power ratio relative to carrier: `10^(dBc / 10)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
-        10.0_f64.powf(self.0 / 10.0)
+        Elementary::powf(10.0_f64, self.0 / 10.0)
     }
 
     /// Checked conversion to a finite, non-underflowing carrier-relative power ratio.
@@ -709,7 +704,7 @@ impl DbcPerHz {
     /// Construct from a linear SSB noise-to-carrier power density (1/Hz): `10 * log10(L_lin)`.
     #[inline]
     pub fn from_power_ratio_per_hz(ratio_per_hz: f64) -> Self {
-        Self(10.0 * ratio_per_hz.log10())
+        Self(10.0 * Elementary::log10(ratio_per_hz))
     }
 
     /// Checked conversion from a linear SSB noise-to-carrier power density (`1/Hz`) to `dBc/Hz`.
@@ -726,7 +721,7 @@ impl DbcPerHz {
     /// Convert back to a linear SSB noise-to-carrier power density (1/Hz): `10^(L / 10)`.
     #[inline]
     pub fn to_power_ratio_per_hz(self) -> f64 {
-        10.0_f64.powf(self.0 / 10.0)
+        Elementary::powf(10.0_f64, self.0 / 10.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear SSB noise-to-carrier power density (`1/Hz`).
@@ -745,7 +740,7 @@ impl DbmPerHz {
     /// Construct from linear power spectral density in `W/Hz`: `10 * log10(S_W_per_Hz) + 30`.
     #[inline]
     pub fn from_w_per_hz(w_per_hz: f64) -> Self {
-        Self(10.0 * w_per_hz.log10() + 30.0)
+        Self(10.0 * Elementary::log10(w_per_hz) + 30.0)
     }
 
     /// Checked conversion from linear power spectral density in `W/Hz` to `dBm/Hz`.
@@ -765,7 +760,7 @@ impl DbmPerHz {
     /// Convert to linear power spectral density in `W/Hz`.
     #[inline]
     pub fn to_w_per_hz(self) -> f64 {
-        10.0_f64.powf((self.0 - 30.0) / 10.0)
+        Elementary::powf(10.0_f64, (self.0 - 30.0) / 10.0)
     }
 
     /// Checked conversion to a finite, non-underflowing linear power spectral density in `W/Hz`.
@@ -782,7 +777,7 @@ impl DbmPerHz {
     /// Integrate a flat PSD over equivalent noise bandwidth `B`: `PSD + 10 * log10(B)`.
     #[inline]
     pub fn integrated_power(self, bandwidth: Frequency) -> Dbm {
-        Dbm(self.0 + 10.0 * bandwidth.in_unit(hertz).log10())
+        Dbm(self.0 + 10.0 * Elementary::log10(bandwidth.in_unit(hertz)))
     }
 
     /// Checked integration of a flat PSD over positive bandwidth `B`.
@@ -855,7 +850,7 @@ impl NoiseFigure {
     /// Construct from linear noise factor `F` (`NF = 10 log10(F)`).
     #[inline]
     pub fn from_noise_factor(factor: f64) -> Self {
-        Self(10.0 * factor.log10())
+        Self(10.0 * Elementary::log10(factor))
     }
 
     /// Checked construction from linear noise factor `F >= 1.0`.
@@ -868,13 +863,13 @@ impl NoiseFigure {
         if !factor.is_finite() || factor < 1.0 {
             return Err(LogError::InvalidNoiseFactor);
         }
-        Ok(Self(10.0 * factor.log10()))
+        Ok(Self(10.0 * Elementary::log10(factor)))
     }
 
     /// Linear noise factor `F = 10^(NF / 10)`.
     #[inline]
     pub fn to_noise_factor(self) -> f64 {
-        10.0_f64.powf(self.0 / 10.0)
+        Elementary::powf(10.0_f64, self.0 / 10.0)
     }
 
     /// Equivalent input noise temperature `T_e = T_0 (F - 1)` at reference temperature `t0` (typically 290 K).
@@ -929,7 +924,7 @@ impl Neper {
     /// Construct from linear amplitude ratio: `ln(|ratio|)`.
     #[inline]
     pub fn from_amplitude_ratio(ratio: f64) -> Self {
-        Self(ratio.abs().ln())
+        Self(Elementary::ln(ratio.abs()))
     }
 
     /// Checked conversion from a positive finite linear amplitude ratio to [`Neper`].
@@ -942,25 +937,25 @@ impl Neper {
         if !ratio.is_finite() || ratio <= 0.0 {
             return Err(LogError::NonPositiveInput);
         }
-        Ok(Self(ratio.ln()))
+        Ok(Self(Elementary::ln(ratio)))
     }
 
     /// Construct from linear power ratio: `0.5 * ln(ratio)`.
     #[inline]
     pub fn from_power_ratio(ratio: f64) -> Self {
-        Self(0.5 * ratio.ln())
+        Self(0.5 * Elementary::ln(ratio))
     }
 
     /// Convert back to a linear amplitude ratio: `e^Np`.
     #[inline]
     pub fn to_amplitude_ratio(self) -> f64 {
-        self.0.exp()
+        Elementary::exp(self.0)
     }
 
     /// Convert back to a linear power ratio: `e^(2 Np)`.
     #[inline]
     pub fn to_power_ratio(self) -> f64 {
-        (2.0 * self.0).exp()
+        Elementary::exp(2.0 * self.0)
     }
 
     /// Convert from [`Decibel`] (`1 Np = 20 / ln(10) dB`).
@@ -994,13 +989,13 @@ impl Octave {
     /// Number of octaves between frequencies `f1` and `f2`: `log2(f2 / f1)`.
     #[inline]
     pub fn from_frequencies(f1: Frequency, f2: Frequency) -> Self {
-        Self((f2.in_unit(hertz) / f1.in_unit(hertz)).log2())
+        Self(Elementary::log2(f2.in_unit(hertz) / f1.in_unit(hertz)))
     }
 
     /// Construct from a linear frequency ratio: `log2(ratio)`.
     #[inline]
     pub fn from_frequency_ratio(ratio: f64) -> Self {
-        Self(ratio.log2())
+        Self(Elementary::log2(ratio))
     }
 
     /// Checked conversion from a positive finite frequency ratio to [`Octave`].
@@ -1013,13 +1008,13 @@ impl Octave {
         if !ratio.is_finite() || ratio <= 0.0 {
             return Err(LogError::NonPositiveInput);
         }
-        Ok(Self(ratio.log2()))
+        Ok(Self(Elementary::log2(ratio)))
     }
 
     /// Convert back to a linear frequency ratio: `2^oct`.
     #[inline]
     pub fn to_frequency_ratio(self) -> f64 {
-        self.0.exp2()
+        Elementary::exp2(self.0)
     }
 
     /// Convert to [`Decade`] (`1 dec = log2(10) oct`).
@@ -1033,13 +1028,13 @@ impl Decade {
     /// Number of decades between frequencies `f1` and `f2`: `log10(f2 / f1)`.
     #[inline]
     pub fn from_frequencies(f1: Frequency, f2: Frequency) -> Self {
-        Self((f2.in_unit(hertz) / f1.in_unit(hertz)).log10())
+        Self(Elementary::log10(f2.in_unit(hertz) / f1.in_unit(hertz)))
     }
 
     /// Construct from a linear frequency ratio: `log10(ratio)`.
     #[inline]
     pub fn from_frequency_ratio(ratio: f64) -> Self {
-        Self(ratio.log10())
+        Self(Elementary::log10(ratio))
     }
 
     /// Checked conversion from a positive finite frequency ratio to [`Decade`].
@@ -1056,7 +1051,7 @@ impl Decade {
     /// Convert back to a linear frequency ratio: `10^dec`.
     #[inline]
     pub fn to_frequency_ratio(self) -> f64 {
-        10.0_f64.powf(self.0)
+        Elementary::powf(10.0_f64, self.0)
     }
 
     /// Convert to [`Octave`] (`1 dec = log2(10) oct`).

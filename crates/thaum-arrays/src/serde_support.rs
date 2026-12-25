@@ -1,8 +1,9 @@
 //! Runtime owners use component Serde implementations without erasing units.
 use crate::{DynamicMatrix, DynamicVector, MatrixView, SharedMatrix, SharedVector};
+use alloc::vec::Vec;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-impl<Q: Serialize, B: std::ops::Deref> Serialize for DynamicVector<Q, B>
+impl<Q: Serialize, B: core::ops::Deref> Serialize for DynamicVector<Q, B>
 where
     B::Target: AsRef<[Q]>,
 {
@@ -17,7 +18,7 @@ impl<'de, Q: Deserialize<'de>> Deserialize<'de> for DynamicVector<Q> {
     }
 }
 
-impl<Q: Serialize, B: std::ops::Deref> Serialize for DynamicMatrix<Q, B>
+impl<Q: Serialize, B: core::ops::Deref> Serialize for DynamicMatrix<Q, B>
 where
     B::Target: AsRef<[Q]>,
 {

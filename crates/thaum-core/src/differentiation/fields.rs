@@ -64,7 +64,7 @@ impl<V: Coordinate + DifferentiableSpace, const N: usize, F> DifferentiableSpace
     fn seed(self, direction: Self) -> Self::Seeded {
         let values = self.into_array();
         let directions = direction.into_array();
-        Vector::from_framed_array(std::array::from_fn(|i| values[i].seed(directions[i])))
+        Vector::from_framed_array(core::array::from_fn(|i| values[i].seed(directions[i])))
     }
 }
 

@@ -27,11 +27,11 @@ where
     }
 }
 
-impl<S: QuantitySpace> std::fmt::Debug for SpaceTolerance<S>
+impl<S: QuantitySpace> core::fmt::Debug for SpaceTolerance<S>
 where
     S::Scalar: RealScalar,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut absolute = S::splat(0.0_f64);
         for (target, value) in absolute.as_mut().iter_mut().zip(self.absolute.as_ref()) {
             *target = value.to_f64();

@@ -1,6 +1,6 @@
 use crate::Zero;
 use crate::{Coordinate, QuantitySpace, SolveError, SpaceField, SpaceValue};
-use std::ops::Mul;
+use core::ops::Mul;
 
 /// Relationship between a coordinate type and its time derivative.
 /// The catalog supplies the relationship even for primitive scalar inputs.
@@ -15,16 +15,16 @@ type Rate<D, T> = <D as RateOf<T>>::Rate;
 /// before being stored as canonical SI numbers in fixed-size arrays.
 ///
 pub struct LinearMap<From: QuantitySpace, To: QuantitySpace<Scalar = From::Scalar>, D = ()> {
-    rates: std::marker::PhantomData<fn() -> D>,
+    rates: core::marker::PhantomData<fn() -> D>,
     rows: To::Array<From::Array<From::Scalar>>,
 }
 
-impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> std::fmt::Debug
+impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> core::fmt::Debug
     for LinearMap<A, B, D>
 where
-    A::Scalar: std::fmt::Debug,
+    A::Scalar: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_list()
             .entries(self.rows.as_ref().iter().map(AsRef::as_ref))
             .finish()
@@ -43,12 +43,12 @@ pub struct LinearMapBuilder<From: QuantitySpace, To: QuantitySpace<Scalar = From
     map: LinearMap<From, To, D>,
 }
 
-impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> std::fmt::Debug
+impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> core::fmt::Debug
     for LinearMapBuilder<A, B, D>
 where
-    A::Scalar: std::fmt::Debug,
+    A::Scalar: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LinearMapBuilder")
             .field("map", &self.map)
             .finish()
@@ -71,7 +71,7 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMap<A, B, 
     pub fn from_si_rows(rows: B::Array<A::Array<A::Scalar>>) -> Self {
         Self {
             rows,
-            rates: std::marker::PhantomData,
+            rates: core::marker::PhantomData,
         }
     }
 
@@ -84,7 +84,7 @@ impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>, D> LinearMap<A, B, 
     pub fn builder() -> LinearMapBuilder<A, B, D> {
         LinearMapBuilder {
             map: Self {
-                rates: std::marker::PhantomData,
+                rates: core::marker::PhantomData,
                 rows: B::splat(A::splat(A::Scalar::zero())),
             },
         }
@@ -329,10 +329,10 @@ pub struct LinearMapFactorization<A: QuantitySpace, B: QuantitySpace<Scalar = A:
     factorization: SpaceLu<A, B>,
 }
 
-impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> std::fmt::Debug
+impl<A: QuantitySpace, B: QuantitySpace<Scalar = A::Scalar>> core::fmt::Debug
     for LinearMapFactorization<A, B>
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LinearMapFactorization")
             .field("dimension", &A::DIMENSION)
             .finish_non_exhaustive()

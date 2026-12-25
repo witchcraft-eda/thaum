@@ -1,9 +1,7 @@
 //! Checked operations shared by ordinary and differentiable quantity families.
 
 use super::DifferentiationError as Error;
-use crate::Magnitude;
-
-use crate::{Coordinate, Number};
+use crate::{Coordinate, Elementary, Magnitude, Number};
 
 /// Trigonometry supported by ordinary angles and typed dual angles.
 pub trait Trig {
@@ -340,25 +338,25 @@ macro_rules! real_functions {
                 if self < 0.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.sqrt())
+                Ok(Elementary::sqrt(self))
             }
         }
         impl RealFunctions for $scalar {
             fn try_exp(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.exp();
+                let value = Elementary::exp(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_exp2(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.exp2();
+                let value = Elementary::exp2(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_exp_m1(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.exp_m1();
+                let value = Elementary::exp_m1(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
@@ -367,39 +365,39 @@ macro_rules! real_functions {
                 if self <= 0.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.ln())
+                Ok(Elementary::ln(self))
             }
             fn try_ln_1p(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
                 if self <= -1.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.ln_1p())
+                Ok(Elementary::ln_1p(self))
             }
             fn try_log2(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
                 if self <= 0.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.log2())
+                Ok(Elementary::log2(self))
             }
             fn try_log10(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
                 if self <= 0.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.log10())
+                Ok(Elementary::log10(self))
             }
             fn try_cbrt(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.cbrt())
+                Ok(Elementary::cbrt(self))
             }
             fn try_powi(self, exponent: i32) -> Result<Self, Error> {
                 super::finite(&[self])?;
                 if exponent < 0 && self == 0.0 {
                     return Err(Error::OutsideDomain);
                 }
-                let value = broomstick_core::Elementary::powi(self, exponent);
+                let value = Elementary::powi(self, exponent);
                 super::finite(&[value])?;
                 Ok(value)
             }
@@ -408,75 +406,75 @@ macro_rules! real_functions {
                 if self < 0.0 || (self == 0.0 && exponent < 0.0) {
                     return Err(Error::OutsideDomain);
                 }
-                let value = self.powf(exponent);
+                let value = Elementary::powf(self, exponent);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_sin(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.sin())
+                Ok(Elementary::sin(self))
             }
             fn try_cos(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.cos())
+                Ok(Elementary::cos(self))
             }
             fn try_tan(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.tan();
+                let value = Elementary::tan(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_asin(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                if self.abs() > 1.0 {
+                if Magnitude::abs(self) > 1.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.asin())
+                Ok(Elementary::asin(self))
             }
             fn try_acos(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                if self.abs() > 1.0 {
+                if Magnitude::abs(self) > 1.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.acos())
+                Ok(Elementary::acos(self))
             }
             fn try_atan(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.atan())
+                Ok(Elementary::atan(self))
             }
             fn try_sinh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.sinh();
+                let value = Elementary::sinh(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_cosh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                let value = self.cosh();
+                let value = Elementary::cosh(self);
                 super::finite(&[value])?;
                 Ok(value)
             }
             fn try_tanh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.tanh())
+                Ok(Elementary::tanh(self))
             }
             fn try_asinh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                Ok(self.asinh())
+                Ok(Elementary::asinh(self))
             }
             fn try_acosh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
                 if self < 1.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.acosh())
+                Ok(Elementary::acosh(self))
             }
             fn try_atanh(self) -> Result<Self, Error> {
                 super::finite(&[self])?;
-                if self.abs() >= 1.0 {
+                if Magnitude::abs(self) >= 1.0 {
                     return Err(Error::OutsideDomain);
                 }
-                Ok(self.atanh())
+                Ok(Elementary::atanh(self))
             }
         }
     };

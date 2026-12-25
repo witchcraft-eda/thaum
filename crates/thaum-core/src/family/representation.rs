@@ -3,6 +3,9 @@
 use crate::{Coordinate, NumberRepresentation, RealScalar};
 #[cfg(feature = "autodiff")]
 use crate::{Number, differentiation::Dual};
+#[cfg(feature = "autodiff")]
+use broomstick_core::{Arithmetic, Magnitude};
+use broomstick_core::{Elementary, Float};
 
 #[doc(hidden)]
 pub trait RepresentationValue: Copy {
@@ -79,16 +82,16 @@ macro_rules! real {
     ($s:ty) => {
         impl RealArithmetic for $s {
             fn sqrt(self) -> Self {
-                self.sqrt()
+                Elementary::sqrt(self)
             }
             fn sin_cos(self) -> (Self, Self) {
-                self.sin_cos()
+                Elementary::sin_cos(self)
             }
             fn atan2(self, x: Self) -> Self {
-                self.atan2(x)
+                Float::atan2(self, x)
             }
             fn norm<const N: usize>(scaled: [Self; N]) -> Self {
-                scaled.into_iter().fold(0.0, Self::hypot)
+                scaled.into_iter().fold(0.0, Float::hypot)
             }
 
             fn sum_products<const T: usize, const F: usize>(terms: [[Self; F]; T]) -> Self {
@@ -112,26 +115,26 @@ macro_rules! real {
                 let value = self.value / norm.value;
                 // The separate derivatives divided by a small norm can both
                 // overflow even when the derivative of their ratio is finite.
-                let tangent = (-value).mul_add(norm.tangent, self.tangent) / norm.value;
+                let tangent = Arithmetic::mul_add(-value, norm.tangent, self.tangent) / norm.value;
                 Self::new(value, tangent)
             }
             fn sqrt(self) -> Self {
-                let root = self.value.sqrt();
+                let root = Elementary::sqrt(self.value);
                 Self::new(root, self.tangent / (2.0 * root))
             }
             fn sin_cos(self) -> (Self, Self) {
-                let (sin, cos) = self.value.sin_cos();
+                let (sin, cos) = Elementary::sin_cos(self.value);
                 (
                     Self::new(sin, cos * self.tangent),
                     Self::new(cos, -sin * self.tangent),
                 )
             }
             fn atan2(self, x: Self) -> Self {
-                let scale = x.value.abs().max(self.value.abs());
+                let scale = Magnitude::abs(x.value).max(Magnitude::abs(self.value));
                 let a = x.value / scale;
                 let b = self.value / scale;
                 Self::new(
-                    self.value.atan2(x.value),
+                    Float::atan2(self.value, x.value),
                     (a * (self.tangent / scale) - b * (x.tangent / scale)) / (a * a + b * b),
                 )
             }
@@ -149,7 +152,7 @@ macro_rules! real {
                 let tangent = broomstick_sum::sum_products(terms.into_iter().flat_map(|term| {
                     (0..F).filter_map(move |seed| {
                         (term[seed].tangent != 0.0).then(|| {
-                            std::array::from_fn::<_, F, _>(|i| {
+                            core::array::from_fn::<_, F, _>(|i| {
                                 if i == seed {
                                     term[i].tangent
                                 } else {

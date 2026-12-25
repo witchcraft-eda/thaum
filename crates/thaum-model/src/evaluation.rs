@@ -1,5 +1,5 @@
 //! Common failure and acceptance semantics for physical models.
-use std::fmt;
+use core::fmt;
 
 /// A domain failure may be resolved by shortening a trial. Fatal failures
 /// (configuration, unavailable data) stop evaluation immediately.
@@ -43,10 +43,10 @@ impl<E: fmt::Display, S: fmt::Display> fmt::Display for StepError<E, S> {
         }
     }
 }
-impl<E: std::error::Error + 'static, S: std::error::Error + 'static> std::error::Error
+impl<E: core::error::Error + 'static, S: core::error::Error + 'static> core::error::Error
     for StepError<E, S>
 {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Model {
                 cause: EvaluationError::Retryable(e) | EvaluationError::Fatal(e),
@@ -56,7 +56,7 @@ impl<E: std::error::Error + 'static, S: std::error::Error + 'static> std::error:
         }
     }
 }
-impl<S> StepError<std::convert::Infallible, S> {
+impl<S> StepError<core::convert::Infallible, S> {
     /// Unwrap the solver error when the model cannot fail.
     pub fn into_solver(self) -> S {
         match self {

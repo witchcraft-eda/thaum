@@ -2,7 +2,7 @@ use super::Matrix;
 use crate::Zero;
 use crate::{Accumulable, SumAlgorithm};
 use crate::{Vector, VectorFactor};
-use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 impl<Q: Zero, const R: usize, const C: usize> Zero for Matrix<Q, R, C> {
     const ZERO: Self = Self::from_array([const { [const { Q::ZERO }; C] }; R]);
@@ -95,7 +95,7 @@ where
 
     #[inline]
     fn mul(self, rhs: Vector<T, C>) -> Self::Output {
-        Vector::from_array(std::array::from_fn(|r| {
+        Vector::from_array(core::array::from_fn(|r| {
             (0..C).fold(Q::Output::zero(), |sum, k| sum + self.rows[r][k] * rhs[k])
         }))
     }
@@ -110,8 +110,8 @@ where
 
     #[inline]
     fn mul(self, rhs: Matrix<T, K, C>) -> Self::Output {
-        Matrix::from_array(std::array::from_fn(|r| {
-            std::array::from_fn(|c| {
+        Matrix::from_array(core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
                 (0..K).fold(Q::Output::zero(), |sum, k| {
                     sum + self.rows[r][k] * rhs.rows[k][c]
                 })

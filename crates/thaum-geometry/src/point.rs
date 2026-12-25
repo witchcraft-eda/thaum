@@ -1,5 +1,5 @@
 use super::{Common, FamilyScalar, LiftFrom, Merge, kinds};
-use std::ops::{Add, AddAssign, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Sub, SubAssign};
 use thaum::family::lift;
 use thaum::{
     Vector,
@@ -20,11 +20,11 @@ impl<F, Q: FamilyTypes> Clone for Point3<F, Q> {
         *self
     }
 }
-impl<F, Q: FamilyTypes> std::fmt::Debug for Point3<F, Q>
+impl<F, Q: FamilyTypes> core::fmt::Debug for Point3<F, Q>
 where
-    Q::Length: std::fmt::Debug,
+    Q::Length: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("Point3").field(&self.coordinates).finish()
     }
 }

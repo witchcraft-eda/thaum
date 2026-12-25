@@ -16,10 +16,15 @@ all-features = true
 [lints]
 workspace = true
 
+[features]
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "thiserror/std"]
+
 [dependencies]
 broomstick-differentiation.workspace = true
-thiserror.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["autodiff"] }
+thiserror = { version = "2", default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "autodiff"] }
 
 [[bench]]
 name = "reductions"

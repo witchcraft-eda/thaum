@@ -17,23 +17,34 @@ all-features = true
 workspace = true
 
 [features]
-default = []
+default = ["std"]
+alloc = ["thaum/alloc", "thaum-signals/alloc", "thaum-simd/alloc", "thaum-tables?/alloc"]
+std = [
+    "alloc",
+    "thaum/std",
+    "thaum-signals/std",
+    "thaum-simd/std",
+    "thaum-tables?/std",
+    "thiserror/std",
+    "broomstick-core/std",
+    "broomstick-sum/std",
+]
 tables = ["dep:thaum-tables"]
-serde = ["dep:serde", "thaum/serde", "thaum-signals/serde"]
+serde = ["alloc", "dep:serde", "thaum/serde", "thaum-signals/serde"]
 
 [dependencies]
-broomstick-core.workspace = true
-broomstick-differentiation.workspace = true
-thiserror.workspace = true
-broomstick-interpolation.workspace = true
-broomstick-quadrature.workspace = true
-thaum-tables = { workspace = true, optional = true }
-broomstick-sum.workspace = true
-broomstick-simd.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["views"] }
-thaum-signals.workspace = true
+broomstick-core = { workspace = true, default-features = false }
+broomstick-differentiation = { workspace = true, default-features = false }
+thiserror = { workspace = true, default-features = false }
+broomstick-interpolation = { workspace = true, default-features = false }
+broomstick-quadrature = { workspace = true, default-features = false }
+thaum-tables = { workspace = true, default-features = false, optional = true }
+broomstick-sum = { workspace = true, default-features = false }
+broomstick-simd = { workspace = true, default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "views"] }
+thaum-signals = { workspace = true, default-features = false }
 thaum-simd = { path = "../thaum-simd", version = "0.1.0", default-features = false }
-serde = { workspace = true, optional = true, features = ["derive"] }
+serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 
 [dev-dependencies]
 serde_json.workspace = true

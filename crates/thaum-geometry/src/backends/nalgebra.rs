@@ -11,7 +11,7 @@
 use ::nalgebra::{
     Isometry3, Point3 as RawPoint3, Quaternion, Translation3, UnitQuaternion, Vector3 as RawVector3,
 };
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use crate::{Point3, RigidTransform3};
 use thaum::{Coordinate, Vector, Vector3};
@@ -24,8 +24,8 @@ pub struct NalgebraRigidTransform3<A, B> {
     frames: PhantomData<fn(A) -> B>,
 }
 
-impl<A, B> std::fmt::Debug for NalgebraRigidTransform3<A, B> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<A, B> core::fmt::Debug for NalgebraRigidTransform3<A, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("NalgebraRigidTransform3")
             .field("raw", &self.raw)
             .finish()

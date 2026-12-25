@@ -4,7 +4,7 @@ use super::{
     representation::check_vector,
 };
 use crate::quaternion;
-use std::{marker::PhantomData, ops::Mul};
+use core::{marker::PhantomData, ops::Mul};
 use thaum::{
     RotationError, Vector,
     family::{self, ConstantRepresentation, FamilyTypes, RepresentationValue, lift},
@@ -450,11 +450,11 @@ impl<A, B, Q: OrdinaryGeometry> thaum::ToleranceValue<<Q::Scalar as thaum::Angle
     }
 }
 
-impl<A, B, Q: FamilyTypes> std::fmt::Debug for FrameRotation<A, B, Q>
+impl<A, B, Q: FamilyTypes> core::fmt::Debug for FrameRotation<A, B, Q>
 where
-    Q::Number: std::fmt::Debug,
+    Q::Number: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("FrameRotation")
             .field("quaternion", &self.quaternion)
             .finish()

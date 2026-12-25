@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 //! # Compile-time safety
@@ -30,6 +31,11 @@
 //! let _ = VoltageNoiseDensity::from_nv_per_rthz(1.0) + 1.0 * volt;
 //! ```
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod log;
 mod noise;

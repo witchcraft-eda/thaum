@@ -6,25 +6,22 @@
 //! (`dBc`), spectral densities (`dBc/Hz`, `dBm/Hz`), roll-off slopes (`dB/dec`),
 //! noise figures (`NF`), nepers (`Np`), octaves/decades, and linear quantities.
 
-use std::fmt;
-use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
-use std::str::FromStr;
+use broomstick_core::Elementary;
+use core::fmt;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 use thaum::f64::{
     Frequency, Power, Resistance, Temperature, TemperatureDifference, Voltage, delta_kelvin, hertz,
     ohm, volt, watt,
 };
 use thaum::format::normalize_zero;
-use thaum::{
-    FloatClassification, LocalValue, ParseQuantityError, Tolerance, ToleranceValue, UncertainValue,
-    Zero,
-};
+use thaum::{FloatClassification, LocalValue, Tolerance, ToleranceValue, UncertainValue, Zero};
 
 /// Reference RMS voltage for `0 dBu` (`1 mW` dissipated in `600 Ω`, i.e. `√0.6 V`).
 const DBU_REF_VOLT: f64 = 0.774_596_669_241_483_4;
 /// `20 / ln(10)`: decibels per neper.
-const DB_PER_NEPER: f64 = 20.0 / std::f64::consts::LN_10;
+const DB_PER_NEPER: f64 = 20.0 / core::f64::consts::LN_10;
 /// `log2(10)`: octaves per decade.
-const OCTAVES_PER_DECADE: f64 = std::f64::consts::LOG2_10;
+const OCTAVES_PER_DECADE: f64 = core::f64::consts::LOG2_10;
 
 /// Invalid inputs or range failures in checked logarithmic conversions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -50,7 +47,8 @@ fn checked_log10_scaled(scale: f64, positive: f64) -> Result<f64, LogError> {
     if !positive.is_finite() || positive <= 0.0 {
         return Err(LogError::NonPositiveInput);
     }
-    let out = scale * positive.log10();
+
+    let out = scale * Elementary::log10(positive);
     out.is_finite().then_some(out).ok_or(LogError::Overflow)
 }
 
@@ -58,10 +56,12 @@ fn checked_pow10(exponent: f64) -> Result<f64, LogError> {
     if !exponent.is_finite() {
         return Err(LogError::NonFinite);
     }
-    let out = 10.0_f64.powf(exponent);
+
+    let out = Elementary::powf(10.0_f64, exponent);
     if !out.is_finite() || out == 0.0 {
         return Err(LogError::Overflow);
     }
+
     Ok(out)
 }
 
@@ -69,23 +69,28 @@ fn log10_power_sum(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
     }
+
     let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
     if !hi.is_finite() {
         return hi;
     }
+
     if lo == f64::NEG_INFINITY {
         return hi;
     }
+
     let diff = (lo - hi) / 10.0;
-    hi + (10.0 / std::f64::consts::LN_10) * 10.0_f64.powf(diff).ln_1p()
+    hi + (10.0 / core::f64::consts::LN_10) * Elementary::ln_1p(Elementary::powf(10.0_f64, diff))
 }
 
-fn log10_power_sum_slice(values: &[f64]) -> f64 {
+fn log10_power_sum_slice<T>(values: &[T], get: impl Fn(&T) -> f64) -> f64 {
     if values.is_empty() {
         return f64::NEG_INFINITY;
     }
+
     let mut hi = f64::NEG_INFINITY;
-    for &v in values {
+    for item in values {
+        let v = get(item);
         if v.is_nan() {
             return f64::NAN;
         }
@@ -93,17 +98,21 @@ fn log10_power_sum_slice(values: &[f64]) -> f64 {
             hi = v;
         }
     }
+
     if !hi.is_finite() {
         return hi;
     }
+
     let mut sum = 0.0_f64;
-    for &v in values {
+    for item in values {
+        let v = get(item);
         if v == f64::NEG_INFINITY {
             continue;
         }
-        sum += 10.0_f64.powf((v - hi) / 10.0);
+        sum += Elementary::powf(10.0_f64, (v - hi) / 10.0);
     }
-    hi + 10.0 * sum.log10()
+
+    hi + 10.0 * Elementary::log10(sum)
 }
 
 /// A relative logarithmic ratio in decibels (`dB`).
@@ -535,4 +544,5 @@ impl_referenced_db_type!(DbmPerHz, "dBm/Hz", "power spectral density (dBm/Hz)");
 impl_referenced_db_type!(NoiseFigure, "dB", "noise figure (dB)");
 
 mod levels;
+#[cfg(feature = "alloc")]
 mod parse;

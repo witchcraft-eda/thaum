@@ -35,21 +35,21 @@ impl<R, D: NumberTangent> DualResult<D> for Number<R> {
 // These operations keep the full dual when a number scales a physical quantity.
 macro_rules! dual_arithmetic {
     ($trait:ident, $method:ident, $op:tt) => {
-        impl<F, E, V, D> std::ops::$trait<Dual<V, D>> for Number<Dual<F, E>>
+        impl<F, E, V, D> core::ops::$trait<Dual<V, D>> for Number<Dual<F, E>>
         where
-            Dual<F, E>: std::ops::$trait<Dual<V, D>>,
+            Dual<F, E>: core::ops::$trait<Dual<V, D>>,
         {
-            type Output = <Dual<F, E> as std::ops::$trait<Dual<V, D>>>::Output;
+            type Output = <Dual<F, E> as core::ops::$trait<Dual<V, D>>>::Output;
             fn $method(self, rhs: Dual<V, D>) -> Self::Output {
                 self.into_inner() $op rhs
             }
         }
 
-        impl<F, E, V, D> std::ops::$trait<Number<Dual<F, E>>> for Dual<V, D>
+        impl<F, E, V, D> core::ops::$trait<Number<Dual<F, E>>> for Dual<V, D>
         where
-            Dual<V, D>: std::ops::$trait<Dual<F, E>>,
+            Dual<V, D>: core::ops::$trait<Dual<F, E>>,
         {
-            type Output = <Dual<V, D> as std::ops::$trait<Dual<F, E>>>::Output;
+            type Output = <Dual<V, D> as core::ops::$trait<Dual<F, E>>>::Output;
             fn $method(self, rhs: Number<Dual<F, E>>) -> Self::Output {
                 self $op rhs.into_inner()
             }

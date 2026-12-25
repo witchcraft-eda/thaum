@@ -1,5 +1,7 @@
+use alloc::string::String;
+use core::{fmt, str::FromStr};
+
 use super::{Enclosure, EnclosureError, EnclosureValue, Endpoint};
-use std::{fmt, str::FromStr};
 
 impl<Q: EnclosureValue> Enclosure<Q> {
     /// Format the lower endpoint downward and the upper endpoint upward to
@@ -9,7 +11,7 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     ///
     /// Empty sets return `None`. Unbounded directions print as `-inf` or `inf`.
     /// Precision is capped at 1074 places, enough for every finite binary64 value.
-    /// Use [`ToString::to_string`] for the lossless interval encoding.
+    /// Use [`alloc::string::ToString::to_string`] for the lossless interval encoding.
     pub fn decimal_bounds(self, places: usize) -> Option<(String, String)> {
         self.inner.decimal_bounds(places)
     }

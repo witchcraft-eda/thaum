@@ -17,15 +17,17 @@ all-features = true
 workspace = true
 
 [features]
-default = []
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "broomstick-core/std", "thiserror/std", "serde?/std"]
 linear = ["thaum/linear"]
-serde = ["dep:serde", "thaum/serde"]
+serde = ["alloc", "dep:serde", "thaum/serde"]
 
 [dependencies]
-broomstick-core.workspace = true
-thiserror.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
-serde = { workspace = true, optional = true }
+broomstick-core = { workspace = true, default-features = false }
+thiserror = { workspace = true, default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false }
+serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 
 [dev-dependencies]
 serde_json.workspace = true

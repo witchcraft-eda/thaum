@@ -1,9 +1,11 @@
+use alloc::vec::Vec;
+use core::ops::{Add, Div, Mul, Sub};
+
 use super::Trace;
 use crate::SeriesError;
-use broomstick_core::Scaled;
+use broomstick_core::{Elementary, Scaled};
 use broomstick_interpolation::Cursor;
 use broomstick_sum::ScaledSum;
-use std::ops::{Add, Div, Mul, Sub};
 use thaum::conversion::LinearScale;
 use thaum::f64::{Current, Frequency, Voltage, ampere, volt};
 use thaum::{Coordinate, ReadingError, RealScalar, SampleValue, Slope};
@@ -348,7 +350,7 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[VoltagePsd]>> Trace<Frequency, VoltagePsd,
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let psd: Vec<f64> = self.values().iter().map(|y| y.v2_per_hz()).collect();
         let var = broomstick_quadrature::power_law(&f, &psd)?;
-        Ok(var.sqrt() * volt)
+        Ok(Elementary::sqrt(var) * volt)
     }
 }
 
@@ -363,6 +365,6 @@ impl<A: AsRef<[Frequency]>, B: AsRef<[CurrentPsd]>> Trace<Frequency, CurrentPsd,
         let f: Vec<f64> = self.axis().iter().map(|x| x.sample_value()).collect();
         let psd: Vec<f64> = self.values().iter().map(|y| y.a2_per_hz()).collect();
         let var = broomstick_quadrature::power_law(&f, &psd)?;
-        Ok(var.sqrt() * ampere)
+        Ok(Elementary::sqrt(var) * ampere)
     }
 }

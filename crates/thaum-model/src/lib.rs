@@ -1,7 +1,12 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 //! Fixed coordinate spaces and maps, independent of any particular unit catalog.
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 use broomstick_core::{Coordinate, Float as RealScalar, Zero};
 use gemmstone_fixed::SolveError;
 /// Model evaluation, trial acceptance, and Newton solver options.
@@ -151,7 +156,7 @@ pub trait QuantitySpace: Sized {
 #[derive(Debug)]
 pub struct SpaceField<S, Q> {
     pub(crate) index: usize,
-    marker: std::marker::PhantomData<fn() -> (S, Q)>,
+    marker: core::marker::PhantomData<fn() -> (S, Q)>,
 }
 
 impl<S, Q> Copy for SpaceField<S, Q> {}
@@ -167,7 +172,7 @@ impl<S, Q> SpaceField<S, Q> {
     pub const fn __new(index: usize) -> Self {
         Self {
             index,
-            marker: std::marker::PhantomData,
+            marker: core::marker::PhantomData,
         }
     }
 }

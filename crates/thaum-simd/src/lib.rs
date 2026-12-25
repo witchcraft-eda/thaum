@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 //! Four-lane SIMD bulk quantity slice kernels (`aarch64` NEON with portable 4-lane
 //! fallback on all other targets) and [`BlockedNeumaier`](thaum::BlockedNeumaier)
@@ -50,6 +51,13 @@
 //! ```
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+#[cfg(feature = "alloc")]
+use alloc::{vec, vec::Vec};
 #[cfg(feature = "views")]
 use thaum::Float;
 use thaum::conversion::LinearScale;
@@ -241,6 +249,7 @@ where
 }
 
 /// Allocate a `Vec` of scalar readings in `unit` from a slice of typed quantities.
+#[cfg(feature = "alloc")]
 pub fn to_unit_vec<Q>(
     values: &[Q],
     unit: Unit<Q, impl thaum::UnitSpec>,
@@ -255,6 +264,7 @@ where
 }
 
 /// Allocate a `Vec` of typed quantities from scalar readings in `unit`.
+#[cfg(feature = "alloc")]
 pub fn from_unit_vec<Q>(
     raw: &[<Q as Coordinate>::Scalar],
     unit: Unit<Q, impl thaum::UnitSpec>,

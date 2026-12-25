@@ -3,7 +3,7 @@ use super::{DynamicIter, DynamicIterMut, DynamicMatrix, DynamicVector};
 
 macro_rules! borrowed_iteration {
     ($name:ident, $into:ident) => {
-        impl<'a, Q, B: std::ops::Deref> IntoIterator for &'a $name<Q, B>
+        impl<'a, Q, B: core::ops::Deref> IntoIterator for &'a $name<Q, B>
         where
             B::Target: AsRef<[Q]>,
         {
@@ -26,7 +26,7 @@ macro_rules! borrowed_iteration {
 
         impl<Q> IntoIterator for $name<Q> {
             type Item = Q;
-            type IntoIter = std::vec::IntoIter<Q>;
+            type IntoIter = alloc::vec::IntoIter<Q>;
 
             fn into_iter(self) -> Self::IntoIter {
                 self.$into().into_iter()

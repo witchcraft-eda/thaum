@@ -29,13 +29,13 @@ impl<Q: FamilyTypes> Merge<f64::Values> for Q {
 }
 
 impl<Q: FamilyTypes> LiftFrom<f32::Values> for Q {
-    fn lift_representation(value: std::primitive::f32) -> Self::Representation {
+    fn lift_representation(value: core::primitive::f32) -> Self::Representation {
         Self::Representation::constant_from_si(value.into())
     }
 }
 
 impl<Q: FamilyTypes> LiftFrom<f64::Values> for Q {
-    fn lift_representation(value: std::primitive::f64) -> Self::Representation {
+    fn lift_representation(value: core::primitive::f64) -> Self::Representation {
         Self::Representation::constant_from_si(value)
     }
 }
@@ -95,7 +95,7 @@ pub fn lift<V: FamilyScalar, Q: FamilyTypes + LiftFrom<V::Family>>(value: V) -> 
 
 macro_rules! directions {
     ($p:ident) => {
-        impl FamilyScalar for std::primitive::$p {
+        impl FamilyScalar for core::primitive::$p {
             type Family = $p::Values;
             type Kind = super::kinds::Direction;
 
@@ -108,7 +108,9 @@ macro_rules! directions {
         }
 
         #[cfg(feature = "autodiff")]
-        impl FamilyScalar for crate::differentiation::Dual<std::primitive::$p, std::primitive::$p> {
+        impl FamilyScalar
+            for crate::differentiation::Dual<core::primitive::$p, core::primitive::$p>
+        {
             type Family = $p::Perturbations;
             type Kind = super::kinds::Direction;
 

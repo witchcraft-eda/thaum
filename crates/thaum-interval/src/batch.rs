@@ -16,7 +16,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 use super::{Enclosure, EnclosureError, EnclosureValue, Interval};
-use std::ops::{Add, Div, Mul, Sub};
+use core::ops::{Add, Div, Mul, Sub};
 use thaum::Zero;
 use thaum::{DotProduct, ShapeError};
 use thaum_arrays::{GemmProduct, MatrixView, MatrixViewMut, VectorView, VectorViewMut};
@@ -58,9 +58,9 @@ mod storage {
     #[inline(always)]
     const fn assert_enclosure_layout<Q: EnclosureValue>() {
         assert!(
-            std::mem::size_of::<Enclosure<Q>>() == std::mem::size_of::<Interval<Q::Scalar>>()
-                && std::mem::align_of::<Enclosure<Q>>()
-                    == std::mem::align_of::<Interval<Q::Scalar>>()
+            core::mem::size_of::<Enclosure<Q>>() == core::mem::size_of::<Interval<Q::Scalar>>()
+                && core::mem::align_of::<Enclosure<Q>>()
+                    == core::mem::align_of::<Interval<Q::Scalar>>()
         );
     }
 
@@ -69,7 +69,7 @@ mod storage {
 
         // SAFETY: `Enclosure<Q>` is `#[repr(transparent)]` over `Interval<Q::Scalar>` with
         // identical size, alignment, and validity; lifetime and length are preserved.
-        unsafe { std::slice::from_raw_parts(s.as_ptr().cast(), s.len()) }
+        unsafe { core::slice::from_raw_parts(s.as_ptr().cast(), s.len()) }
     }
 
     pub(super) fn slice_mut<Q: EnclosureValue>(
@@ -79,7 +79,7 @@ mod storage {
 
         // SAFETY: `Enclosure<Q>` is `#[repr(transparent)]` over `Interval<Q::Scalar>` with
         // identical size, alignment, and bidirectional validity; exclusive borrow is preserved.
-        unsafe { std::slice::from_raw_parts_mut(s.as_mut_ptr().cast(), s.len()) }
+        unsafe { core::slice::from_raw_parts_mut(s.as_mut_ptr().cast(), s.len()) }
     }
 
     pub(super) fn vector<Q: EnclosureValue>(
@@ -175,7 +175,7 @@ where
 impl<Q: EnclosureValue + Add<Output = Q>> Zero for Enclosure<Q> {
     const ZERO: Self = Self {
         inner: Interval::ZERO,
-        marker: std::marker::PhantomData,
+        marker: core::marker::PhantomData,
     };
     fn is_zero(&self) -> bool {
         self.inner == Interval::ZERO

@@ -16,8 +16,17 @@ all-features = true
 [lints]
 workspace = true
 
+[features]
+default = ["std"]
+std = [
+    "thiserror/std",
+    "broomstick-core/std",
+    "broomstick-sum/std",
+    "gemmstone-fixed/std",
+]
+
 [dependencies]
-thiserror.workspace = true
-broomstick-core.workspace = true
-broomstick-sum.workspace = true
-gemmstone-fixed.workspace = true
+thiserror = { workspace = true, default-features = false }
+broomstick-core = { workspace = true, default-features = false }
+broomstick-sum = { workspace = true, default-features = false }
+gemmstone-fixed = { workspace = true, default-features = false }

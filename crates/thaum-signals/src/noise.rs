@@ -7,14 +7,20 @@
 //! noise scaling, Johnson-Nyquist thermal noise, shot noise, uncorrelated RSS summation,
 //! and bandwidth integration.
 
-use std::fmt;
-use std::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
-use std::str::FromStr;
+#[cfg(feature = "alloc")]
+use alloc::{format, string::String};
+use broomstick_core::{Elementary, Float};
+use core::fmt;
+use core::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
+#[cfg(feature = "alloc")]
+use core::str::FromStr;
+#[cfg(feature = "alloc")]
+use thaum::ParseQuantityError;
 use thaum::f64::{
     Current, ElectricalConductance, Frequency, Resistance, Temperature, Voltage, ampere,
     constants::si2019, coulomb, hertz, joule, ohm, siemens, volt,
 };
-use thaum::{FloatClassification, ParseQuantityError, Zero};
+use thaum::{FloatClassification, Zero};
 
 /// Invalid physical inputs for noise-density calculations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -61,9 +67,9 @@ pub struct CurrentPsd(f64);
 // Retain the finite negative-input clamp without turning NaNs or -inf into silence.
 fn noise_sqrt(value: f64) -> f64 {
     if value.is_finite() {
-        value.max(0.0).sqrt()
+        Elementary::sqrt(value.max(0.0))
     } else {
-        value.sqrt()
+        Elementary::sqrt(value)
     }
 }
 
@@ -142,7 +148,10 @@ impl VoltageNoiseDensity {
     ///
     /// Returns [`NoiseError::Invalid`] if `psd` is negative or non-finite.
     pub fn try_from_psd_v2_per_hz(psd: f64) -> Result<Self, NoiseError> {
-        Ok(Self(nonnegative("power spectral density", psd)?.sqrt()))
+        Ok(Self(Elementary::sqrt(nonnegative(
+            "power spectral density",
+            psd,
+        )?)))
     }
 
     /// Reject negative absolute temperature and invalid resistance.
@@ -290,7 +299,7 @@ impl VoltageNoiseDensity {
     /// Combine two uncorrelated voltage noise densities as `√(v₁² + v₂²)`.
     #[inline]
     pub fn rss(self, other: Self) -> Self {
-        Self(self.0.hypot(other.0))
+        Self(Float::hypot(self.0, other.0))
     }
 
     /// RMS voltage `v_rms = vₙ √B` over equivalent noise bandwidth `B`.
@@ -323,6 +332,7 @@ impl VoltageNoiseDensity {
     /// # Errors
     ///
     /// Returns an error message if `self` is not finite.
+    #[cfg(feature = "alloc")]
     pub fn to_prefixed_string(self) -> Result<String, &'static str> {
         thaum::format_ascii_prefixed(self.0, "V/rtHz")
     }
@@ -344,7 +354,10 @@ impl CurrentNoiseDensity {
     ///
     /// Returns [`NoiseError::Invalid`] if `psd` is negative or non-finite.
     pub fn try_from_psd_a2_per_hz(psd: f64) -> Result<Self, NoiseError> {
-        Ok(Self(nonnegative("power spectral density", psd)?.sqrt()))
+        Ok(Self(Elementary::sqrt(nonnegative(
+            "power spectral density",
+            psd,
+        )?)))
     }
 
     /// Checked shot noise `√(2 q |I_DC|)` rejecting non-finite currents or overflow.
@@ -462,7 +475,7 @@ impl CurrentNoiseDensity {
     pub fn shot_noise(dc_current: Current) -> Self {
         let q_c = si2019::elementary_charge.in_unit(coulomb);
         let i_a = dc_current.in_unit(ampere).abs();
-        Self((2.0 * q_c * i_a).sqrt())
+        Self(Elementary::sqrt(2.0 * q_c * i_a))
     }
 
     /// Johnson–Nyquist current noise density `√(4 k_B T / R)` in `A/√Hz`.
@@ -530,7 +543,7 @@ impl CurrentNoiseDensity {
     /// Combine two uncorrelated current noise densities as `√(i₁² + i₂²)`.
     #[inline]
     pub fn rss(self, other: Self) -> Self {
-        Self(self.0.hypot(other.0))
+        Self(Float::hypot(self.0, other.0))
     }
 
     /// RMS current `i_rms = iₙ √B` over equivalent noise bandwidth `B`.
@@ -563,6 +576,7 @@ impl CurrentNoiseDensity {
     /// # Errors
     ///
     /// Returns an error message if `self` is not finite.
+    #[cfg(feature = "alloc")]
     pub fn to_prefixed_string(self) -> Result<String, &'static str> {
         thaum::format_ascii_prefixed(self.0, "A/rtHz")
     }
@@ -888,6 +902,18 @@ impl_noise_display!(CurrentNoiseDensity, "A/√Hz");
 impl_noise_display!(VoltagePsd, "V^2/Hz");
 impl_noise_display!(CurrentPsd, "A^2/Hz");
 
+fn matches_compact_ascii_case(text: &str, expected_lower: &str) -> bool {
+    let mut actual = text.chars().filter(|c| !c.is_whitespace());
+    for expected in expected_lower.chars() {
+        match actual.next() {
+            Some(ch) if ch.to_ascii_lowercase() == expected => {}
+            _ => return false,
+        }
+    }
+
+    actual.next().is_none()
+}
+
 /// Parse the same spectral units for scalars and series. Whitespace around
 /// the slash is allowed, but `m A` is a product and `Pa` means pascal.
 #[doc(hidden)]
@@ -904,12 +930,10 @@ pub fn spectral_unit(unit: &str) -> Option<(&'static str, Option<thaum::SiPrefix
         "K" => Some(thaum::SiPrefix::Kilo), // Legacy spelling on noise inputs.
         prefix => Some(thaum::SiPrefix::from_symbol(prefix)?),
     };
-    let denominator: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
-    matches!(
-        denominator.to_ascii_lowercase().as_str(),
-        "√hz" | "rthz" | "sqrt(hz)" | "hz^0.5" | "hz^(1/2)"
-    )
-    .then_some((symbol, prefix))
+    let valid_denominator = ["√hz", "rthz", "sqrt(hz)", "hz^0.5", "hz^(1/2)"]
+        .into_iter()
+        .any(|expected| matches_compact_ascii_case(rhs, expected));
+    valid_denominator.then_some((symbol, prefix))
 }
 
 /// Parse power spectral density units (`V^2/Hz`, `nV^2/Hz`, `A^2/Hz`, `pA²/Hz`, etc.).
@@ -917,8 +941,7 @@ pub fn spectral_unit(unit: &str) -> Option<(&'static str, Option<thaum::SiPrefix
 #[doc(hidden)]
 pub fn psd_unit(unit: &str) -> Option<(&'static str, Option<thaum::SiPrefix>)> {
     let (lhs, rhs) = unit.split_once('/')?;
-    let denominator: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
-    if !denominator.eq_ignore_ascii_case("hz") {
+    if !matches_compact_ascii_case(rhs, "hz") {
         return None;
     }
     let lhs_trimmed = lhs.trim();
@@ -938,6 +961,7 @@ pub fn psd_unit(unit: &str) -> Option<(&'static str, Option<thaum::SiPrefix>)> {
     Some((symbol, prefix))
 }
 
+#[cfg(feature = "alloc")]
 fn parse_spectral_density(
     text: &str,
     base_symbol: &str,
@@ -963,6 +987,7 @@ fn parse_spectral_density(
     Ok(si)
 }
 
+#[cfg(feature = "alloc")]
 fn parse_psd(
     text: &str,
     base_symbol: &str,
@@ -994,6 +1019,7 @@ fn parse_psd(
     Ok(si)
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! impl_noise_from_str {
     ($ty:ident, $parser:ident, $symbol:literal, $label:literal) => {
         impl FromStr for $ty {
@@ -1006,24 +1032,28 @@ macro_rules! impl_noise_from_str {
     };
 }
 
+#[cfg(feature = "alloc")]
 impl_noise_from_str!(
     VoltageNoiseDensity,
     parse_spectral_density,
     "V/rtHz",
     "voltage noise density (V/rtHz)"
 );
+#[cfg(feature = "alloc")]
 impl_noise_from_str!(
     CurrentNoiseDensity,
     parse_spectral_density,
     "A/rtHz",
     "current noise density (A/rtHz)"
 );
+#[cfg(feature = "alloc")]
 impl_noise_from_str!(
     VoltagePsd,
     parse_psd,
     "V^2/Hz",
     "voltage power spectral density (V^2/Hz)"
 );
+#[cfg(feature = "alloc")]
 impl_noise_from_str!(
     CurrentPsd,
     parse_psd,

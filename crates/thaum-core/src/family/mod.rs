@@ -71,17 +71,17 @@ pub trait FamilyValue<N>:
     ConstantRepresentation
     + crate::Zero
     + crate::Accumulable<Total = Self>
-    + std::iter::Sum
-    + for<'a> std::iter::Sum<&'a Self>
+    + core::iter::Sum
+    + for<'a> core::iter::Sum<&'a Self>
     + RepresentationValue
     + crate::VectorFactor
     + PartialOrd
     + differentiation::CheckedBranch
-    + std::ops::Sub<Output = Self>
-    + std::ops::Neg<Output = Self>
-    + std::ops::Mul<N, Output = Self>
-    + std::ops::Div<N, Output = Self>
-    + std::ops::Div<Self, Output = N>
+    + core::ops::Sub<Output = Self>
+    + core::ops::Neg<Output = Self>
+    + core::ops::Mul<N, Output = Self>
+    + core::ops::Div<N, Output = Self>
+    + core::ops::Div<Self, Output = N>
 {
 }
 
@@ -89,17 +89,17 @@ impl<T, N> FamilyValue<N> for T where
     T: ConstantRepresentation
         + crate::Zero
         + crate::Accumulable<Total = T>
-        + std::iter::Sum
-        + for<'a> std::iter::Sum<&'a T>
+        + core::iter::Sum
+        + for<'a> core::iter::Sum<&'a T>
         + RepresentationValue
         + crate::VectorFactor
         + PartialOrd
         + differentiation::CheckedBranch
-        + std::ops::Sub<Output = T>
-        + std::ops::Neg<Output = T>
-        + std::ops::Mul<N, Output = T>
-        + std::ops::Div<N, Output = T>
-        + std::ops::Div<T, Output = N>
+        + core::ops::Sub<Output = T>
+        + core::ops::Neg<Output = T>
+        + core::ops::Mul<N, Output = T>
+        + core::ops::Div<N, Output = T>
+        + core::ops::Div<T, Output = N>
 {
 }
 

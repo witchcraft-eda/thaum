@@ -4,7 +4,7 @@ mod fallback;
 mod native;
 
 use crate::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
-use std::ops::Mul;
+use core::ops::Mul;
 use thaum::{Complex, Coordinate, Zero};
 #[cfg(feature = "model")]
 use thaum::{QuantitySpace, TimeDerivative, differentiation::PerSecond};

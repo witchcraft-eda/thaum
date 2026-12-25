@@ -32,8 +32,8 @@ pub struct EuclidRigidTransform3<A, B> {
     raw: RigidTransform3D<f64, A, B>,
 }
 
-impl<A, B> std::fmt::Debug for EuclidRigidTransform3<A, B> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<A, B> core::fmt::Debug for EuclidRigidTransform3<A, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("EuclidRigidTransform3")
             .field("raw", &self.raw)
             .finish()

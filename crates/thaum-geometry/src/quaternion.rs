@@ -1,7 +1,7 @@
 //! Shared proper-rotation kernels. Wrappers select working precision and convert
 //! complete representations at the boundary; no kernel detaches derivatives.
-use std::ops::{Add, Mul, Neg, Sub};
-use thaum::{RotationError, family::RealArithmetic};
+use core::ops::{Add, Mul, Neg, Sub};
+use thaum::{Magnitude, RotationError, family::RealArithmetic};
 
 pub fn product<N>([a, b, c, d]: [N; 4], [w, x, y, z]: [N; 4]) -> [N; 4]
 where
@@ -32,7 +32,7 @@ pub fn normalize<N: RealArithmetic, const L: usize>(
         if !value.finite() {
             return Err(RotationError::NonFinite);
         }
-        scale = scale.max(value.primal_si().abs());
+        scale = scale.max(Magnitude::abs(value.primal_si()));
     }
     if scale == 0.0 {
         return Err(zero);
@@ -59,7 +59,9 @@ pub fn from_scaled_axis<N: RealArithmetic>(axis: [N; 3]) -> Result<[N; 4], Rotat
     if axis.iter().any(|v| !v.finite()) {
         return Err(RotationError::NonFinite);
     }
-    let scale = axis.iter().fold(0.0_f64, |s, v| s.max(v.primal_si().abs()));
+    let scale = axis
+        .iter()
+        .fold(0.0_f64, |s, v| s.max(Magnitude::abs(v.primal_si())));
     let c = N::constant_from_si;
     let q = if scale < 1e-4 {
         // Analytic continuation retains identity derivatives without sqrt(0).
@@ -106,7 +108,7 @@ pub fn rotate<N: RealArithmetic>(quaternion: [N; 4], vector: [N; 3]) -> [N; 3] {
     let one = N::constant_from_si(1.0);
     let two = N::constant_from_si(2.0);
     let w = quaternion[0];
-    std::array::from_fn(|i| {
+    core::array::from_fn(|i| {
         let j = (i + 1) % 3;
         let k = (i + 2) % 3;
         let [a, b, c] = [vector[i], vector[j], vector[k]];

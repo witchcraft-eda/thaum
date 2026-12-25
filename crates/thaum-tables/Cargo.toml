@@ -17,18 +17,26 @@ all-features = true
 workspace = true
 
 [dependencies]
-broomstick-complex = { workspace = true, optional = true }
-broomstick-core.workspace = true
-broomstick-differentiation.workspace = true
-broomstick-interpolation.workspace = true
-broomstick-sum.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
-serde = { workspace = true, features = ["derive"], optional = true }
+broomstick-complex = { workspace = true, default-features = false, optional = true }
+broomstick-core = { workspace = true, default-features = false }
+broomstick-differentiation = { workspace = true, default-features = false }
+broomstick-interpolation = { workspace = true, default-features = false }
+broomstick-sum = { workspace = true, default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc"] }
+serde = { workspace = true, default-features = false, features = ["derive", "alloc"], optional = true }
 
 [features]
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = [
+    "alloc",
+    "thaum/std",
+    "broomstick-core/std",
+    "broomstick-sum/std",
+]
 autodiff = ["thaum/autodiff"]
 complex = ["thaum/linear", "broomstick-interpolation/complex", "dep:broomstick-complex"]
-serde = ["dep:serde", "thaum/serde", "broomstick-interpolation/serde"]
+serde = ["alloc", "dep:serde", "thaum/serde", "broomstick-interpolation/serde"]
 
 [dev-dependencies]
 serde_json.workspace = true

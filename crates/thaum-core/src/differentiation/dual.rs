@@ -22,10 +22,11 @@
 //! fn opaque(x: f64) -> f64 { x * x }
 //! let _ = opaque(Dual::new(2.0, 1.0));
 //! ```
-use crate::{Arithmetic, One, RealScalar, Zero};
-
-use crate::{Accumulable, Coordinate, SumAlgorithm, Unit};
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use crate::{
+    Accumulable, Arithmetic, Coordinate, Elementary, Magnitude, One, RealScalar, SumAlgorithm,
+    Unit, Zero,
+};
+use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::{
     AbsoluteTemperature, CheckedBranch, DifferentiationError as Error, DualResult, RealFunctions,
@@ -297,7 +298,7 @@ impl<V: PartialEq, D> PartialEq for Dual<V, D> {
 }
 
 impl<V: PartialOrd, D> PartialOrd for Dual<V, D> {
-    fn partial_cmp(&self, rhs: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, rhs: &Self) -> Option<core::cmp::Ordering> {
         self.value.partial_cmp(&rhs.value)
     }
 }
@@ -383,7 +384,11 @@ macro_rules! real_functions {
             fn try_exp(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_exp()?;
-                let tangent = crate::scaled::exp_product(self.value, self.tangent, <$scalar>::exp);
+                let tangent = crate::scaled::exp_product(
+                    self.value,
+                    self.tangent,
+                    <$scalar as Elementary>::exp,
+                );
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
@@ -394,7 +399,7 @@ macro_rules! real_functions {
                 let tangent = crate::scaled::exp_product(
                     self.value * ln2,
                     self.tangent * ln2,
-                    <$scalar>::exp,
+                    <$scalar as Elementary>::exp,
                 );
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
@@ -402,7 +407,11 @@ macro_rules! real_functions {
             fn try_exp_m1(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_exp_m1()?;
-                let tangent = crate::scaled::exp_product(self.value, self.tangent, <$scalar>::exp);
+                let tangent = crate::scaled::exp_product(
+                    self.value,
+                    self.tangent,
+                    <$scalar as Elementary>::exp,
+                );
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
@@ -503,12 +512,14 @@ macro_rules! real_functions {
                 let base_term = if self.tangent == 0.0 {
                     0.0
                 } else {
-                    exponent.value * self.value.powf(exponent.value - 1.0) * self.tangent
+                    exponent.value
+                        * Elementary::powf(self.value, exponent.value - 1.0)
+                        * self.tangent
                 };
                 let exp_term = if exponent.tangent == 0.0 {
                     0.0
                 } else {
-                    value * self.value.ln() * exponent.tangent
+                    value * Elementary::ln(self.value) * exponent.tangent
                 };
                 let tangent = base_term + exp_term;
                 super::finite(&[tangent])?;
@@ -516,14 +527,14 @@ macro_rules! real_functions {
             }
             fn try_sin(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
-                let (s, c) = self.value.sin_cos();
+                let (s, c) = Elementary::sin_cos(self.value);
                 let tangent = c * self.tangent;
                 super::finite(&[tangent])?;
                 Ok(Self::new(s, tangent))
             }
             fn try_cos(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
-                let (s, c) = self.value.sin_cos();
+                let (s, c) = Elementary::sin_cos(self.value);
                 let tangent = -s * self.tangent;
                 super::finite(&[tangent])?;
                 Ok(Self::new(c, tangent))
@@ -531,7 +542,7 @@ macro_rules! real_functions {
             fn try_tan(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
                 let value = self.value.try_tan()?;
-                let c = self.value.cos();
+                let c = Elementary::cos(self.value);
                 if c == 0.0 {
                     return Err(Error::OutsideDomain);
                 }
@@ -542,10 +553,10 @@ macro_rules! real_functions {
             fn try_asin(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_asin()?;
-                if self.value.abs() == 1.0 {
+                if Magnitude::abs(self.value) == 1.0 {
                     return Err(Error::Nondifferentiable);
                 }
-                let denom = ((1.0 - self.value) * (1.0 + self.value)).sqrt();
+                let denom = Elementary::sqrt((1.0 - self.value) * (1.0 + self.value));
                 let tangent = self.tangent / denom;
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
@@ -553,17 +564,17 @@ macro_rules! real_functions {
             fn try_acos(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_acos()?;
-                if self.value.abs() == 1.0 {
+                if Magnitude::abs(self.value) == 1.0 {
                     return Err(Error::Nondifferentiable);
                 }
-                let denom = ((1.0 - self.value) * (1.0 + self.value)).sqrt();
+                let denom = Elementary::sqrt((1.0 - self.value) * (1.0 + self.value));
                 let tangent = -self.tangent / denom;
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
             fn try_atan(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
-                let value = self.value.atan();
+                let value = Elementary::atan(self.value);
                 let sq = self.value * self.value;
                 let tangent = if sq.is_finite() {
                     self.tangent / (1.0 + sq)
@@ -576,21 +587,21 @@ macro_rules! real_functions {
             fn try_sinh(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_sinh()?;
-                let tangent = self.value.cosh() * self.tangent;
+                let tangent = Elementary::cosh(self.value) * self.tangent;
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
             fn try_cosh(self) -> Result<Self, Error> {
                 super::finite(&[self.tangent])?;
                 let value = self.value.try_cosh()?;
-                let tangent = self.value.sinh() * self.tangent;
+                let tangent = Elementary::sinh(self.value) * self.tangent;
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
             fn try_tanh(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
-                let value = self.value.tanh();
-                let c = self.value.cosh();
+                let value = Elementary::tanh(self.value);
+                let c = Elementary::cosh(self.value);
                 let tangent = if c.is_finite() {
                     (self.tangent / c) / c
                 } else {
@@ -601,8 +612,8 @@ macro_rules! real_functions {
             }
             fn try_asinh(self) -> Result<Self, Error> {
                 super::finite(&[self.value, self.tangent])?;
-                let value = self.value.asinh();
-                let tangent = self.tangent / self.value.hypot(1.0);
+                let value = Elementary::asinh(self.value);
+                let tangent = self.tangent / broomstick_core::Float::hypot(self.value, 1.0);
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
             }
@@ -612,7 +623,7 @@ macro_rules! real_functions {
                 if self.value == 1.0 {
                     return Err(Error::Nondifferentiable);
                 }
-                let denom = (self.value - 1.0).sqrt() * (self.value + 1.0).sqrt();
+                let denom = Elementary::sqrt(self.value - 1.0) * Elementary::sqrt(self.value + 1.0);
                 let tangent = self.tangent / denom;
                 super::finite(&[tangent])?;
                 Ok(Self::new(value, tangent))
@@ -641,15 +652,19 @@ impl<V: Coordinate> Dual<V, V> {
         W: Coordinate<Scalar = V::Scalar>,
         O: Coordinate<Scalar = V::Scalar>,
     {
-        let value = self
-            .value
-            .into_si()
-            .mul_add(multiplier.value.into_si(), addend.value.into_si());
-        let tangent = self.tangent.into_si().mul_add(
+        let value = Arithmetic::mul_add(
+            self.value.into_si(),
             multiplier.value.into_si(),
-            self.value
-                .into_si()
-                .mul_add(multiplier.tangent.into_si(), addend.tangent.into_si()),
+            addend.value.into_si(),
+        );
+        let tangent = Arithmetic::mul_add(
+            self.tangent.into_si(),
+            multiplier.value.into_si(),
+            Arithmetic::mul_add(
+                self.value.into_si(),
+                multiplier.tangent.into_si(),
+                addend.tangent.into_si(),
+            ),
         );
         Dual::new(O::from_si(value), O::from_si(tangent))
     }

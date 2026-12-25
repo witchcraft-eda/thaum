@@ -7,13 +7,13 @@ use broomstick_interval::conversion::{Endpoint, Rounding};
 fn direction(up: bool) -> Rounding {
     if up { Rounding::Up } else { Rounding::Down }
 }
-use num_rational::Ratio;
-use num_traits::{CheckedAdd, CheckedMul, CheckedSub, Zero};
-use std::{
+use core::{
     cmp::Ordering,
     fmt::Write,
     ops::{Add, Div, Mul, Sub},
 };
+use num_rational::Ratio;
+use num_traits::{CheckedAdd, CheckedMul, CheckedSub, Zero};
 const SIGN: u64 = 1 << 63;
 const ONE: u64 = 0x3ff0_0000_0000_0000;
 const FRACTION: u64 = (1 << 52) - 1;
@@ -562,7 +562,7 @@ impl<'a> Decimal<'a> {
             }
         }
         let text =
-            std::str::from_utf8(&input[..len]).map_err(|_| EnclosureError::InvalidDecimal)?;
+            core::str::from_utf8(&input[..len]).map_err(|_| EnclosureError::InvalidDecimal)?;
         let nearest: f64 = text.parse().map_err(|_| EnclosureError::InvalidDecimal)?;
         let bits = nearest.to_bits();
         let mut exact = Buffer {
@@ -572,7 +572,7 @@ impl<'a> Decimal<'a> {
         // A normalized binary64 in [1,10] has at most 52 fractional binary
         // bits, hence at most 52 decimal fractional digits. This is exact.
         write!(&mut exact, "{nearest:.52}").map_err(|_| EnclosureError::InvalidDecimal)?;
-        let exact = std::str::from_utf8(&exact.bytes[..exact.len])
+        let exact = core::str::from_utf8(&exact.bytes[..exact.len])
             .map_err(|_| EnclosureError::InvalidDecimal)?;
         let mut normalized = self;
         normalized.negative = false;
@@ -595,10 +595,10 @@ struct Buffer {
     bytes: [u8; 64],
     len: usize,
 }
-impl std::fmt::Write for Buffer {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+impl core::fmt::Write for Buffer {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
         let end = self.len + text.len();
-        let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
         dst.copy_from_slice(text.as_bytes());
         self.len = end;
         Ok(())
@@ -608,6 +608,10 @@ impl std::fmt::Write for Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::borrow::ToOwned;
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
     use num_bigint::BigInt;
     use num_rational::BigRational;
     // Independent oracles use exact rational arithmetic and adjacent floats.

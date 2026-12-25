@@ -1,3 +1,9 @@
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{
     LinearScale, PrefixedSeries, auto_scaled_values, canonicalize_prefix, converted,
     normalize_zero_slice, resolve_si_header, validate_all_finite, validate_conversion,
@@ -300,7 +306,7 @@ impl SeriesUnit {
     }
 }
 
-impl std::str::FromStr for SeriesUnit {
+impl core::str::FromStr for SeriesUnit {
     type Err = ParseQuantityError;
 
     fn from_str(label: &str) -> Result<Self, Self::Err> {
@@ -398,7 +404,7 @@ impl UnitSeries {
         self.check_kind(QuantityKind::of::<T::Quantity>())?;
         if !header.accepts::<T::Quantity>() {
             return Err(ParseQuantityError::KindMismatch {
-                expected: std::any::type_name::<T::Quantity>(),
+                expected: core::any::type_name::<T::Quantity>(),
                 unit: label,
             });
         }

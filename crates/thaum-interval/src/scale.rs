@@ -1,7 +1,7 @@
 use super::conversion::{Bounds, Decimal, Exact};
 use super::{Enclosure, EnclosureError, EnclosureValue};
 use super::{EnclosureScalar, Endpoint};
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 // Keep the arithmetic on exact catalog parameters independent of the
 // representation of unit constants in the base crate.

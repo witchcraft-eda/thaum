@@ -1,8 +1,8 @@
 //! Typed layout witnesses, zero-cost scalar view casts, and the checked adapter to `gemmstone-kernels`.
 use crate::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
+use core::ops::Mul;
 use gemmstone_core::{ConjTrans, Executor, MemStack, One};
 use gemmstone_kernels::{Accum, GemmScalar, MixedInput, RealGemmScalar};
-use std::ops::Mul;
 use thaum::Coordinate;
 
 /// A result also needs linear coordinate arithmetic in its backing precision.
@@ -113,7 +113,7 @@ pub(super) fn multiply_with_scratch<Q: NativeInput + Mul<T>, T: NativeInput>(
 const LOCAL_SCRATCH_BYTES: usize = 128 * 1024;
 
 #[repr(C, align(128))]
-struct LocalScratch([std::mem::MaybeUninit<u8>; LOCAL_SCRATCH_BYTES]);
+struct LocalScratch([core::mem::MaybeUninit<u8>; LOCAL_SCRATCH_BYTES]);
 
 #[inline(never)]
 fn dispatch_with_local_scratch<S: RealGemmScalar>(
@@ -121,7 +121,7 @@ fn dispatch_with_local_scratch<S: RealGemmScalar>(
     b: MixedInput<'_>,
     c: MatrixViewMut<'_, S>,
 ) {
-    let mut scratch = LocalScratch([std::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
+    let mut scratch = LocalScratch([core::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
     gemmstone_kernels::gemm_mixed(
         a,
         b,
@@ -175,7 +175,7 @@ fn dispatch_complex_with_local_scratch<S: GemmScalar>(
     b: MatrixView<'_, S>,
     c: MatrixViewMut<'_, S>,
 ) {
-    let mut scratch = LocalScratch([std::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
+    let mut scratch = LocalScratch([core::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
     gemmstone_kernels::gemm(
         a,
         b,

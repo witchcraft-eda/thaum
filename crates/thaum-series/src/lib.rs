@@ -1,9 +1,20 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+
 use broomstick_sum::sum_mapped;
-use std::marker::PhantomData;
 use thaum::conversion::{LinearScale, scale_from_prefix_exact, scale_to_prefix_exact};
 use thaum::format::{normalize_ascii_unit_symbol, normalize_zero, try_roundtrip_value};
 use thaum::parsing::{Dimension, ParsedUnit};
@@ -153,7 +164,7 @@ fn auto_scaled_values(si_values: &[f64], prefixable: bool) -> (&'static str, Vec
 /// `1.0000000474974513 mm`, while still keeping unrepresentable `f64` inputs intact for
 /// downstream `validate_readings` error reporting.
 fn auto_scaled_values_for<Q: PrefixedUnit>(si_values: &[f64]) -> (&'static str, Vec<f64>) {
-    let is_f32 = std::mem::size_of::<Q>() == std::mem::size_of::<f32>();
+    let is_f32 = core::mem::size_of::<Q>() == core::mem::size_of::<f32>();
     if !is_f32 {
         return auto_scaled_values(si_values, Q::WIRE_PREFIXABLE);
     }
@@ -742,7 +753,7 @@ impl<Q: PrefixedUnit> PrefixedSeries<Q> {
         time: &PrefixedSeries<thaum::f64::Time>,
     ) -> Result<Q::Output, SeriesError>
     where
-        Q: thaum::Coordinate<Scalar = f64> + std::ops::Mul<thaum::f64::Time>,
+        Q: thaum::Coordinate<Scalar = f64> + core::ops::Mul<thaum::f64::Time>,
         Q::Output: thaum::Coordinate<Scalar = f64>,
     {
         self.check_axis(time.len())?;

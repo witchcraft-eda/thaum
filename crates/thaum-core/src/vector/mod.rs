@@ -5,8 +5,8 @@ use crate::{QuantitySpace, TimeDerivative};
 
 use crate::{Coordinate, NormalizeError, RealScalar, Unit};
 use crate::{Unframed, VectorView, VectorViewMut};
-use std::marker::PhantomData;
-use std::ops::{Div, Index, IndexMut};
+use core::marker::PhantomData;
+use core::ops::{Div, Index, IndexMut};
 
 /// A fixed-size vector whose components share a quantity kind.
 ///
@@ -160,7 +160,7 @@ impl<Q, const N: usize, F> From<Vector<Q, N, F>> for [Q; N] {
 
 impl<Q: Default, const N: usize, F> Default for Vector<Q, N, F> {
     fn default() -> Self {
-        Self::from_framed_array(std::array::from_fn(|_| Q::default()))
+        Self::from_framed_array(core::array::from_fn(|_| Q::default()))
     }
 }
 
@@ -306,8 +306,8 @@ impl<Q: Clone, const N: usize, F> Clone for Vector<Q, N, F> {
         Self::from_framed_array(self.components.clone())
     }
 }
-impl<Q: std::fmt::Debug, const N: usize, F> std::fmt::Debug for Vector<Q, N, F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<Q: core::fmt::Debug, const N: usize, F> core::fmt::Debug for Vector<Q, N, F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("Vector").field(&self.components).finish()
     }
 }

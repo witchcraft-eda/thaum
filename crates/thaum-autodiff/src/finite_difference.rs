@@ -3,6 +3,7 @@
 use super::{
     DifferentiationError as Error, Linearization, LinearizationError, StateLinearization, check,
 };
+use alloc::vec::Vec;
 use broomstick_differentiation::{secant, three_point};
 use thaum::{Arithmetic, Coordinate, LinearMap, QuantitySpace, RealScalar, StateSpace, Zero};
 
@@ -104,7 +105,7 @@ where
     B: QuantitySpace<Scalar = A::Scalar> + Copy,
 {
     try_finite_difference(
-        |input| Ok::<_, std::convert::Infallible>(model(input)),
+        |input| Ok::<_, core::convert::Infallible>(model(input)),
         state,
         steps,
     )
@@ -215,7 +216,7 @@ where
     B: QuantitySpace<Scalar = A::Scalar> + Copy,
 {
     try_forward_difference(
-        |input| Ok::<_, std::convert::Infallible>(model(input)),
+        |input| Ok::<_, core::convert::Infallible>(model(input)),
         state,
         steps,
     )
@@ -310,7 +311,7 @@ where
     B::Increment: QuantitySpace<Scalar = <A::Increment as QuantitySpace>::Scalar>,
 {
     try_finite_difference_state(
-        |input| Ok::<_, std::convert::Infallible>(model(input)),
+        |input| Ok::<_, core::convert::Infallible>(model(input)),
         state,
         steps,
     )

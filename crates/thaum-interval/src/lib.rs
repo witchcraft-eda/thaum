@@ -1,8 +1,15 @@
 //! Certified closed real enclosures with quantity kinds and directed rounding.
 //! Use `Enclosure<Q>` with the same quantity types as `thaum`. Enable `linalg`
 //! for verified linear solves and `serde` for lossless interval serialization.
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
+
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 mod batch;
 mod conversion;
 pub use batch::{BatchError, add_into, checked_div_into, dot, mul_into, sub_into, sum};
@@ -20,14 +27,15 @@ pub use linalg_enclosure::{
     krawczyk_solve_with_exec,
 };
 mod serialization;
+use alloc::borrow::ToOwned;
 pub use broomstick_interval::EnclosureScalar;
-pub use parsing::BoundsCheck;
-pub use scale::{CertifiedUnit, EnclosureUnit};
-use std::{
+use core::{
     fmt,
     marker::PhantomData,
     ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign},
 };
+pub use parsing::BoundsCheck;
+pub use scale::{CertifiedUnit, EnclosureUnit};
 
 /// Quantity coordinates accepted by certified enclosures. Distinct from
 /// `Coordinate`: temperature points are supported without becoming linear.

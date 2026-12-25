@@ -13,8 +13,8 @@ pub enum RotationError {
     InvalidFraction,
 }
 
-impl std::fmt::Display for RotationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for RotationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::ZeroAxis => "rotation axis must be nonzero",
             Self::ZeroQuaternion => "rotation quaternion must be nonzero",
@@ -24,7 +24,7 @@ impl std::fmt::Display for RotationError {
     }
 }
 
-impl std::error::Error for RotationError {}
+impl core::error::Error for RotationError {}
 
 /// Additive coordinates, including length displacements of spatial points.
 #[derive(Debug)]
@@ -53,8 +53,8 @@ impl From<RotationError> for StateError {
         Self::Rotation(e)
     }
 }
-impl std::fmt::Display for StateError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for StateError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AmbiguousHistory => f.write_str("ambiguous state history"),
             Self::NonFinite => f.write_str("non-finite state or increment"),
@@ -63,4 +63,4 @@ impl std::fmt::Display for StateError {
         }
     }
 }
-impl std::error::Error for StateError {}
+impl core::error::Error for StateError {}

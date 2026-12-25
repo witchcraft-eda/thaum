@@ -2,7 +2,7 @@ use super::{FrameRotation, Point3, RigidTransform3};
 use thaum::TimeDerivative;
 use thaum::differentiation::PerSecond;
 use thaum::state::{BodyUpdate, StepPath, WorldUpdate};
-use thaum::{Accumulable, SumAlgorithm};
+use thaum::{Accumulable, Elementary, Float, Magnitude, SumAlgorithm};
 use thaum::{QuantitySpace, StateError, StateSpace, Vector, family};
 
 /// Cartesian translation and local angular increment in one explicit frame.
@@ -15,12 +15,12 @@ pub struct PoseIncrement<F, Q: family::FamilyTypes = family::f64::Values> {
     pub rotation: Vector<Q::Angle, 3, F>,
 }
 
-impl<F, Q: family::FamilyTypes> std::fmt::Debug for PoseIncrement<F, Q>
+impl<F, Q: family::FamilyTypes> core::fmt::Debug for PoseIncrement<F, Q>
 where
-    Q::Length: std::fmt::Debug,
-    Q::Angle: std::fmt::Debug,
+    Q::Length: core::fmt::Debug,
+    Q::Angle: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PoseIncrement")
             .field("translation", &self.translation)
             .field("rotation", &self.rotation)
@@ -80,9 +80,9 @@ fn angular_rate<F: thaum::RealScalar>(
     }
     let u = axis.map(thaum::RealScalar::to_f64);
     let v = rate.map(thaum::RealScalar::to_f64);
-    let theta = u[0].hypot(u[1]).hypot(u[2]);
+    let theta = Float::hypot(Float::hypot(u[0], u[1]), u[2]);
     // Stay on the principal branch used by difference() and dense output.
-    if theta > std::f64::consts::PI * (1.0 + 4.0 * F::EPSILON.to_f64()) {
+    if theta > core::f64::consts::PI * (1.0 + 4.0 * F::EPSILON.to_f64()) {
         return None;
     }
     let sign = match chart {
@@ -95,7 +95,7 @@ fn angular_rate<F: thaum::RealScalar>(
         let b = if theta < 0.01 {
             1.0 / 12.0 + t2 * (1.0 / 720.0 + t2 / 30240.0)
         } else {
-            (1.0 - half / half.tan()) / t2
+            (1.0 - half / Elementary::tan(half)) / t2
         };
         (-0.5 * sign, b)
     } else if theta < 0.01 {
@@ -105,13 +105,13 @@ fn angular_rate<F: thaum::RealScalar>(
         )
     } else {
         (
-            sign * (1.0 - theta.cos()) / t2,
-            (1.0 - theta.sin() / theta) / t2,
+            sign * (1.0 - Elementary::cos(theta)) / t2,
+            (1.0 - Elementary::sin(theta) / theta) / t2,
         )
     };
     let first = cross(u, v);
     let second = cross(u, first);
-    let result = std::array::from_fn(|i| F::from_f64(v[i] + a * first[i] + b * second[i]));
+    let result = core::array::from_fn(|i| F::from_f64(v[i] + a * first[i] + b * second[i]));
     result.iter().all(|x| x.is_finite()).then_some(result)
 }
 
@@ -143,11 +143,11 @@ fn rotation_history<F: thaum::RealScalar>(
     } else {
         // At a full turn the axis is undefined. Include both stages'
         // half-turn roundoff allowance and the composition error.
-        let norm = x.hypot(y).hypot(z);
+        let norm = Float::hypot(Float::hypot(x, y), z);
         if norm <= 16. * F::EPSILON.to_f64() {
             return Err(StateError::AmbiguousHistory);
         }
-        let angle = 2. * norm.atan2(w);
+        let angle = 2. * Float::atan2(norm, w);
         [x, y, z].map(|v| angle * (v / norm))
     };
     Ok(axis.map(|v| F::from_f64(-v)))
@@ -440,7 +440,7 @@ macro_rules! ordinary {
             ) -> Self::Increment {
                 let mut coords = step_increment.into_coordinates();
                 for c in &mut coords {
-                    *c = c.abs().max(1.0);
+                    *c = Magnitude::abs(*c).max(1.0);
                 }
                 Self::Increment::from_coordinates(coords)
             }
@@ -471,7 +471,7 @@ macro_rules! ordinary {
             ) -> Self::Increment {
                 let mut coords = step_increment.into_coordinates();
                 for c in &mut coords {
-                    *c = c.abs().max(1.0);
+                    *c = Magnitude::abs(*c).max(1.0);
                 }
                 Self::Increment::from_coordinates(coords)
             }
@@ -591,7 +591,7 @@ macro_rules! ordinary {
 ordinary!(f32);
 ordinary!(f64);
 
-impl<F, Q: family::FamilyTypes> std::ops::Add for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::ops::Add for PoseIncrement<F, Q> {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
         Self {
@@ -600,7 +600,7 @@ impl<F, Q: family::FamilyTypes> std::ops::Add for PoseIncrement<F, Q> {
         }
     }
 }
-impl<F, Q: family::FamilyTypes> std::ops::Sub for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::ops::Sub for PoseIncrement<F, Q> {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
         Self {
@@ -609,7 +609,7 @@ impl<F, Q: family::FamilyTypes> std::ops::Sub for PoseIncrement<F, Q> {
         }
     }
 }
-impl<F, Q: family::FamilyTypes> std::ops::Neg for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::ops::Neg for PoseIncrement<F, Q> {
     type Output = Self;
     fn neg(self) -> Self {
         Self {
@@ -618,22 +618,22 @@ impl<F, Q: family::FamilyTypes> std::ops::Neg for PoseIncrement<F, Q> {
         }
     }
 }
-impl<F, Q: family::FamilyTypes> std::ops::AddAssign for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::ops::AddAssign for PoseIncrement<F, Q> {
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
 }
-impl<F, Q: family::FamilyTypes> std::ops::SubAssign for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::ops::SubAssign for PoseIncrement<F, Q> {
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }
 }
-impl<F, Q, N> std::ops::Mul<N> for PoseIncrement<F, Q>
+impl<F, Q, N> core::ops::Mul<N> for PoseIncrement<F, Q>
 where
     Q: family::FamilyTypes,
     N: thaum::VectorFactor,
-    Q::Length: std::ops::Mul<N, Output = Q::Length>,
-    Q::Angle: std::ops::Mul<N, Output = Q::Angle>,
+    Q::Length: core::ops::Mul<N, Output = Q::Length>,
+    Q::Angle: core::ops::Mul<N, Output = Q::Angle>,
 {
     type Output = Self;
     fn mul(self, rhs: N) -> Self {
@@ -643,12 +643,12 @@ where
         }
     }
 }
-impl<F, Q, N> std::ops::Div<N> for PoseIncrement<F, Q>
+impl<F, Q, N> core::ops::Div<N> for PoseIncrement<F, Q>
 where
     Q: family::FamilyTypes,
     N: thaum::VectorFactor,
-    Q::Length: std::ops::Div<N, Output = Q::Length>,
-    Q::Angle: std::ops::Div<N, Output = Q::Angle>,
+    Q::Length: core::ops::Div<N, Output = Q::Length>,
+    Q::Angle: core::ops::Div<N, Output = Q::Angle>,
 {
     type Output = Self;
     fn div(self, rhs: N) -> Self {
@@ -693,13 +693,13 @@ impl<F, Q: family::FamilyTypes> Accumulable for PoseIncrement<F, Q> {
     }
 }
 
-impl<F, Q: family::FamilyTypes> std::iter::Sum for PoseIncrement<F, Q> {
+impl<F, Q: family::FamilyTypes> core::iter::Sum for PoseIncrement<F, Q> {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         thaum::SumExt::sum_with::<thaum::Neumaier>(iter)
     }
 }
 
-impl<'a, F, Q: family::FamilyTypes> std::iter::Sum<&'a Self> for PoseIncrement<F, Q> {
+impl<'a, F, Q: family::FamilyTypes> core::iter::Sum<&'a Self> for PoseIncrement<F, Q> {
     fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
         iter.copied().sum()
     }

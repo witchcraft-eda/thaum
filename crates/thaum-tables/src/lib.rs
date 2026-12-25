@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 //! # Compile-time safety
@@ -38,8 +39,17 @@
 //! ```
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 #[cfg(feature = "serde")]
 mod serde_support;
+
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use core::ops::Mul;
 
 use broomstick_core::Scaled;
 #[cfg(feature = "complex")]
@@ -49,8 +59,6 @@ pub use broomstick_interpolation::{
     Boundary, Cursor, Error, Interpolation, LogScale, SplineBoundary,
 };
 use broomstick_sum::ScaledSum;
-use std::marker::PhantomData;
-use std::ops::Mul;
 use thaum::conversion::LinearScale;
 #[cfg(feature = "autodiff")]
 use thaum::differentiation::Dual;

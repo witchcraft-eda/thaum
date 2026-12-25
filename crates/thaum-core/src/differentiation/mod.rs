@@ -62,8 +62,8 @@ pub enum DifferentiationError {
     OutsideDomain,
 }
 
-impl std::fmt::Display for DifferentiationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for DifferentiationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::NonFinite => "non-finite model value or derivative",
             Self::InconsistentModel => "model value changed between derivative seeds",
@@ -76,7 +76,7 @@ impl std::fmt::Display for DifferentiationError {
     }
 }
 
-impl std::error::Error for DifferentiationError {}
+impl core::error::Error for DifferentiationError {}
 
 fn finite<F: RealScalar>(values: &[F]) -> Result<(), Error> {
     if values.iter().all(|x| x.is_finite()) {

@@ -1,5 +1,7 @@
-use std::marker::PhantomData;
-use std::ops::Range;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use core::ops::Range;
 
 use broomstick_interpolation::{Boundary, Cursor, Curve, Interpolation, Samples};
 use thaum::{Coordinate, PrefixedUnit, RealScalar, SampleValue};

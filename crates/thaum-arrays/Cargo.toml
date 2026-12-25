@@ -17,16 +17,18 @@ all-features = true
 workspace = true
 
 [features]
-default = []
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "broomstick-sum/std"]
 model = ["thaum/model"]
-linalg = ["dep:gemmstone-core", "dep:gemmstone-kernels"]
-serde = ["thaum/serde", "dep:serde"]
+linalg = ["std", "dep:gemmstone-core", "dep:gemmstone-kernels"]
+serde = ["alloc", "thaum/serde", "dep:serde"]
 
 [dependencies]
 broomstick-views.workspace = true
-broomstick-sum.workspace = true
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["linear"] }
-serde = { workspace = true, optional = true, features = ["derive"] }
+broomstick-sum = { version = "0.2.0", default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "linear"] }
+serde = { version = "1", default-features = false, optional = true, features = ["derive", "alloc"] }
 gemmstone-core = { workspace = true, optional = true }
 gemmstone-kernels = { workspace = true, optional = true, default-features = true }
 

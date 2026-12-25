@@ -1,6 +1,10 @@
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use super::{PrefixedSeries, UnitSeries, validate_all_finite};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
-use std::collections::BTreeMap;
 use thaum::PrefixedUnit;
 use thaum_signals::{
     CurrentNoiseDensity, Dbc, DbcPerHz, Dbfs, Dbm, DbmPerHz, Dbv, Dbw, Decibel, VoltageNoiseDensity,

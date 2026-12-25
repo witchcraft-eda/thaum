@@ -6,13 +6,14 @@
 //! quantities (`thaum::Quantity<thaum::kinds::Length, i64>`, `i32`, `i64`), unifying
 //! rectilinear layout geometry, DRC spacing boxes, and floating-point 2D kinematics.
 
-use std::fmt;
-use std::hash::{Hash, Hasher};
-use std::marker::PhantomData;
-use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use core::marker::PhantomData;
+use core::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
 use thaum::{
-    AngleScalar, Coordinate, DbuScale, Matrix, RealScalar, RotationError, Rounding, Vector, Zero,
+    AngleScalar, Coordinate, DbuScale, Elementary, Float, Magnitude, Matrix, RealScalar,
+    RotationError, Rounding, Vector, Zero,
 };
 
 /// A 2D point with coordinates of type `Q` in frame `F` (default `()` for unframed).
@@ -147,7 +148,7 @@ impl<Q: Copy + Sub<Output = Q>, F> Point2<Q, F> {
     {
         let dx = (self.x - other.x).into_si().to_f64();
         let dy = (self.y - other.y).into_si().to_f64();
-        Q::from_si(Q::Scalar::from_f64(dx.hypot(dy)))
+        Q::from_si(Q::Scalar::from_f64(Float::hypot(dx, dy)))
     }
 }
 
@@ -608,9 +609,10 @@ impl<Q: Copy + PartialOrd, F> Rect2<Q, F> {
         Q::Scalar: RealScalar,
     {
         let (dx, dy) = self.axis_separation(other);
-        Q::from_si(Q::Scalar::from_f64(
-            dx.into_si().to_f64().hypot(dy.into_si().to_f64()),
-        ))
+        Q::from_si(Q::Scalar::from_f64(Float::hypot(
+            dx.into_si().to_f64(),
+            dy.into_si().to_f64(),
+        )))
     }
 }
 
@@ -681,7 +683,7 @@ impl<F: AngleScalar> Rotation2<F> {
         if !rad.is_finite() {
             return Err(RotationError::NonFinite);
         }
-        let (s, c) = rad.sin_cos();
+        let (s, c) = Elementary::sin_cos(rad);
         Ok(Self {
             cos: F::from_f64(c),
             sin: F::from_f64(s),
@@ -700,7 +702,7 @@ impl<F: AngleScalar> Rotation2<F> {
         if !c.is_finite() || !s.is_finite() {
             return Err(RotationError::NonFinite);
         }
-        let norm = c.hypot(s);
+        let norm = Float::hypot(c, s);
         if norm == 0.0 || !norm.is_finite() {
             return Err(RotationError::ZeroAxis);
         }
@@ -725,7 +727,10 @@ impl<F: AngleScalar> Rotation2<F> {
     /// Principal rotation angle in `(-π, π]`.
     #[inline]
     pub fn angle(self) -> F::Angle {
-        F::Angle::from_si(F::from_f64(self.sin.to_f64().atan2(self.cos.to_f64())))
+        F::Angle::from_si(F::from_f64(Float::atan2(
+            self.sin.to_f64(),
+            self.cos.to_f64(),
+        )))
     }
 
     /// Inverse rotation by `-θ`.
@@ -747,7 +752,10 @@ impl<F: AngleScalar> Rotation2<F> {
     #[inline]
     pub fn angle_to(self, other: Self) -> F::Angle {
         let rel = self.inverse() * other;
-        F::Angle::from_si(F::from_f64(rel.sin.to_f64().atan2(rel.cos.to_f64()).abs()))
+        F::Angle::from_si(F::from_f64(Magnitude::abs(Float::atan2(
+            rel.sin.to_f64(),
+            rel.cos.to_f64(),
+        ))))
     }
 
     /// Shortest-arc interpolation between two 2D rotations (`fraction ∈ [0, 1]`).
@@ -762,7 +770,7 @@ impl<F: AngleScalar> Rotation2<F> {
             return Err(RotationError::InvalidFraction);
         }
         let rel = self.inverse() * other;
-        let delta = rel.sin.to_f64().atan2(rel.cos.to_f64());
+        let delta = Float::atan2(rel.sin.to_f64(), rel.cos.to_f64());
         let step = Self::from_angle(F::Angle::from_si(F::from_f64(t * delta)))?;
         Ok(self * step)
     }
@@ -783,7 +791,7 @@ impl<F: AngleScalar> Mul for Rotation2<F> {
         let (c2, s2) = (rhs.cos.to_f64(), rhs.sin.to_f64());
         let c = c1 * c2 - s1 * s2;
         let s = s1 * c2 + c1 * s2;
-        let norm = c.hypot(s);
+        let norm = Float::hypot(c, s);
         Self {
             cos: F::from_f64(c / norm),
             sin: F::from_f64(s / norm),

@@ -3,7 +3,7 @@ use super::{
     conversion::{Bounds, Decimal, Exact},
     scale::Scale,
 };
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 use thaum::Catalog;
 
 /// Verdict for a nonempty enclosure against inclusive decimal limits.

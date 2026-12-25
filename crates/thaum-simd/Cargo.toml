@@ -17,15 +17,17 @@ all-features = true
 workspace = true
 
 [features]
-default = ["dot"]
+default = ["std", "dot"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "broomstick-sum/std"]
 dot = ["thaum/linear"]
 views = ["dep:broomstick-views", "thaum/views"]
 
 [dependencies]
 broomstick-simd.workspace = true
-broomstick-sum.workspace = true
+broomstick-sum = { workspace = true, default-features = false }
 broomstick-views = { workspace = true, optional = true }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["views"] }
 
 [dev-dependencies]
 thaum-arrays.workspace = true

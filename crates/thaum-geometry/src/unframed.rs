@@ -1,6 +1,6 @@
 use crate::{RotationError, quaternion};
-use std::ops::Mul;
-use thaum::{AngleScalar, Coordinate, RealScalar, Vector};
+use core::ops::Mul;
+use thaum::{AngleScalar, Coordinate, Elementary, Float, Magnitude, RealScalar, Vector};
 
 /// A right-handed active rotation of column vectors, stored as a unit quaternion.
 /// `(a * b) * v` applies b first, then a. Quaternion order is [w, x, y, z].
@@ -58,7 +58,9 @@ impl<F: AngleScalar> Rotation3<F> {
 
     fn normalized_quaternion(self) -> [f64; 4] {
         let q = self.quaternion.map(RealScalar::to_f64);
-        let norm = q.iter().fold(0.0_f64, |sum, value| sum.hypot(*value));
+        let norm = q
+            .iter()
+            .fold(0.0_f64, |sum, value| Float::hypot(sum, *value));
         q.map(|value| value / norm)
     }
 
@@ -150,7 +152,7 @@ impl<F: AngleScalar> Rotation3<F> {
             return Err(RotationError::NonFinite);
         }
         // Verify orthogonality (Rᵀ R ≈ I) and properness (det(R) > 0).
-        let tol = if std::mem::size_of::<F>() == 4 {
+        let tol = if core::mem::size_of::<F>() == 4 {
             1e-4_f64
         } else {
             1e-7_f64
@@ -159,7 +161,7 @@ impl<F: AngleScalar> Rotation3<F> {
             for j in 0..3 {
                 let dot = m[0][i] * m[0][j] + m[1][i] * m[1][j] + m[2][i] * m[2][j];
                 let expected = if i == j { 1.0 } else { 0.0 };
-                if (dot - expected).abs() > tol {
+                if Magnitude::abs(dot - expected) > tol {
                     return Err(RotationError::ZeroAxis);
                 }
             }
@@ -167,13 +169,13 @@ impl<F: AngleScalar> Rotation3<F> {
         let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-        if det <= 0.0 || (det - 1.0).abs() > tol {
+        if det <= 0.0 || Magnitude::abs(det - 1.0) > tol {
             return Err(RotationError::ZeroAxis);
         }
 
         let trace = m[0][0] + m[1][1] + m[2][2];
         let q = if trace > 0.0 {
-            let s = (trace + 1.0).sqrt() * 2.0;
+            let s = Elementary::sqrt(trace + 1.0) * 2.0;
             [
                 0.25 * s,
                 (m[2][1] - m[1][2]) / s,
@@ -181,7 +183,7 @@ impl<F: AngleScalar> Rotation3<F> {
                 (m[1][0] - m[0][1]) / s,
             ]
         } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
-            let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+            let s = Elementary::sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0;
             [
                 (m[2][1] - m[1][2]) / s,
                 0.25 * s,
@@ -189,7 +191,7 @@ impl<F: AngleScalar> Rotation3<F> {
                 (m[0][2] + m[2][0]) / s,
             ]
         } else if m[1][1] > m[2][2] {
-            let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+            let s = Elementary::sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0;
             [
                 (m[0][2] - m[2][0]) / s,
                 (m[0][1] + m[1][0]) / s,
@@ -197,7 +199,7 @@ impl<F: AngleScalar> Rotation3<F> {
                 (m[1][2] + m[2][1]) / s,
             ]
         } else {
-            let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+            let s = Elementary::sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0;
             [
                 (m[1][0] - m[0][1]) / s,
                 (m[0][2] + m[2][0]) / s,
@@ -235,7 +237,7 @@ impl<F: AngleScalar> Rotation3<F> {
         ];
         if dot < -1.0 + 1e-12 {
             // Antiparallel vectors: choose an orthogonal axis deterministically.
-            let ortho = if u[0].abs() < 0.9 {
+            let ortho = if Magnitude::abs(u[0]) < 0.9 {
                 [0.0, -u[2], u[1]]
             } else {
                 [-u[2], 0.0, u[0]]
@@ -281,7 +283,8 @@ impl<F: AngleScalar> Rotation3<F> {
     /// Shortest angular separation, in [0, pi].
     pub fn angle_to(self, other: Self) -> F::Angle {
         let [w, x, y, z] = (self.inverse() * other).quaternion.map(RealScalar::to_f64);
-        F::Angle::from_si(F::from_f64(2.0 * x.hypot(y).hypot(z).atan2(w.abs())))
+        let imag = Float::hypot(Float::hypot(x, y), z);
+        F::Angle::from_si(F::from_f64(2.0 * Float::atan2(imag, Magnitude::abs(w))))
     }
 
     /// Shortest-path spherical interpolation. q and -q interpolate identically.
@@ -311,19 +314,22 @@ impl<F: AngleScalar> Rotation3<F> {
         }
 
         // Kahan's half-angle formula avoids acos cancellation near dot = 1.
-        let diff = std::array::from_fn::<f64, 4, _>(|i| b[i] - a[i]);
-        let sum = std::array::from_fn::<f64, 4, _>(|i| b[i] + a[i]);
-        let d_norm = diff.iter().fold(0.0_f64, |acc, v| acc.hypot(*v));
-        let s_norm = sum.iter().fold(0.0_f64, |acc, v| acc.hypot(*v));
-        let theta = 2.0 * d_norm.atan2(s_norm);
+        let diff = core::array::from_fn::<f64, 4, _>(|i| b[i] - a[i]);
+        let sum = core::array::from_fn::<f64, 4, _>(|i| b[i] + a[i]);
+        let d_norm = diff.iter().fold(0.0_f64, |acc, v| Float::hypot(acc, *v));
+        let s_norm = sum.iter().fold(0.0_f64, |acc, v| Float::hypot(acc, *v));
+        let theta = 2.0 * Float::atan2(d_norm, s_norm);
 
         let (left, right) = if theta < 1e-8 {
             (1.0 - t, t)
         } else {
-            let sin_t = theta.sin();
-            (((1.0 - t) * theta).sin() / sin_t, (t * theta).sin() / sin_t)
+            let sin_t = Elementary::sin(theta);
+            (
+                Elementary::sin((1.0 - t) * theta) / sin_t,
+                Elementary::sin(t * theta) / sin_t,
+            )
         };
-        Self::from_f64(std::array::from_fn(|i| a[i] * left + b[i] * right))
+        Self::from_f64(core::array::from_fn(|i| a[i] * left + b[i] * right))
     }
 }
 

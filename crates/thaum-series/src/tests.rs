@@ -41,7 +41,7 @@ fn prefixed_series_blocked_neumaier_mean_rms_and_trapezoidal_integral() {
     let v_peak = 2.0e-3_f64;
     let samples: Vec<Voltage> = (0..n)
         .map(|k| {
-            let theta = 2.0 * std::f64::consts::PI * (k as f64) / (n as f64);
+            let theta = 2.0 * core::f64::consts::PI * (k as f64) / (n as f64);
             (v_peak * theta.sin()) * volt
         })
         .collect();

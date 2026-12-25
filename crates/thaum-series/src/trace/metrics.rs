@@ -1,6 +1,9 @@
 //! Waveform timing and transient characterization metrics on [`Trace`].
 
+use alloc::vec::Vec;
+
 use super::Trace;
+use broomstick_core::Arithmetic;
 use thaum::{Coordinate, RealScalar, SampleValue, Slope};
 
 /// Edge polarity for threshold crossing and transition measurements.
@@ -18,10 +21,10 @@ fn interpolate_crossing(x0: f64, x1: f64, a: f64, b: f64, target: f64) -> f64 {
     let h = x1 - x0;
     let t = (target - a) / (b - a);
     let x = if t <= 0.5 {
-        t.mul_add(h, x0)
+        Arithmetic::mul_add(t, h, x0)
     } else {
         let s = (b - target) / (b - a);
-        (-s).mul_add(h, x1)
+        Arithmetic::mul_add(-s, h, x1)
     };
     x.clamp(x0, x1)
 }

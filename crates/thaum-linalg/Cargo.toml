@@ -23,12 +23,12 @@ sparse = ["gemmstone/sparse"]
 scheduler = ["gemmstone/scheduler"]
 
 [dependencies]
-thiserror.workspace = true
-thaum-arrays = { workspace = true, features = ["linalg", "model"] }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["model"] }
+thiserror = { workspace = true, features = ["std"] }
+thaum-arrays = { workspace = true, features = ["std", "linalg", "model"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["std", "model"] }
 gemmstone = { workspace = true, features = ["matrix", "kernels", "iterative"] }
 gemmstone-core.workspace = true
-broomstick-sum.workspace = true
+broomstick-sum = { workspace = true, features = ["std"] }
 
 [[example]]
 name = "mna_circuit"

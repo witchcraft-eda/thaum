@@ -2,7 +2,7 @@ use super::{
     Common, FamilyScalar, FrameRotation, LiftFrom, Merge, Point3, VectorValue, kinds,
     representation::check_vector, rotation::OrdinaryGeometry,
 };
-use std::ops::Mul;
+use core::ops::Mul;
 use thaum::family::lift;
 use thaum::{
     Vector,
@@ -298,12 +298,12 @@ impl<A, B, C, Q: FamilyTypes + Merge<P>, P: FamilyTypes> Mul<RigidTransform3<A, 
     }
 }
 
-impl<A, B, Q: FamilyTypes> std::fmt::Debug for RigidTransform3<A, B, Q>
+impl<A, B, Q: FamilyTypes> core::fmt::Debug for RigidTransform3<A, B, Q>
 where
-    Q::Number: std::fmt::Debug,
-    Q::Length: std::fmt::Debug,
+    Q::Number: core::fmt::Debug,
+    Q::Length: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RigidTransform3")
             .field("rotation", &self.rotation)
             .field("translation", &self.translation)

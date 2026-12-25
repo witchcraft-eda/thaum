@@ -1,6 +1,6 @@
 //! Linear unit arithmetic keeps the value's family and treats units as fixed scales.
 
-use std::ops::{Div, Mul, Neg};
+use core::ops::{Div, Mul, Neg};
 
 use super::{Dual, DualResult};
 use crate::{Number, Unit, UnitDiv, UnitMul};

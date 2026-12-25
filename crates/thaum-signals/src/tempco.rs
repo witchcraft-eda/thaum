@@ -1,9 +1,14 @@
-use std::fmt;
-use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
-use std::str::FromStr;
+#[cfg(feature = "alloc")]
+use alloc::{format, string::String};
+use core::fmt;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+#[cfg(feature = "alloc")]
+use core::str::FromStr;
+#[cfg(feature = "alloc")]
+use thaum::ParseQuantityError;
 use thaum::f64::{InverseTemperature, TemperatureDifference, delta_kelvin, reciprocal_kelvin};
 use thaum::format::normalize_zero;
-use thaum::{FloatClassification, ParseQuantityError, Ppm, Zero};
+use thaum::{FloatClassification, Ppm, Zero};
 
 /// Temperature coefficient in parts per million per degree Celsius (`ppm/degC`, equivalent to `ppm/K`).
 #[repr(transparent)]
@@ -219,6 +224,7 @@ impl fmt::Display for TempCoPpm {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl FromStr for TempCoPpm {
     type Err = ParseQuantityError;
 

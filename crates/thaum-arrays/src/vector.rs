@@ -1,7 +1,7 @@
 use super::{QuantityVectorViewExt, ShapeError, VectorView, VectorViewMut};
-use std::marker::PhantomData;
-use std::ops::{Add, Deref, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Range, Sub};
-use std::sync::Arc;
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::marker::PhantomData;
+use core::ops::{Add, Deref, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Range, Sub};
 use thaum::Vector;
 use thaum::Zero;
 
@@ -51,8 +51,8 @@ pub struct DynamicVector<Q, B = Box<[Q]>> {
 /// ```
 pub type SharedVector<Q> = DynamicVector<Q, Arc<Box<[Q]>>>;
 
-impl<Q, B: std::fmt::Debug> std::fmt::Debug for DynamicVector<Q, B> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<Q, B: core::fmt::Debug> core::fmt::Debug for DynamicVector<Q, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DynamicVector")
             .field("data", &self.data)
             .finish()

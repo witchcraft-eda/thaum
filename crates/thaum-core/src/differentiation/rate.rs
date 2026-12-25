@@ -1,7 +1,7 @@
 //! Fallback time rates for kinds and named spaces without a dedicated rate name.
 
 use crate::{Accumulable, SumAlgorithm};
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use crate::{Coordinate, QuantitySpace, TimeDerivative};
 
@@ -170,12 +170,12 @@ impl<S: Neg<Output = S>> Neg for PerSecond<S> {
     }
 }
 
-impl<S: Copy + Add<Output = S>> std::ops::AddAssign for PerSecond<S> {
+impl<S: Copy + Add<Output = S>> core::ops::AddAssign for PerSecond<S> {
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
 }
-impl<S: Copy + Sub<Output = S>> std::ops::SubAssign for PerSecond<S> {
+impl<S: Copy + Sub<Output = S>> core::ops::SubAssign for PerSecond<S> {
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }

@@ -1,8 +1,15 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 //! Frame-safe length points and proper rigid transforms. Rotations are active,
 //! right-handed, and act on column vectors. `b * a` applies a first, then b.
 //! Re-expressing velocity components does not compute motion in a moving frame.
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 mod promotion;
 mod representation;
 #[doc(hidden)]

@@ -1,7 +1,7 @@
 use super::{Vector, VectorFactor};
 use crate::Zero;
 use crate::{Accumulable, SumAlgorithm};
-use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 impl<Q: Zero, const N: usize, F> Zero for Vector<Q, N, F> {
     const ZERO: Self = Self::from_framed_array([const { Q::ZERO }; N]);

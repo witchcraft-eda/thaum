@@ -3,8 +3,14 @@
 //! Import [`mod@f64`] or [`mod@f32`] for precision-specific constructors, units and
 //! operations on borrowed views. The crate root exposes the generic containers.
 //! Fixed-size vectors and matrices from `thaum` interoperate via `.view()`.
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
+
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 mod readme {}
@@ -37,6 +43,7 @@ pub use views::{
     ComplexMatrixViewExt, ComplexVectorViewExt, QuantityMatrixViewExt, QuantityVectorViewExt,
 };
 
+use alloc::vec::Vec;
 use broomstick_views::{check_shape as shape, checked_count as count};
 
 /// Extension traits for operations on shared vector and matrix views.
@@ -73,6 +80,7 @@ macro_rules! precision {
     ($scalar:ident) => {
         #[doc = concat!("Runtime shapes, typed quantities and constructors for `", stringify!($scalar), "`.")]
         pub mod $scalar {
+            use alloc::{boxed::Box, vec::Vec};
             pub use thaum::$scalar::*;
             pub use crate::{
                 ComplexMatrixViewExt, ComplexVectorViewExt, DynamicIter, DynamicIterMut,

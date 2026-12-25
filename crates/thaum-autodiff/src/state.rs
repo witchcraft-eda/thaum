@@ -16,13 +16,13 @@ where
     pub evaluations: usize,
 }
 
-impl<A: StateSpace<C>, B: StateSpace<D> + std::fmt::Debug, C, D> std::fmt::Debug
+impl<A: StateSpace<C>, B: StateSpace<D> + core::fmt::Debug, C, D> core::fmt::Debug
     for StateLinearization<A, B, C, D>
 where
     B::Increment: QuantitySpace<Scalar = <A::Increment as QuantitySpace>::Scalar>,
-    <A::Increment as QuantitySpace>::Scalar: std::fmt::Debug,
+    <A::Increment as QuantitySpace>::Scalar: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("StateLinearization")
             .field("value", &self.value)
             .field("jacobian", &self.jacobian)
@@ -52,7 +52,7 @@ where
     <O::Values as StateSpace<D>>::Increment:
         QuantitySpace<Scalar = <A::Increment as QuantitySpace>::Scalar>,
 {
-    try_linearize_state(|s| Ok::<_, std::convert::Infallible>(model(s)), state)
+    try_linearize_state(|s| Ok::<_, core::convert::Infallible>(model(s)), state)
         .map_err(LinearizationError::into_differentiation)
 }
 

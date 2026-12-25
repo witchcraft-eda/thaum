@@ -55,7 +55,8 @@ use super::{
     DynamicMatrix, DynamicVector, GemmProduct, MatrixView, MatrixViewMut, ShapeError, VectorView,
     VectorViewMut, shape,
 };
-use std::ops::{Div, Mul};
+use alloc::vec::Vec;
+use core::ops::{Div, Mul};
 use thaum::Zero;
 use thaum::{
     Complex, Coordinate, DotProduct, FloatClassification, Matrix, NormalizeError, RealScalar,
@@ -234,8 +235,8 @@ impl<Q> QuantityMatrixViewExt<Q> for MatrixView<'_, Q> {
         Q: Copy,
     {
         shape((R, C), self.shape())?;
-        Ok(Matrix::from_array(std::array::from_fn(|r| {
-            std::array::from_fn(|c| self[(r, c)])
+        Ok(Matrix::from_array(core::array::from_fn(|r| {
+            core::array::from_fn(|c| self[(r, c)])
         })))
     }
 
@@ -631,7 +632,7 @@ impl<Q> QuantityVectorViewExt<Q> for VectorView<'_, Q> {
                 actual: self.len(),
             });
         }
-        Ok(Vector::from_array(std::array::from_fn(|i| self[i])))
+        Ok(Vector::from_array(core::array::from_fn(|i| self[i])))
     }
 
     fn in_unit<S: thaum::UnitSpec>(
