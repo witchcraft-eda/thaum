@@ -45,9 +45,6 @@ Enable `serde` separately to serialize quantities, readings, and supported compa
 
 ## Development ##
 
-For a local checkout, put [Broomstick](https://github.com/witchcraft-eda/broomstick)
-and [Gemmstone](https://github.com/witchcraft-eda/gemmstone) beside `thaum`.
-
 Run `cargo test --workspace --all-features` from this directory.
 
 See the [example index](https://github.com/witchcraft-eda/thaum/blob/main/examples/README.md)

@@ -27,20 +27,20 @@ thaum-signals = { path = "crates/thaum-signals", version = "0.1.0" }
 thaum-simd = { path = "crates/thaum-simd", version = "0.1.0" }
 thaum-tables = { path = "crates/thaum-tables", version = "0.1.0" }
 thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0" }
-broomstick-core = { path = "../broomstick/crates/broomstick-core", version = "0.2.0" }
-broomstick-sum = { path = "../broomstick/crates/broomstick-sum", version = "0.2.0" }
-broomstick-complex = { path = "../broomstick/crates/broomstick-complex", version = "0.2.0" }
-broomstick-views = { path = "../broomstick/crates/broomstick-views", version = "0.2.0" }
-broomstick-differentiation = { path = "../broomstick/crates/broomstick-differentiation", version = "0.2.0" }
-broomstick-interpolation = { path = "../broomstick/crates/broomstick-interpolation", version = "0.2.0" }
-broomstick-interval = { path = "../broomstick/crates/broomstick-interval", version = "0.2.0" }
-broomstick-quadrature = { path = "../broomstick/crates/broomstick-quadrature", version = "0.2.0" }
-broomstick-simd = { path = "../broomstick/crates/broomstick-simd", version = "0.2.0" }
-gemmstone = { path = "../gemmstone", version = "0.2.0", default-features = false }
-gemmstone-core = { path = "../gemmstone/crates/gemmstone-core", version = "0.2.0" }
-gemmstone-fixed = { path = "../gemmstone/crates/gemmstone-fixed", version = "0.2.0" }
-gemmstone-dense = { path = "../gemmstone/crates/gemmstone-dense", version = "0.2.0", default-features = false }
-gemmstone-kernels = { path = "../gemmstone/crates/gemmstone-kernels", version = "0.2.0", default-features = false }
+broomstick-core = "0.2.0"
+broomstick-sum = "0.2.0"
+broomstick-complex = "0.2.0"
+broomstick-views = "0.2.0"
+broomstick-differentiation = "0.2.0"
+broomstick-interpolation = "0.2.0"
+broomstick-interval = "0.2.0"
+broomstick-quadrature = "0.2.0"
+broomstick-simd = "0.2.0"
+gemmstone = { version = "0.2.0", default-features = false }
+gemmstone-core = "0.2.0"
+gemmstone-fixed = "0.2.0"
+gemmstone-dense = { version = "0.2.0", default-features = false }
+gemmstone-kernels = { version = "0.2.0", default-features = false }
 thiserror = "2"
 num-traits = "0.2"
 serde = "1"

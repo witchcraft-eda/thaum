@@ -30,10 +30,10 @@ autodiff = ["model", "dep:broomstick-differentiation"]
 thiserror = { version = "2", default-features = false }
 gemmstone-fixed = { workspace = true, optional = true }
 thaum-model = { workspace = true, optional = true }
-broomstick-core = { path = "../../../broomstick/crates/broomstick-core", version = "0.2.0", default-features = false }
+broomstick-core = { version = "0.2.0", default-features = false }
 broomstick-complex = { workspace = true, optional = true }
 broomstick-differentiation = { workspace = true, optional = true }
-broomstick-sum = { path = "../../../broomstick/crates/broomstick-sum", version = "0.2.0", default-features = false }
+broomstick-sum = { version = "0.2.0", default-features = false }
 broomstick-views = { workspace = true, optional = true }
 thaum-macros = { workspace = true, optional = true }
 num-traits = { workspace = true, optional = true }
