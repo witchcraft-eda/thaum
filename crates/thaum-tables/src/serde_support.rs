@@ -1,7 +1,14 @@
 //! Only the source knots and values belong in the file. Rebuild coefficients
 //! through the same checked constructors as a table created in memory.
-use super::{Axis, BicubicData, BicubicGrid, Curve, CurveData, Data, Error, Grid, Value};
+
+use alloc::vec::Vec;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+use super::{
+    Axis, BicubicData, BicubicGrid, Boundary, ChebyshevCurve, Curve, CurveData, Data, Error, Grid,
+    Value,
+};
 
 impl<X: Value + Serialize, V: Value + Serialize> Serialize for Curve<X, V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -15,6 +22,47 @@ impl<'de, X: Value + Deserialize<'de>, V: Value + Deserialize<'de>> Deserialize<
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         CurveData::deserialize(deserializer)?
             .try_into()
+            .map_err(D::Error::custom)
+    }
+}
+
+impl<X: Value + Serialize, Y: Value> Serialize for ChebyshevCurve<X, Y> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a, X> {
+            lower: X,
+            upper: X,
+            coefficients: &'a [f64],
+            boundary: Boundary,
+        }
+
+        let (lower, upper) = self.domain();
+
+        Wire {
+            lower,
+            upper,
+            coefficients: self.coefficients(),
+            boundary: self.boundary(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, X: Value + Deserialize<'de>, Y: Value> Deserialize<'de> for ChebyshevCurve<X, Y> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire<X> {
+            lower: X,
+            upper: X,
+            coefficients: Vec<f64>,
+            boundary: Boundary,
+        }
+
+        let wire = Wire::<X>::deserialize(deserializer)?;
+
+        ChebyshevCurve::from_coefficients(wire.lower, wire.upper, wire.coefficients)
+            .map(|curve| curve.with_boundary(wire.boundary))
             .map_err(D::Error::custom)
     }
 }

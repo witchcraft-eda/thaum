@@ -30,6 +30,7 @@ std = [
     "broomstick-sum/std",
 ]
 tables = ["dep:thaum-tables"]
+spectral = ["std", "dep:furrier", "thaum/linear"]
 serde = ["alloc", "dep:serde", "thaum/serde", "thaum-signals/serde"]
 
 [dependencies]
@@ -44,6 +45,7 @@ broomstick-simd = { workspace = true, default-features = false }
 thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "views"] }
 thaum-signals = { workspace = true, default-features = false }
 thaum-simd = { path = "../thaum-simd", version = "0.1.0", default-features = false }
+furrier = { workspace = true, optional = true }
 serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 
 [dev-dependencies]

@@ -97,6 +97,7 @@ UMBRELLA_FEATURES = [
     "series",
     "signals",
     "simd",
+    "spectral",
     "uncertainty",
     "full",
 ]

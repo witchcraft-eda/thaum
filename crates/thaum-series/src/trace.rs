@@ -9,8 +9,10 @@ use thaum::{Coordinate, PrefixedUnit, RealScalar, SampleValue};
 use crate::PrefixedSeries;
 
 mod arithmetic;
+mod lod;
 mod metrics;
 pub use arithmetic::check_axis;
+pub use lod::align_traces;
 pub use metrics::EdgeDirection;
 
 /// Errors in the axis, sample sequence or query coordinate.
@@ -410,7 +412,7 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     pub fn to_curve(
         &self,
         boundary: Boundary,
-        interpolation: Interpolation,
+        interpolation: thaum_tables::Interpolation,
     ) -> Result<thaum_tables::Curve<X, Y>, TraceError> {
         let axis = thaum_tables::Axis::new(self.axis().to_vec(), boundary);
         thaum_tables::Curve::new(axis, self.values().to_vec(), interpolation)

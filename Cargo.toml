@@ -42,6 +42,7 @@ gemmstone-core = "0.2.0"
 gemmstone-fixed = { version = "0.2.0", default-features = false }
 gemmstone-dense = { version = "0.2.0", default-features = false }
 gemmstone-kernels = { version = "0.2.0", default-features = false }
+furrier = { version = "0.1.0", default-features = false, features = ["spectral"] }
 thiserror = { version = "2", default-features = false }
 num-traits = { version = "0.2", default-features = false }
 serde = { version = "1", default-features = false }
@@ -128,6 +129,7 @@ model = ["dep:thaum-model", "linear", "thaum-core/model"]
 series = ["dep:thaum-series", "alloc"]
 signals = ["dep:thaum-signals"]
 simd = ["dep:thaum-simd", "linear"]
+spectral = ["std", "series", "signals", "thaum-series/spectral"]
 tables = ["dep:thaum-tables", "alloc", "thaum-series?/tables"]
 uncertainty = ["std", "dep:thaum-uncertainty", "model"]
 full = ["arrays", "autodiff", "geometry", "interval", "linalg", "model", "series", "signals", "simd", "tables", "uncertainty"]

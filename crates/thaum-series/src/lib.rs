@@ -30,7 +30,7 @@ mod trace;
 pub use dataset::{Dataset, SharedTrace};
 pub use runtime::{SeriesUnit, UnitSeries};
 pub use thaum::Slope;
-pub use trace::{EdgeDirection, Trace, TraceError, TraceRef, check_axis};
+pub use trace::{EdgeDirection, Trace, TraceError, TraceRef, align_traces, check_axis};
 
 /// A failed conversion or integration, with sample indices in storage order.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -924,6 +924,9 @@ impl<'de, Q: PrefixedUnit> serde::Deserialize<'de> for PrefixedSeries<Q> {
         Self::from_wire(&raw.prefix, &raw.unit, raw.values).map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(feature = "spectral")]
+pub mod spectral;
 
 /// Serde adapters (`#[serde(with = "thaum_series::serde_series")]` and submodules) that serialize
 /// Rust `Vec<Q>`, `Vec<f64>`, `Vec<Decibel>`, etc. strictly as headered `{ prefix, unit, values }`

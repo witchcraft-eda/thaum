@@ -1,7 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 //! Four-lane SIMD bulk quantity slice kernels (`aarch64` NEON with portable 4-lane
-//! fallback on all other targets) and [`BlockedNeumaier`](thaum::BlockedNeumaier)
+//! fallback on all other targets) and [`BlockedNeumaier`]
 //! compensated reductions.
 //!
 //! All bulk kernels preserve `thaum` exact numeric and physical contracts:
@@ -18,8 +18,12 @@
 //!   NaN operand is ignored in `min_max`; an all-NaN non-empty slice produces `(NaN, NaN)`;
 //!   and signed zeros order `-0.0 < +0.0`.
 //! - `sum_blocked_neumaier` and `dot_blocked_neumaier` match 4-lane
-//!   [`BlockedNeumaier`](thaum::BlockedNeumaier) bit-for-bit and agree with sequential
+//!   [`BlockedNeumaier`] bit-for-bit and agree with sequential
 //!   [`Neumaier`](thaum::Neumaier) within `<= 2 ULP` on compensated sums.
+//! - Typed slice kernels (`axpy_into`, `prefix_sum_into`, `sum_abs`, `max_abs`,
+//!   `norm_l2`, and `clamp_into`) operate zero-allocation in canonical SI coordinates,
+//!   preserving unit multiplication and excluding affine temperature points from linear
+//!   operations at compile time while still allowing `clamp_into` on temperature points.
 //!
 //! ```
 //! use thaum::f64::*;
@@ -58,11 +62,11 @@ extern crate std;
 
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
-#[cfg(feature = "views")]
-use thaum::Float;
+use broomstick_sum::{BlockedNeumaier, SumAlgorithm};
 use thaum::conversion::LinearScale;
 use thaum::{
-    Coordinate, FloatClassification, Magnitude, Number, ShapeError, TemperatureUnit, Unit,
+    Arithmetic, Coordinate, Elementary, Float, FloatClassification, Magnitude, Number, ShapeError,
+    TemperatureUnit, Unit, Zero,
 };
 
 #[cfg(feature = "dot")]
@@ -446,7 +450,7 @@ pub fn min_max<Q: SimdElement>(values: &[Q]) -> Option<(Q, Q)> {
         .map(|(lo, hi)| (Q::from_raw_scalar(lo), Q::from_raw_scalar(hi)))
 }
 
-/// Four-lane [`BlockedNeumaier`](thaum::BlockedNeumaier) compensated sum over a contiguous
+/// Four-lane [`BlockedNeumaier`] compensated sum over a contiguous
 /// slice of linear quantities or scalars.
 #[inline]
 pub fn sum_blocked_neumaier<Q>(values: &[Q]) -> Q
@@ -458,7 +462,7 @@ where
     Q::from_si(raw)
 }
 
-/// Four-lane [`BlockedNeumaier`](thaum::BlockedNeumaier) compensated dot product over two
+/// Four-lane [`BlockedNeumaier`] compensated dot product over two
 /// contiguous slices using their registered [`DotProduct`] physical output kind.
 ///
 /// # Errors
@@ -570,6 +574,76 @@ where
     Ok(())
 }
 
+/// Typed out-of-place AXPY `out[i] = a * x[i] + y[i]` in canonical SI coordinates.
+///
+/// Preserves compile-time physical unit multiplication (`A * X = Y`), such as
+/// `ElectricalConductance * &[Voltage] + &[Current] -> &mut [Current]`,
+/// `Frequency * &[Length] + &[Velocity] -> &mut [Velocity]`, or dimensionless
+/// `f64 * &[Length] + &[Length] -> &mut [Length]`. Rejects length mismatches
+/// atomically before modifying `out`, and rejects affine temperature points or
+/// incompatible units at compile time.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `x`, `y`, and `out` do not all have the same length.
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::axpy_into;
+///
+/// let g = 0.5 * siemens;
+/// let v = [2.0 * volt, 4.0 * volt];
+/// let i0 = [0.25 * ampere, -0.5 * ampere];
+/// let mut out = [Current::ZERO; 2];
+/// axpy_into(g, &v, &i0, &mut out)?;
+/// assert_eq!(out, [1.25 * ampere, 1.5 * ampere]);
+/// # Ok::<(), thaum::ShapeError>(())
+/// ```
+///
+/// Affine temperature points are rejected at compile time:
+///
+/// ```compile_fail,E0277
+/// use thaum::f64::*;
+/// use thaum_simd::axpy_into;
+///
+/// let x = [celsius.at(20.0), celsius.at(30.0)];
+/// let y = [celsius.at(10.0), celsius.at(15.0)];
+/// let mut out = [celsius.at(0.0); 2];
+/// let _ = axpy_into(2.0, &x, &y, &mut out);
+/// ```
+///
+/// Incompatible physical units are rejected at compile time:
+///
+/// ```compile_fail
+/// use thaum::f64::*;
+/// use thaum_simd::axpy_into;
+///
+/// let g = 0.5 * siemens;
+/// let v = [2.0 * volt, 4.0 * volt];
+/// let lengths = [1.0 * meter, 2.0 * meter];
+/// let mut out = [Length::ZERO; 2];
+/// let _ = axpy_into(g, &v, &lengths, &mut out);
+/// ```
+pub fn axpy_into<A, X, Y>(a: A, x: &[X], y: &[Y], out: &mut [Y]) -> Result<(), ShapeError>
+where
+    X: SimdElement + Coordinate<Scalar = <X as SimdElement>::Scalar>,
+    Y: SimdElement + Coordinate<Scalar = <X as SimdElement>::Scalar>,
+    A: Coordinate<Scalar = <X as SimdElement>::Scalar> + core::ops::Mul<X, Output = Y>,
+{
+    check_lengths(x.len(), y.len())?;
+    check_lengths(x.len(), out.len())?;
+
+    let alpha = a.into_si();
+
+    for ((&xv, &yv), dst) in x.iter().zip(y).zip(out) {
+        *dst = Y::from_si(alpha * xv.into_si() + yv.into_si());
+    }
+
+    Ok(())
+}
+
 /// Elementwise absolute value `out[i] = |values[i]|` for linear quantities.
 /// Rejects length mismatches before modifying `out`.
 ///
@@ -589,6 +663,300 @@ where
         *dst = src.abs();
     }
     Ok(())
+}
+
+/// Clamp each element of `src` to the inclusive interval `[min, max]`, writing
+/// into `dst` with zero heap allocations.
+///
+/// Works on both linear quantities and affine [`Temperature`](thaum::f64::Temperature)
+/// points. `NaN` elements in `src` are preserved, matching [`f64::clamp`] and
+/// [`Quantity::clamp`](thaum::Quantity::clamp). Rejects length mismatches atomically
+/// before checking bounds or modifying `dst`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `src.len() != dst.len()`.
+///
+/// # Panics
+///
+/// Panics if `!(min <= max)` (that is, `min > max` or either bound is `NaN`).
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::clamp_into;
+///
+/// let temps = [celsius.at(-10.0), celsius.at(25.0), celsius.at(120.0)];
+/// let mut clamped = [celsius.at(0.0); 3];
+/// clamp_into(&temps, celsius.at(0.0), celsius.at(100.0), &mut clamped)?;
+/// assert_eq!(clamped, [celsius.at(0.0), celsius.at(25.0), celsius.at(100.0)]);
+/// # Ok::<(), thaum::ShapeError>(())
+/// ```
+pub fn clamp_into<Q>(src: &[Q], min: Q, max: Q, dst: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: SimdElement + PartialOrd,
+{
+    check_lengths(src.len(), dst.len())?;
+    assert!(
+        min <= max,
+        "clamp bounds must satisfy min <= max and must not be NaN"
+    );
+
+    for (&value, out) in src.iter().zip(dst.iter_mut()) {
+        *out = if value < min {
+            min
+        } else if value > max {
+            max
+        } else {
+            value
+        };
+    }
+
+    Ok(())
+}
+
+/// Compute compensated Neumaier inclusive prefix sums `dst[i] = sum(src[0..=i])`
+/// with zero heap allocations.
+///
+/// Rejects length mismatches atomically before modifying `dst`. Affine
+/// temperature points are rejected at compile time because they do not
+/// implement [`Coordinate`].
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `src.len() != dst.len()`.
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::prefix_sum_into;
+///
+/// let steps = [1e16 * meter, 1.0 * meter, -1e16 * meter, 2.0 * meter];
+/// let mut totals = [Length::ZERO; 4];
+/// prefix_sum_into(&steps, &mut totals)?;
+/// assert_eq!(totals, [1e16 * meter, 1e16 * meter, 1.0 * meter, 3.0 * meter]);
+/// # Ok::<(), thaum::ShapeError>(())
+/// ```
+///
+/// Affine temperature points cannot be prefix-summed:
+///
+/// ```compile_fail,E0277
+/// use thaum::f64::*;
+/// use thaum_simd::prefix_sum_into;
+///
+/// let temps = [celsius.at(20.0), celsius.at(30.0)];
+/// let mut out = [celsius.at(0.0); 2];
+/// let _ = prefix_sum_into(&temps, &mut out);
+/// ```
+pub fn prefix_sum_into<Q>(src: &[Q], dst: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    check_lengths(src.len(), dst.len())?;
+
+    let mut sum = <Q as SimdElement>::Scalar::ZERO;
+    let mut correction = <Q as SimdElement>::Scalar::ZERO;
+
+    for (&value, out) in Q::as_scalar_slice(src)
+        .iter()
+        .zip(Q::as_scalar_slice_mut(dst))
+    {
+        let next = sum + value;
+
+        if Arithmetic::is_finite(next) {
+            if Magnitude::abs(sum) >= Magnitude::abs(value) {
+                correction += (sum - next) + value;
+            } else {
+                correction += (value - next) + sum;
+            }
+        } else {
+            correction = <Q as SimdElement>::Scalar::ZERO;
+        }
+
+        sum = next;
+        *out = sum + correction;
+    }
+
+    Ok(())
+}
+
+/// Compensated `L1` norm (`sum |x_i|`) over a contiguous slice of linear quantities,
+/// preserving physical units `Q`.
+///
+/// Empty slices return zero. Affine temperature points are rejected at compile time.
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::sum_abs;
+///
+/// let displacements = [-2.5 * meter, 1.5 * meter, -4.0 * meter];
+/// assert_eq!(sum_abs(&displacements), 8.0 * meter);
+/// assert_eq!(sum_abs::<Length>(&[]), Length::ZERO);
+/// ```
+///
+/// Affine temperature points cannot be summed:
+///
+/// ```compile_fail,E0277
+/// use thaum::f64::*;
+/// use thaum_simd::sum_abs;
+///
+/// let temps = [celsius.at(20.0), celsius.at(30.0)];
+/// let _ = sum_abs(&temps);
+/// ```
+#[inline]
+pub fn sum_abs<Q>(values: &[Q]) -> Q
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    let raw = BlockedNeumaier::sum(
+        Q::as_scalar_slice(values)
+            .iter()
+            .map(|&v| Magnitude::abs(v)),
+    );
+
+    Q::from_si(raw)
+}
+
+/// Maximum absolute value (`L∞` norm, `max |x_i|`) over a contiguous slice of
+/// linear quantities, preserving physical units `Q`.
+///
+/// Follows [`min_max`] `NaN` semantics:
+/// - Empty slices return `None`.
+/// - Single `NaN` elements are ignored when at least one non-`NaN` value is present.
+/// - Non-empty slices containing only `NaN`s return `Some(NaN)`.
+///
+/// Affine temperature points are rejected at compile time.
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::max_abs;
+///
+/// let voltages = [-5.0 * volt, 2.0 * volt, f64::NAN * volt, 3.5 * volt];
+/// assert_eq!(max_abs(&voltages), Some(5.0 * volt));
+/// assert_eq!(max_abs::<Voltage>(&[]), None);
+/// ```
+///
+/// Affine temperature points are rejected at compile time:
+///
+/// ```compile_fail,E0277
+/// use thaum::f64::*;
+/// use thaum_simd::max_abs;
+///
+/// let temps = [celsius.at(20.0), celsius.at(30.0)];
+/// let _ = max_abs(&temps);
+/// ```
+#[inline]
+pub fn max_abs<Q>(values: &[Q]) -> Option<Q>
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    broomstick_simd::min_max(Q::as_scalar_slice(values))
+        .map(|(lo, hi)| Q::from_si(Float::max(Magnitude::abs(lo), Magnitude::abs(hi))))
+}
+
+/// Overflow- and underflow-safe compensated Euclidean (`L2`) norm `sqrt(sum(x_i^2))`
+/// over a contiguous slice of linear quantities, preserving physical units `Q`.
+///
+/// Scales by `max |x_i|` before squaring and accumulates scaled squares with
+/// Neumaier compensation in `f64` (widening `f32` inputs so no intermediate
+/// precision is lost), with zero heap allocations.
+///
+/// - Empty slices return zero.
+/// - Any `NaN` element returns `NaN` (taking precedence over infinity).
+/// - Any infinite element (with no `NaN`) returns `+inf`.
+///
+/// Affine temperature points are rejected at compile time.
+///
+/// # Examples
+///
+/// ```
+/// use thaum::f64::*;
+/// use thaum_simd::norm_l2;
+///
+/// assert_eq!(norm_l2(&[3.0 * meter, -4.0 * meter]), 5.0 * meter);
+/// assert_eq!(norm_l2::<Length>(&[]), Length::ZERO);
+/// ```
+///
+/// Affine temperature points are rejected at compile time:
+///
+/// ```compile_fail,E0277
+/// use thaum::f64::*;
+/// use thaum_simd::norm_l2;
+///
+/// let temps = [celsius.at(20.0), celsius.at(30.0)];
+/// let _ = norm_l2(&temps);
+/// ```
+pub fn norm_l2<Q>(values: &[Q]) -> Q
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    let scalars = Q::as_scalar_slice(values);
+
+    if scalars.is_empty() {
+        return Q::from_si(<Q as SimdElement>::Scalar::ZERO);
+    }
+
+    let mut scale = 0.0_f64;
+    let mut has_inf = false;
+
+    for &x in scalars {
+        let v = Float::to_f64(x);
+
+        if Float::is_nan(v) {
+            return Q::from_si(<Q as SimdElement>::Scalar::NAN);
+        }
+
+        if Float::is_infinite(v) {
+            has_inf = true;
+            continue;
+        }
+
+        let abs_v = Magnitude::abs(v);
+
+        if abs_v > scale {
+            scale = abs_v;
+        }
+    }
+
+    if has_inf {
+        return Q::from_si(<Q as SimdElement>::Scalar::INFINITY);
+    }
+
+    if scale == 0.0 {
+        return Q::from_si(<Q as SimdElement>::Scalar::ZERO);
+    }
+
+    let mut sum = 0.0_f64;
+    let mut correction = 0.0_f64;
+
+    for &x in scalars {
+        let scaled = Float::to_f64(x) / scale;
+        let term = scaled * scaled;
+        let next = sum + term;
+
+        if Arithmetic::is_finite(next) {
+            if Magnitude::abs(sum) >= Magnitude::abs(term) {
+                correction += (sum - next) + term;
+            } else {
+                correction += (term - next) + sum;
+            }
+        } else {
+            correction = 0.0;
+        }
+
+        sum = next;
+    }
+
+    let sum_sq = sum + correction;
+    let result = scale * Elementary::sqrt(sum_sq);
+
+    Q::from_si(<Q as SimdElement>::Scalar::from_f64(result))
 }
 
 /// Overflow-safe compensated Euclidean 2-norm over a contiguous slice of linear quantities.

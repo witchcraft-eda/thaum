@@ -44,6 +44,8 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+mod chebyshev;
+mod makima;
 #[cfg(feature = "serde")]
 mod serde_support;
 
@@ -51,19 +53,46 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::Mul;
 
-use broomstick_core::Scaled;
+use broomstick_core::{Elementary, Float, Scaled};
 #[cfg(feature = "complex")]
 pub use broomstick_interpolation::ComplexInterpolation;
 use broomstick_interpolation::Samples;
-pub use broomstick_interpolation::{
-    Boundary, Cursor, Error, Interpolation, LogScale, SplineBoundary,
-};
+pub use broomstick_interpolation::{Boundary, Cursor, Error, LogScale, SplineBoundary};
 use broomstick_sum::ScaledSum;
+pub use chebyshev::ChebyshevCurve;
+use thaum::Coordinate;
 use thaum::conversion::LinearScale;
 #[cfg(feature = "autodiff")]
 use thaum::differentiation::Dual;
-use thaum::{Coordinate, RealScalar};
 pub use thaum::{SampleValue as Value, Slope};
+
+/// Interpolation scheme used between adjacent knots on a 1D curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Interpolation {
+    /// Join adjacent knots with straight line segments.
+    Linear,
+    /// Shape-preserving piecewise cubic Hermite interpolation (PCHIP, $C^1$).
+    MonotoneCubic,
+    /// Modified Akima piecewise cubic Hermite interpolation (`makima`, $C^1$),
+    /// smoothly blending local secants with reduced overshoot on flat/step transitions.
+    Makima,
+    /// Global $C^2$ cubic spline with the requested endpoint boundary condition.
+    CubicSpline(SplineBoundary),
+}
+
+impl From<broomstick_interpolation::Interpolation> for Interpolation {
+    #[inline]
+    fn from(kind: broomstick_interpolation::Interpolation) -> Self {
+        match kind {
+            broomstick_interpolation::Interpolation::Linear => Self::Linear,
+            broomstick_interpolation::Interpolation::MonotoneCubic => Self::MonotoneCubic,
+            broomstick_interpolation::Interpolation::CubicSpline(boundary) => {
+                Self::CubicSpline(boundary)
+            }
+        }
+    }
+}
 
 fn physical_secant<X: Value, V: Value>(a: f64, b: f64, width: f64) -> f64 {
     let slope = broomstick_differentiation::secant(a, b, width);
@@ -222,11 +251,17 @@ pub struct BicubicData<X, Y, V> {
     pub spline: Option<SplineBoundary>,
 }
 
+#[derive(Clone, Debug)]
+enum CurveInner<D> {
+    Broomstick(broomstick_interpolation::Curve<D>),
+    Makima(makima::MakimaCurve<D>),
+}
+
 /// Typed 1D curve supporting linear, shape-preserving PCHIP (`MonotoneCubic`),
-/// and global $C^2$ cubic spline interpolation.
+/// Modified Akima (`Makima`), and global $C^2$ cubic spline interpolation.
 #[derive(Clone, Debug)]
 pub struct Curve<X, V, D = CurveData<X, V>> {
-    inner: broomstick_interpolation::Curve<D>,
+    inner: CurveInner<D>,
     marker: PhantomData<fn(X) -> V>,
 }
 
@@ -235,8 +270,24 @@ pub type CurveRef<'a, X, V> = Curve<X, V, SliceCurveData<'a, X, V>>;
 
 impl<X, V, D: PartialEq + Samples<1>> PartialEq for Curve<X, V, D> {
     fn eq(&self, other: &Self) -> bool {
-        self.inner.data() == other.inner.data()
-            && self.inner.interpolation() == other.inner.interpolation()
+        let self_data = match &self.inner {
+            CurveInner::Broomstick(c) => c.data(),
+            CurveInner::Makima(c) => c.data(),
+        };
+        let other_data = match &other.inner {
+            CurveInner::Broomstick(c) => c.data(),
+            CurveInner::Makima(c) => c.data(),
+        };
+        let self_kind = match &self.inner {
+            CurveInner::Broomstick(c) => Interpolation::from(c.interpolation()),
+            CurveInner::Makima(_) => Interpolation::Makima,
+        };
+        let other_kind = match &other.inner {
+            CurveInner::Broomstick(c) => Interpolation::from(c.interpolation()),
+            CurveInner::Makima(_) => Interpolation::Makima,
+        };
+
+        self_data == other_data && self_kind == other_kind
     }
 }
 
@@ -286,12 +337,19 @@ impl<X: Value, V: Value> Samples<1> for SliceCurveData<'_, X, V> {
 
 impl<X: Value, V: Value> TryFrom<CurveData<X, V>> for Curve<X, V> {
     type Error = Error;
+
     fn try_from(data: CurveData<X, V>) -> Result<Self, Error> {
         let kind = data.interpolation;
-        Ok(Self {
-            inner: broomstick_interpolation::Curve::from_data(data, kind)?,
-            marker: PhantomData,
-        })
+        Self::from_data(data, kind)
+    }
+}
+
+impl<'a, X: Value, V: Value> TryFrom<SliceCurveData<'a, X, V>> for CurveRef<'a, X, V> {
+    type Error = Error;
+
+    fn try_from(data: SliceCurveData<'a, X, V>) -> Result<Self, Error> {
+        let kind = data.interpolation;
+        Self::from_data(data, kind)
     }
 }
 
@@ -303,11 +361,15 @@ impl<X: Value, V: Value> Curve<X, V> {
     /// Rejects invalid axes (fewer than two knots, non-finite or non-increasing knots, or
     /// overflowing span), mismatched sample counts, non-finite samples, open periodic seams,
     /// or non-finite cubic spline endpoint slopes.
-    pub fn new(axis: Axis<X>, values: Vec<V>, interpolation: Interpolation) -> Result<Self, Error> {
+    pub fn new(
+        axis: Axis<X>,
+        values: Vec<V>,
+        interpolation: impl Into<Interpolation>,
+    ) -> Result<Self, Error> {
         CurveData {
             axis,
             values,
-            interpolation,
+            interpolation: interpolation.into(),
         }
         .try_into()
     }
@@ -337,17 +399,16 @@ impl<X: Value, V: Value> Curve<X, V> {
         knots: &'a [X],
         values: &'a [V],
         boundary: Boundary,
-        interpolation: Interpolation,
+        interpolation: impl Into<Interpolation>,
     ) -> Result<CurveRef<'a, X, V>, Error> {
+        let interpolation = interpolation.into();
         let data = SliceCurveData {
             axis: SliceAxis::new(knots, boundary),
             values,
             interpolation,
         };
-        Ok(Curve {
-            inner: broomstick_interpolation::Curve::from_data(data, interpolation)?,
-            marker: PhantomData,
-        })
+
+        Curve::from_data(data, interpolation)
     }
 
     /// Construct a zero-copy borrowed $C^2$ cubic spline using physical SI endpoint slopes.
@@ -368,20 +429,68 @@ impl<X: Value, V: Value> Curve<X, V> {
 }
 
 impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
+    /// Construct a typed 1D curve over a custom sample source `D`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes (fewer than two knots, non-finite or non-increasing knots, or
+    /// overflowing span), mismatched sample counts, non-finite samples, open periodic seams,
+    /// or non-finite cubic spline endpoint slopes.
+    pub fn from_data(data: D, interpolation: impl Into<Interpolation>) -> Result<Self, Error> {
+        let interpolation = interpolation.into();
+
+        let inner = match interpolation {
+            Interpolation::Linear => {
+                CurveInner::Broomstick(broomstick_interpolation::Curve::from_data(
+                    data,
+                    broomstick_interpolation::Interpolation::Linear,
+                )?)
+            }
+            Interpolation::MonotoneCubic => {
+                CurveInner::Broomstick(broomstick_interpolation::Curve::from_data(
+                    data,
+                    broomstick_interpolation::Interpolation::MonotoneCubic,
+                )?)
+            }
+            Interpolation::CubicSpline(boundary) => {
+                CurveInner::Broomstick(broomstick_interpolation::Curve::from_data(
+                    data,
+                    broomstick_interpolation::Interpolation::CubicSpline(boundary),
+                )?)
+            }
+            Interpolation::Makima => CurveInner::Makima(makima::MakimaCurve::from_data(data)?),
+        };
+
+        Ok(Self {
+            inner,
+            marker: PhantomData,
+        })
+    }
+
     /// Borrow the underlying 1D sample storage.
     pub fn data(&self) -> &D {
-        self.inner.data()
+        match &self.inner {
+            CurveInner::Broomstick(c) => c.data(),
+            CurveInner::Makima(c) => c.data(),
+        }
     }
 
     /// Interpolation mode used between adjacent knots.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
-        self.inner.interpolation()
+        match &self.inner {
+            CurveInner::Broomstick(c) => Interpolation::from(c.interpolation()),
+            CurveInner::Makima(_) => Interpolation::Makima,
+        }
     }
 
     /// Inclusive `(min, max)` domain of the curve's independent axis.
     pub fn domain(&self) -> (X, X) {
-        let (lo, hi) = self.inner.domain();
+        let (lo, hi) = match &self.inner {
+            CurveInner::Broomstick(c) => c.domain(),
+            CurveInner::Makima(c) => c.domain(),
+        };
+
         (
             X::try_from_sample(lo).expect("validated first knot is representable"),
             X::try_from_sample(hi).expect("validated last knot is representable"),
@@ -396,7 +505,12 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
     /// overflows the precision of `V`, or [`Error::Outside`] if `x` lies outside the
     /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample(&self, x: X) -> Result<V, Error> {
-        reconstruct_value(self.inner.sample(x.sample_value())?)
+        let raw = match &self.inner {
+            CurveInner::Broomstick(c) => c.sample(x.sample_value())?,
+            CurveInner::Makima(c) => c.sample_with_hint(x.sample_value(), &mut 0)?,
+        };
+
+        reconstruct_value(raw)
     }
 
     /// Interpolate only the value, reusing a caller-owned segment cursor.
@@ -407,27 +521,83 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
     /// overflows the precision of `V`, or [`Error::Outside`] if `x` lies outside the
     /// domain under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_cursor(&self, x: X, cursor: &mut Cursor) -> Result<V, Error> {
-        reconstruct_value(self.inner.sample_with_cursor(x.sample_value(), cursor)?)
+        let raw = match &self.inner {
+            CurveInner::Broomstick(c) => c.sample_with_cursor(x.sample_value(), cursor)?,
+            CurveInner::Makima(c) => c.sample_with_hint(x.sample_value(), &mut 0)?,
+        };
+
+        reconstruct_value(raw)
     }
 
-    /// Interpolate a batch of typed coordinates into `out`, reusing a single cursor.
+    /// Interpolate a batch of typed coordinates into `out`, reusing a single segment cursor
+    /// with zero heap allocations.
+    ///
+    /// Length mismatches, non-finite query coordinates, and out-of-domain coordinates under
+    /// [`Boundary::Reject`] are rejected before writing to `out`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error
-    /// from [`Self::sample`].
-    pub fn sample_many(&self, xs: &[X], out: &mut [V]) -> Result<(), Error> {
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, [`Error::NonFinite`] if
+    /// any coordinate or interpolated value is non-finite or overflows `V`, or
+    /// [`Error::Outside`] if any coordinate lies outside the domain under [`Boundary::Reject`]
+    /// or a reconstructed value violates the domain of `V`.
+    pub fn sample_many_into(&self, xs: &[X], out: &mut [V]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {
                 expected: xs.len(),
                 actual: out.len(),
             });
         }
-        let mut cursor = Cursor::default();
-        for (&x, dst) in xs.iter().zip(out.iter_mut()) {
-            *dst = self.sample_with_cursor(x, &mut cursor)?;
+
+        let data = self.data();
+        let boundary = data.boundary(0);
+        let lo = data.knot(0, 0);
+        let hi = data.knot(0, data.count(0) - 1);
+
+        for &x in xs {
+            let raw = x.sample_value();
+
+            if !raw.is_finite() {
+                return Err(Error::NonFinite);
+            }
+
+            if boundary == Boundary::Reject && (raw < lo || raw > hi) {
+                return Err(Error::Outside);
+            }
         }
+
+        match &self.inner {
+            CurveInner::Broomstick(c) => {
+                let mut cursor = Cursor::default();
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    let raw = c.sample_with_cursor(x.sample_value(), &mut cursor)?;
+                    *dst = reconstruct_value(raw)?;
+                }
+            }
+            CurveInner::Makima(c) => {
+                let mut hint = 0usize;
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    let raw = c.sample_with_hint(x.sample_value(), &mut hint)?;
+                    *dst = reconstruct_value(raw)?;
+                }
+            }
+        }
+
         Ok(())
+    }
+
+    /// Interpolate a batch of typed coordinates into `out`, reusing a single cursor.
+    ///
+    /// Equivalent to [`Self::sample_many_into`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error
+    /// from [`Self::sample`].
+    pub fn sample_many(&self, xs: &[X], out: &mut [V]) -> Result<(), Error> {
+        self.sample_many_into(xs, out)
     }
 
     /// Interpolate the curve value and physical derivative at `x`.
@@ -441,6 +611,32 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
     /// under [`Boundary::Reject`] or the value violates the domain of `V`.
     pub fn sample_with_slope(&self, x: X) -> Result<(V, Slope<X, V>), Error> {
         self.sample_with_slope_and_cursor(x, &mut Cursor::default())
+    }
+
+    /// Return the physical first derivative of the curve at `x`.
+    ///
+    /// At interior linear knots, returns the right derivative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, the interpolated value, or the physical slope
+    /// is non-finite or overflows, or [`Error::Outside`] if `x` lies outside the domain
+    /// under [`Boundary::Reject`] or the value violates the domain of `V`.
+    pub fn derivative(&self, x: X) -> Result<Slope<X, V>, Error> {
+        self.sample_with_slope(x).map(|(_, d)| d)
+    }
+
+    /// Return the physical first derivative of the curve at `x`, reusing a segment cursor.
+    ///
+    /// At interior linear knots, returns the right derivative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `x`, the interpolated value, or the physical slope
+    /// is non-finite or overflows, or [`Error::Outside`] if `x` lies outside the domain
+    /// under [`Boundary::Reject`] or the value violates the domain of `V`.
+    pub fn derivative_with_cursor(&self, x: X, cursor: &mut Cursor) -> Result<Slope<X, V>, Error> {
+        self.sample_with_slope_and_cursor(x, cursor).map(|(_, d)| d)
     }
 
     /// Propagate a physical input step, even when the point uses a native scale.
@@ -457,9 +653,11 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
     ) -> Result<Dual<V, V::StepQuantity>, Error> {
         let (v, d) = self.sample_with_slope(x.value)?;
         let tangent = d.apply(x.tangent);
+
         if !tangent.into_si().to_f64().is_finite() {
             return Err(Error::NonFinite);
         }
+
         Ok(Dual::new(v, tangent))
     }
 
@@ -477,17 +675,30 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
         x: X,
         cursor: &mut Cursor,
     ) -> Result<(V, Slope<X, V>), Error> {
-        let (v, d) =
-            self.inner
-                .sample_with_slope_by(x.sample_value(), cursor, physical_secant::<X, V>)?;
-        Ok((reconstruct_value(v)?, slope(d)?))
+        match &self.inner {
+            CurveInner::Broomstick(c) => {
+                let (v, d) =
+                    c.sample_with_slope_by(x.sample_value(), cursor, physical_secant::<X, V>)?;
+
+                Ok((reconstruct_value(v)?, slope(d)?))
+            }
+            CurveInner::Makima(c) => {
+                let (v, d) = c.sample_with_slope_and_hint(x.sample_value(), &mut 0)?;
+
+                Ok((reconstruct_value(v)?, slope_from_native::<X, V>(d)?))
+            }
+        }
     }
 
     /// Return all ascending coordinates inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn crossings(&self, target: V) -> Vec<X> {
-        self.inner
-            .crossings(target.sample_value())
+        let raw_crossings = match &self.inner {
+            CurveInner::Broomstick(c) => c.crossings(target.sample_value()),
+            CurveInner::Makima(c) => c.crossings(target.sample_value()),
+        };
+
+        raw_crossings
             .into_iter()
             .filter_map(X::try_from_sample)
             .collect()
@@ -496,9 +707,12 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
     /// Return the smallest coordinate inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn first_crossing(&self, target: V) -> Option<X> {
-        self.inner
-            .first_crossing(target.sample_value())
-            .and_then(X::try_from_sample)
+        let raw = match &self.inner {
+            CurveInner::Broomstick(c) => c.first_crossing(target.sample_value()),
+            CurveInner::Makima(c) => c.first_crossing(target.sample_value()),
+        };
+
+        raw.and_then(X::try_from_sample)
     }
 
     /// Integrate the piecewise-linear or cubic Hermite curve over its exact domain,
@@ -514,29 +728,50 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
         V::StepQuantity: Mul<X::StepQuantity, Output = Z>,
     {
         let mut sum = ScaledSum::<f64>::new();
-        for segment in self.inner.segments() {
+
+        let mut accumulate = |segment: broomstick_interpolation::Segment| {
             let width = Scaled::new(segment.width);
             let [a, b] = segment.values;
             let half_width = width.shifted(-1);
+
             sum.add_product(half_width, Scaled::new(a));
             sum.add_product(half_width, Scaled::new(b));
+
             if let Some([m, k]) = segment.slopes {
                 let delta = Scaled::from(m) - Scaled::from(k);
                 sum.add_product(width * width, delta / Scaled::from(12.0));
             }
+        };
+
+        match &self.inner {
+            CurveInner::Broomstick(c) => {
+                for segment in c.segments() {
+                    accumulate(segment);
+                }
+            }
+            CurveInner::Makima(c) => {
+                for segment in c.segments() {
+                    accumulate(segment);
+                }
+            }
         }
+
         let mut total = sum.total();
+
         for scale in [V::step_scale(), X::step_scale()] {
             total = match scale {
                 LinearScale::Multiply(f) => total.product(Scaled::new(f)),
                 LinearScale::Divide(f) => total.quotient(Scaled::new(f)),
             };
         }
+
         let si = total.rounded();
         let narrowed = Z::Scalar::from_f64(si);
+
         if !si.is_finite() || !narrowed.to_f64().is_finite() {
             return Err(Error::NonFinite);
         }
+
         Ok(Z::from_si(narrowed))
     }
 }
@@ -1056,12 +1291,22 @@ impl<X: Value, Y: Value, V: Value, D: Samples<2>> BicubicGrid<X, Y, V, D> {
     }
 }
 
+#[derive(Clone, Debug)]
+enum LogCurveInner {
+    Broomstick(broomstick_interpolation::LogCurve),
+    Makima {
+        inner: makima::MakimaCurve<makima::OwnedRawCurveData>,
+        y_scale: LogScale,
+        x_domain: (f64, f64),
+    },
+}
+
 /// Typed 1D curve over a positive logarithmic independent axis (`ln(x)`), supporting
 /// linear ordinates (e.g. Bode magnitude in `Decibel` or phase in `Angle`) and
 /// logarithmic ordinates (e.g. power-law noise spectral density).
 #[derive(Clone, Debug)]
 pub struct LogCurve<X, V> {
-    inner: broomstick_interpolation::LogCurve,
+    inner: LogCurveInner,
     marker: PhantomData<fn(X) -> V>,
 }
 
@@ -1076,7 +1321,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         axis: Axis<X>,
         values: Vec<V>,
         y_scale: LogScale,
-        interpolation: Interpolation,
+        interpolation: impl Into<Interpolation>,
     ) -> Result<Self, Error> {
         Self::from_slices(&axis.knots, &values, axis.boundary, y_scale, interpolation)
     }
@@ -1092,25 +1337,99 @@ impl<X: Value, V: Value> LogCurve<X, V> {
         values: &[V],
         boundary: Boundary,
         y_scale: LogScale,
-        interpolation: Interpolation,
+        interpolation: impl Into<Interpolation>,
     ) -> Result<Self, Error> {
         let raw_x: Vec<f64> = knots.iter().map(|x| x.sample_value()).collect();
         let raw_y: Vec<f64> = values.iter().map(|v| v.sample_value()).collect();
+        let interpolation = interpolation.into();
+
+        let inner = match interpolation {
+            Interpolation::Linear => {
+                LogCurveInner::Broomstick(broomstick_interpolation::LogCurve::from_slices(
+                    &raw_x,
+                    &raw_y,
+                    boundary,
+                    y_scale,
+                    broomstick_interpolation::Interpolation::Linear,
+                )?)
+            }
+            Interpolation::MonotoneCubic => {
+                LogCurveInner::Broomstick(broomstick_interpolation::LogCurve::from_slices(
+                    &raw_x,
+                    &raw_y,
+                    boundary,
+                    y_scale,
+                    broomstick_interpolation::Interpolation::MonotoneCubic,
+                )?)
+            }
+            Interpolation::CubicSpline(spline) => {
+                LogCurveInner::Broomstick(broomstick_interpolation::LogCurve::from_slices(
+                    &raw_x,
+                    &raw_y,
+                    boundary,
+                    y_scale,
+                    broomstick_interpolation::Interpolation::CubicSpline(spline),
+                )?)
+            }
+            Interpolation::Makima => {
+                makima::validate_raw_knots(&raw_x)?;
+
+                if raw_x[0] <= 0.0 {
+                    return Err(Error::NonPositiveKnot);
+                }
+
+                if raw_y.len() != raw_x.len() {
+                    return Err(Error::SampleCount {
+                        expected: raw_x.len(),
+                        actual: raw_y.len(),
+                    });
+                }
+
+                if let Some(index) = raw_y.iter().position(|v| !v.is_finite()) {
+                    return Err(Error::NonFiniteSample { index });
+                }
+
+                let x_domain = (raw_x[0], raw_x[raw_x.len() - 1]);
+                let ln_knots: Vec<f64> = raw_x.iter().map(|&x| Elementary::ln(x)).collect();
+
+                let transformed_y = match y_scale {
+                    LogScale::Linear => raw_y,
+                    LogScale::Log => {
+                        if raw_y.iter().any(|&v| v <= 0.0) {
+                            return Err(Error::Outside);
+                        }
+
+                        raw_y.iter().map(|&v| Elementary::ln(v)).collect()
+                    }
+                };
+
+                let curve = makima::MakimaCurve::from_data(makima::OwnedRawCurveData {
+                    knots: ln_knots,
+                    values: transformed_y,
+                    boundary,
+                })?;
+
+                LogCurveInner::Makima {
+                    inner: curve,
+                    y_scale,
+                    x_domain,
+                }
+            }
+        };
+
         Ok(Self {
-            inner: broomstick_interpolation::LogCurve::from_slices(
-                &raw_x,
-                &raw_y,
-                boundary,
-                y_scale,
-                interpolation,
-            )?,
+            inner,
             marker: PhantomData,
         })
     }
 
     /// Inclusive `(min, max)` domain of the positive independent axis.
     pub fn domain(&self) -> (X, X) {
-        let (lo, hi) = self.inner.domain();
+        let (lo, hi) = match &self.inner {
+            LogCurveInner::Broomstick(c) => c.domain(),
+            LogCurveInner::Makima { x_domain, .. } => *x_domain,
+        };
+
         (
             X::try_from_sample(lo).expect("validated first knot"),
             X::try_from_sample(hi).expect("validated last knot"),
@@ -1120,13 +1439,19 @@ impl<X: Value, V: Value> LogCurve<X, V> {
     /// Scaling mode used for the ordinate ([`LogScale::Linear`] or [`LogScale::Log`]).
     #[inline]
     pub fn y_scale(&self) -> LogScale {
-        self.inner.y_scale()
+        match &self.inner {
+            LogCurveInner::Broomstick(c) => c.y_scale(),
+            LogCurveInner::Makima { y_scale, .. } => *y_scale,
+        }
     }
 
     /// Interpolation mode used in transformed coordinates.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
-        self.inner.interpolation()
+        match &self.inner {
+            LogCurveInner::Broomstick(c) => Interpolation::from(c.interpolation()),
+            LogCurveInner::Makima { .. } => Interpolation::Makima,
+        }
     }
 
     /// Interpolate the curve value at a positive coordinate `x`.
@@ -1137,7 +1462,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
     /// overflows the precision of `V`, or [`Error::Outside`] if `x` is non-positive,
     /// lies outside the domain under [`Boundary::Reject`], or the value violates the domain of `V`.
     pub fn sample(&self, x: X) -> Result<V, Error> {
-        reconstruct_value(self.inner.sample(x.sample_value())?)
+        self.sample_with_cursor(x, &mut Cursor::default())
     }
 
     /// Interpolate the curve value at a positive coordinate `x`, reusing a segment cursor.
@@ -1148,7 +1473,29 @@ impl<X: Value, V: Value> LogCurve<X, V> {
     /// overflows the precision of `V`, or [`Error::Outside`] if `x` is non-positive,
     /// lies outside the domain under [`Boundary::Reject`], or the value violates the domain of `V`.
     pub fn sample_with_cursor(&self, x: X, cursor: &mut Cursor) -> Result<V, Error> {
-        reconstruct_value(self.inner.sample_with_cursor(x.sample_value(), cursor)?)
+        let raw = match &self.inner {
+            LogCurveInner::Broomstick(c) => c.sample_with_cursor(x.sample_value(), cursor)?,
+            LogCurveInner::Makima { inner, y_scale, .. } => {
+                let x_val = x.sample_value();
+
+                if !x_val.is_finite() {
+                    return Err(Error::NonFinite);
+                }
+
+                if x_val <= 0.0 {
+                    return Err(Error::Outside);
+                }
+
+                let y = inner.sample_with_hint(Elementary::ln(x_val), &mut 0)?;
+
+                match y_scale {
+                    LogScale::Linear => y,
+                    LogScale::Log => Elementary::exp(y),
+                }
+            }
+        };
+
+        reconstruct_value(raw)
     }
 
     /// Interpolate a batch of positive coordinates into `out`, reusing a single cursor.
@@ -1164,18 +1511,79 @@ impl<X: Value, V: Value> LogCurve<X, V> {
                 actual: out.len(),
             });
         }
-        let mut cursor = Cursor::default();
-        for (&x, dst) in xs.iter().zip(out.iter_mut()) {
-            *dst = self.sample_with_cursor(x, &mut cursor)?;
+
+        match &self.inner {
+            LogCurveInner::Broomstick(c) => {
+                let mut cursor = Cursor::default();
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    *dst = reconstruct_value(c.sample_with_cursor(x.sample_value(), &mut cursor)?)?;
+                }
+            }
+            LogCurveInner::Makima { inner, y_scale, .. } => {
+                let mut hint = 0usize;
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    let x_val = x.sample_value();
+
+                    if !x_val.is_finite() {
+                        return Err(Error::NonFinite);
+                    }
+
+                    if x_val <= 0.0 {
+                        return Err(Error::Outside);
+                    }
+
+                    let y = inner.sample_with_hint(Elementary::ln(x_val), &mut hint)?;
+                    let raw = match y_scale {
+                        LogScale::Linear => y,
+                        LogScale::Log => Elementary::exp(y),
+                    };
+
+                    *dst = reconstruct_value(raw)?;
+                }
+            }
         }
+
         Ok(())
     }
 
     /// Return all ascending coordinates inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn crossings(&self, target: V) -> Vec<X> {
-        self.inner
-            .crossings(target.sample_value())
+        let raw_target = target.sample_value();
+
+        let raw_crossings = match &self.inner {
+            LogCurveInner::Broomstick(c) => c.crossings(raw_target),
+            LogCurveInner::Makima {
+                inner,
+                y_scale,
+                x_domain: (lo, hi),
+            } => {
+                if !raw_target.is_finite() {
+                    return Vec::new();
+                }
+
+                let transformed = match y_scale {
+                    LogScale::Linear => raw_target,
+                    LogScale::Log => {
+                        if raw_target <= 0.0 {
+                            return Vec::new();
+                        }
+
+                        Elementary::ln(raw_target)
+                    }
+                };
+
+                inner
+                    .crossings(transformed)
+                    .into_iter()
+                    .map(|u| Float::clamp(Elementary::exp(u), *lo, *hi))
+                    .collect()
+            }
+        };
+
+        raw_crossings
             .into_iter()
             .filter_map(X::try_from_sample)
             .collect()
@@ -1184,10 +1592,45 @@ impl<X: Value, V: Value> LogCurve<X, V> {
     /// Return the smallest coordinate inside [`Self::domain`] where the curve equals `target`.
     #[must_use]
     pub fn first_crossing(&self, target: V) -> Option<X> {
-        self.inner
-            .first_crossing(target.sample_value())
-            .and_then(X::try_from_sample)
+        let raw_target = target.sample_value();
+
+        let raw = match &self.inner {
+            LogCurveInner::Broomstick(c) => c.first_crossing(raw_target),
+            LogCurveInner::Makima {
+                inner,
+                y_scale,
+                x_domain: (lo, hi),
+            } => {
+                if !raw_target.is_finite() {
+                    return None;
+                }
+
+                let transformed = match y_scale {
+                    LogScale::Linear => raw_target,
+                    LogScale::Log => (raw_target > 0.0).then(|| Elementary::ln(raw_target))?,
+                };
+
+                inner
+                    .first_crossing(transformed)
+                    .map(|u| Float::clamp(Elementary::exp(u), *lo, *hi))
+            }
+        };
+
+        raw.and_then(X::try_from_sample)
     }
+}
+
+#[cfg(feature = "complex")]
+#[derive(Clone, Debug)]
+enum ComplexCurveInner {
+    Broomstick(broomstick_interpolation::ComplexCurve),
+    Makima {
+        first: makima::MakimaCurve<makima::OwnedRawCurveData>,
+        second: makima::MakimaCurve<makima::OwnedRawCurveData>,
+        x_scale: LogScale,
+        repr: ComplexInterpolation,
+        x_domain: (f64, f64),
+    },
 }
 
 /// Typed 1D complex-valued curve supporting Cartesian (`Re/Im`) and unwrapped Polar
@@ -1196,7 +1639,7 @@ impl<X: Value, V: Value> LogCurve<X, V> {
 #[cfg(feature = "complex")]
 #[derive(Clone, Debug)]
 pub struct ComplexCurve<X, V> {
-    inner: broomstick_interpolation::ComplexCurve,
+    inner: ComplexCurveInner,
     marker: PhantomData<fn(X) -> V>,
 }
 
@@ -1213,7 +1656,7 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         values: &[thaum::Complex<V>],
         x_scale: LogScale,
         representation: ComplexInterpolation,
-        interpolation: Interpolation,
+        interpolation: impl Into<Interpolation>,
     ) -> Result<Self, Error> {
         Self::from_slices(
             &axis.knots,
@@ -1237,29 +1680,140 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         boundary: Boundary,
         x_scale: LogScale,
         representation: ComplexInterpolation,
-        interpolation: Interpolation,
+        interpolation: impl Into<Interpolation>,
     ) -> Result<Self, Error> {
         let raw_x: Vec<f64> = knots.iter().map(|x| x.sample_value()).collect();
         let raw_z: Vec<broomstick_complex::Complex64> = values
             .iter()
             .map(|z| broomstick_complex::Complex64::new(z.re.into_si(), z.im.into_si()))
             .collect();
+        let interpolation = interpolation.into();
+
+        let inner = match interpolation {
+            Interpolation::Linear => {
+                ComplexCurveInner::Broomstick(broomstick_interpolation::ComplexCurve::from_slices(
+                    &raw_x,
+                    &raw_z,
+                    boundary,
+                    x_scale,
+                    representation,
+                    broomstick_interpolation::Interpolation::Linear,
+                )?)
+            }
+            Interpolation::MonotoneCubic => {
+                ComplexCurveInner::Broomstick(broomstick_interpolation::ComplexCurve::from_slices(
+                    &raw_x,
+                    &raw_z,
+                    boundary,
+                    x_scale,
+                    representation,
+                    broomstick_interpolation::Interpolation::MonotoneCubic,
+                )?)
+            }
+            Interpolation::CubicSpline(spline) => {
+                ComplexCurveInner::Broomstick(broomstick_interpolation::ComplexCurve::from_slices(
+                    &raw_x,
+                    &raw_z,
+                    boundary,
+                    x_scale,
+                    representation,
+                    broomstick_interpolation::Interpolation::CubicSpline(spline),
+                )?)
+            }
+            Interpolation::Makima => {
+                makima::validate_raw_knots(&raw_x)?;
+
+                if raw_z.len() != raw_x.len() {
+                    return Err(Error::SampleCount {
+                        expected: raw_x.len(),
+                        actual: raw_z.len(),
+                    });
+                }
+
+                if let Some(index) = raw_z
+                    .iter()
+                    .position(|z| !z.re.is_finite() || !z.im.is_finite())
+                {
+                    return Err(Error::NonFiniteSample { index });
+                }
+
+                let x_domain = (raw_x[0], raw_x[raw_x.len() - 1]);
+                let mapped_knots = match x_scale {
+                    LogScale::Linear => raw_x,
+                    LogScale::Log => {
+                        if raw_x[0] <= 0.0 {
+                            return Err(Error::NonPositiveKnot);
+                        }
+
+                        raw_x.iter().map(|&k| Elementary::ln(k)).collect()
+                    }
+                };
+
+                let (v1, v2): (Vec<f64>, Vec<f64>) = match representation {
+                    ComplexInterpolation::Cartesian => (
+                        raw_z.iter().map(|z| z.re).collect(),
+                        raw_z.iter().map(|z| z.im).collect(),
+                    ),
+                    ComplexInterpolation::Polar => {
+                        let mut mags = Vec::with_capacity(raw_z.len());
+                        let mut phases = Vec::with_capacity(raw_z.len());
+                        let mut prev_phase = 0.0_f64;
+
+                        for (i, z) in raw_z.iter().enumerate() {
+                            mags.push(Float::hypot(z.re, z.im));
+
+                            let raw = Float::atan2(z.im, z.re);
+                            let unwrapped = if i == 0 {
+                                raw
+                            } else {
+                                let mut delta = raw - prev_phase;
+                                delta -= Float::round(delta / core::f64::consts::TAU)
+                                    * core::f64::consts::TAU;
+                                prev_phase + delta
+                            };
+
+                            prev_phase = unwrapped;
+                            phases.push(unwrapped);
+                        }
+
+                        (mags, phases)
+                    }
+                };
+
+                let first = makima::MakimaCurve::from_data(makima::OwnedRawCurveData {
+                    knots: mapped_knots.clone(),
+                    values: v1,
+                    boundary,
+                })?;
+                let second = makima::MakimaCurve::from_data(makima::OwnedRawCurveData {
+                    knots: mapped_knots,
+                    values: v2,
+                    boundary,
+                })?;
+
+                ComplexCurveInner::Makima {
+                    first,
+                    second,
+                    x_scale,
+                    repr: representation,
+                    x_domain,
+                }
+            }
+        };
+
         Ok(Self {
-            inner: broomstick_interpolation::ComplexCurve::from_slices(
-                &raw_x,
-                &raw_z,
-                boundary,
-                x_scale,
-                representation,
-                interpolation,
-            )?,
+            inner,
             marker: PhantomData,
         })
     }
 
     /// Inclusive `(min, max)` domain of the independent axis.
     pub fn domain(&self) -> (X, X) {
-        let (lo, hi) = self.inner.domain();
+        let (lo, hi) = match &self.inner {
+            ComplexCurveInner::Broomstick(c) => c.domain(),
+            ComplexCurveInner::Makima { x_domain, .. } => *x_domain,
+        };
+
         (
             X::try_from_sample(lo).expect("validated first knot"),
             X::try_from_sample(hi).expect("validated last knot"),
@@ -1269,19 +1823,28 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
     /// Scaling mode of the independent axis ([`LogScale::Linear`] or [`LogScale::Log`]).
     #[inline]
     pub fn x_scale(&self) -> LogScale {
-        self.inner.x_scale()
+        match &self.inner {
+            ComplexCurveInner::Broomstick(c) => c.x_scale(),
+            ComplexCurveInner::Makima { x_scale, .. } => *x_scale,
+        }
     }
 
     /// Complex coordinate representation ([`ComplexInterpolation::Cartesian`] or [`ComplexInterpolation::Polar`]).
     #[inline]
     pub fn representation(&self) -> ComplexInterpolation {
-        self.inner.representation()
+        match &self.inner {
+            ComplexCurveInner::Broomstick(c) => c.representation(),
+            ComplexCurveInner::Makima { repr, .. } => *repr,
+        }
     }
 
     /// Underlying scalar interpolation mode.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
-        self.inner.interpolation()
+        match &self.inner {
+            ComplexCurveInner::Broomstick(c) => Interpolation::from(c.interpolation()),
+            ComplexCurveInner::Makima { .. } => Interpolation::Makima,
+        }
     }
 
     /// Interpolate the complex value at `x`.
@@ -1292,8 +1855,7 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
     /// or [`Error::Outside`] if `x` is non-positive on a logarithmic axis or lies outside
     /// the domain under [`Boundary::Reject`].
     pub fn sample(&self, x: X) -> Result<thaum::Complex<V>, Error> {
-        let z = self.inner.sample(x.sample_value())?;
-        Ok(thaum::Complex::new(V::from_si(z.re), V::from_si(z.im)))
+        self.sample_with_cursor(x, &mut Cursor::default())
     }
 
     /// Interpolate the complex value at `x`, reusing a segment cursor.
@@ -1308,8 +1870,55 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
         x: X,
         cursor: &mut Cursor,
     ) -> Result<thaum::Complex<V>, Error> {
-        let z = self.inner.sample_with_cursor(x.sample_value(), cursor)?;
-        Ok(thaum::Complex::new(V::from_si(z.re), V::from_si(z.im)))
+        let (re, im) = match &self.inner {
+            ComplexCurveInner::Broomstick(c) => {
+                let z = c.sample_with_cursor(x.sample_value(), cursor)?;
+                (z.re, z.im)
+            }
+            ComplexCurveInner::Makima {
+                first,
+                second,
+                x_scale,
+                repr,
+                ..
+            } => {
+                let raw_x = x.sample_value();
+                let q = match x_scale {
+                    LogScale::Linear => raw_x,
+                    LogScale::Log => {
+                        if !raw_x.is_finite() {
+                            return Err(Error::NonFinite);
+                        }
+
+                        if raw_x <= 0.0 {
+                            return Err(Error::Outside);
+                        }
+
+                        Elementary::ln(raw_x)
+                    }
+                };
+
+                let mut hint = 0usize;
+                let a = first.sample_with_hint(q, &mut hint)?;
+                let b = second.sample_with_hint(q, &mut hint)?;
+
+                let (re, im) = match repr {
+                    ComplexInterpolation::Cartesian => (a, b),
+                    ComplexInterpolation::Polar => {
+                        let (s, c) = Elementary::sin_cos(b);
+                        (a * c, a * s)
+                    }
+                };
+
+                if !re.is_finite() || !im.is_finite() {
+                    return Err(Error::NonFinite);
+                }
+
+                (re, im)
+            }
+        };
+
+        Ok(thaum::Complex::new(V::from_si(re), V::from_si(im)))
     }
 
     /// Interpolate a batch of coordinates into `out`, reusing a single cursor.
@@ -1325,10 +1934,62 @@ impl<X: Value, V: Coordinate<Scalar = f64>> ComplexCurve<X, V> {
                 actual: out.len(),
             });
         }
-        let mut cursor = Cursor::default();
-        for (&x, dst) in xs.iter().zip(out.iter_mut()) {
-            *dst = self.sample_with_cursor(x, &mut cursor)?;
+
+        match &self.inner {
+            ComplexCurveInner::Broomstick(c) => {
+                let mut cursor = Cursor::default();
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    let z = c.sample_with_cursor(x.sample_value(), &mut cursor)?;
+                    *dst = thaum::Complex::new(V::from_si(z.re), V::from_si(z.im));
+                }
+            }
+            ComplexCurveInner::Makima {
+                first,
+                second,
+                x_scale,
+                repr,
+                ..
+            } => {
+                let mut hint = 0usize;
+
+                for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+                    let raw_x = x.sample_value();
+                    let q = match x_scale {
+                        LogScale::Linear => raw_x,
+                        LogScale::Log => {
+                            if !raw_x.is_finite() {
+                                return Err(Error::NonFinite);
+                            }
+
+                            if raw_x <= 0.0 {
+                                return Err(Error::Outside);
+                            }
+
+                            Elementary::ln(raw_x)
+                        }
+                    };
+
+                    let a = first.sample_with_hint(q, &mut hint)?;
+                    let b = second.sample_with_hint(q, &mut hint)?;
+
+                    let (re, im) = match repr {
+                        ComplexInterpolation::Cartesian => (a, b),
+                        ComplexInterpolation::Polar => {
+                            let (s, c) = Elementary::sin_cos(b);
+                            (a * c, a * s)
+                        }
+                    };
+
+                    if !re.is_finite() || !im.is_finite() {
+                        return Err(Error::NonFinite);
+                    }
+
+                    *dst = thaum::Complex::new(V::from_si(re), V::from_si(im));
+                }
+            }
         }
+
         Ok(())
     }
 }
