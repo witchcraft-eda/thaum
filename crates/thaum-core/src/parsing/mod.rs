@@ -256,6 +256,9 @@ pub(crate) fn temperature_unit(
 
 /// Split the original decimal token from the unit suffix without rounding.
 ///
+/// Accepts ASCII `+`/`-` and Unicode minus `−` (U+2212) in both the leading sign
+/// and the scientific exponent.
+///
 /// # Errors
 ///
 /// Returns [`ParseQuantityError::Invalid`] if `text` does not start with a decimal
@@ -268,6 +271,8 @@ pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityEr
 
     if matches!(bytes.first(), Some(b'+' | b'-')) {
         position += 1;
+    } else if text.starts_with('−') {
+        position += '−'.len_utf8();
     }
 
     let digits_start = position;
@@ -292,23 +297,26 @@ pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityEr
         ));
     }
 
-    let mut exponent_digits = position + 1;
+    if matches!(bytes.get(position), Some(b'e' | b'E')) {
+        let mut exponent_digits = position + 1;
 
-    if matches!(bytes.get(exponent_digits), Some(b'+' | b'-')) {
-        exponent_digits += 1;
-    }
+        if matches!(bytes.get(exponent_digits), Some(b'+' | b'-')) {
+            exponent_digits += 1;
+        } else if text[exponent_digits..].starts_with('−') {
+            exponent_digits += '−'.len_utf8();
+        }
 
-    if matches!(bytes.get(position), Some(b'e' | b'E'))
-        && bytes.get(exponent_digits).is_some_and(u8::is_ascii_digit)
-    {
-        position = exponent_digits;
-        while bytes.get(position).is_some_and(u8::is_ascii_digit) {
-            position += 1;
+        if bytes.get(exponent_digits).is_some_and(u8::is_ascii_digit) {
+            position = exponent_digits;
+            while bytes.get(position).is_some_and(u8::is_ascii_digit) {
+                position += 1;
+            }
         }
     }
 
     Ok((&text[..position], text[position..].trim()))
 }
+
 /// Read a finite decimal value and the remaining unit text. The suffix may be
 /// empty and has not yet been checked against the unit catalog.
 ///
@@ -319,9 +327,14 @@ pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityEr
 #[cfg(feature = "alloc")]
 pub fn split_quantity(text: &str) -> Result<(f64, &str), ParseQuantityError> {
     let (token, units) = split_quantity_tokens(text)?;
-    let number: f64 = token
-        .parse()
-        .map_err(|_| ParseQuantityError::new("invalid numeric quantity"))?;
+
+    let number: f64 = if token.is_ascii() {
+        token.parse()
+    } else {
+        token.replace('−', "-").parse()
+    }
+    .map_err(|_| ParseQuantityError::new("invalid numeric quantity"))?;
+
     let mantissa = token.split(['e', 'E']).next().unwrap();
     if !number.is_finite() || (number == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')))
     {
@@ -329,6 +342,7 @@ pub fn split_quantity(text: &str) -> Result<(f64, &str), ParseQuantityError> {
             "quantity is outside the representable range",
         ));
     }
+
     Ok((number, units))
 }
 
@@ -336,7 +350,10 @@ pub fn split_quantity(text: &str) -> Result<(f64, &str), ParseQuantityError> {
 // Their spelling (e.g. A/m or m^2/s) still denotes a dimension.
 #[cfg(feature = "alloc")]
 pub(crate) fn nominal_kind(name: &str, kind: core::any::TypeId) -> Option<core::any::TypeId> {
-    (!name.contains(['*', '/', '^', '·', '²', '³'])).then_some(kind)
+    (!name.contains([
+        '*', '/', '^', '·', '⋅', '⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹', '⁻', '⁺',
+    ]))
+    .then_some(kind)
 }
 
 #[cfg(feature = "alloc")]

@@ -44,6 +44,8 @@ pub use state::PoseIncrement;
 
 #[cfg(feature = "autodiff")]
 mod differentiation;
+#[cfg(feature = "autodiff")]
+pub use differentiation::DualRotation3;
 
 #[cfg(any(feature = "euclid", feature = "nalgebra"))]
 pub mod backends;
@@ -88,6 +90,9 @@ macro_rules! precision {
         pub type Aabb2<Q = Length, F = ()> = crate::Aabb2<Q, F>;
         #[doc = concat!("Unframed 3D active rotation using `", stringify!($p), "`.")]
         pub type Rotation3 = crate::Rotation3<$p>;
+        #[cfg(feature = "autodiff")]
+        #[doc = concat!("Differentiated unframed 3D active rotation using `", stringify!($p), "`.")]
+        pub type DualRotation3 = crate::DualRotation3<$p>;
         crate::unframed::rotation_integration!($p);
         #[doc = concat!("Framed 3D length point defaulting to `", stringify!($p), "` values.")]
         pub type Point3<F, Q = thaum::family::$p::Values> = crate::Point3<F, Q>;

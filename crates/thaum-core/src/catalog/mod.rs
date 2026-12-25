@@ -1,7 +1,7 @@
 use crate::dimension::Dimension;
 use crate::parsing::ParsedUnit;
 use crate::{Coordinate, ParseQuantityError, SiPrefix};
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{borrow::Cow, collections::BTreeMap, format, string::String, vec::Vec};
 
 mod definition;
 #[cfg(feature = "serde")]
@@ -42,10 +42,58 @@ pub trait CatalogUnit:
 /// Catalogs are explicit values: ordinary `FromStr` and Serde never consult them.
 /// Definitions registered in either precision can be parsed in both. Input uses
 /// the same quantity kinds and dimension checks as the built-in parser.
+///
+/// Common engineering non-SI units such as `bar`/`mbar`, `eV`/`keV`/`MeV`,
+/// `rpm`, `Å`/`Å`, and `mil` are built into [`Catalog::si`]. Extend a catalog
+/// with [`Catalog::with`] or [`Catalog::with_unit`] to add domain-specific
+/// units such as `knot` (`kn`/`kt`) or SI-prefixed `Torr`:
+///
+/// ```
+/// # extern crate thaum_core as thaum;
+/// use thaum::f64::*;
+///
+/// let knot = UnitDefinition::exact_ratio("kn", "knot", 1852, 3600, meter / second)?
+///     .alias("kt")?
+///     .alias("knots")?;
+/// let torr = UnitDefinition::exact_ratio("Torr", "torr", 101_325, 760, pascal)?
+///     .with_prefixes();
+/// let catalog = Catalog::si().with(knot)?.with(torr)?;
+///
+/// // Built-in non-SI engineering units resolve directly through Catalog::si().
+/// let pressure: Pressure = catalog.parse("1013.25 mbar")?;
+/// let photon: Energy = catalog.parse("511 keV")?;
+/// let spin: AngularVelocity = catalog.parse("3000 rpm")?;
+/// let bond: Length = catalog.parse("1.54 Å")?;
+/// let bond_sign: Length = catalog.parse("1.54 Å")?;
+/// let trace: Length = catalog.parse("10 mil")?;
+/// assert_eq!(pressure, 101_325.0 * pascal);
+/// assert_eq!(photon, 511.0 * kiloelectronvolt);
+/// assert_eq!(spin, 3000.0 * rpm);
+/// assert_eq!(bond, 1.54 * angstrom);
+/// assert_eq!(bond_sign, bond);
+/// assert_eq!(trace, 10.0 * imperial::mil);
+///
+/// // Custom units support aliases, SI prefixes, and compound expressions.
+/// let airspeed: Velocity = catalog.parse("180 kn")?;
+/// let vacuum: Pressure = catalog.parse("5 mTorr")?;
+/// let accel: Acceleration = catalog.parse("10 kt/s")?;
+/// assert!((airspeed.in_unit(meter_per_second) - 92.6).abs() < 1e-12);
+/// assert!((vacuum.in_unit(pascal) - 5.0e-3 * 101_325.0 / 760.0).abs() < 1e-12);
+/// assert!((accel.in_unit(meter_per_second_squared) - 18_520.0 / 3600.0).abs() < 1e-12);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     definitions: Vec<UnitDescription>,
     spellings: BTreeMap<String, (ParsedUnit, &'static str)>,
+}
+
+fn canonicalize_lookup(name: &str) -> Cow<'_, str> {
+    if name.is_ascii() || !name.contains(['Å', 'Ω']) {
+        return Cow::Borrowed(name);
+    }
+
+    Cow::Owned(name.replace('Å', "Å").replace('Ω', "Ω"))
 }
 
 impl Catalog {
@@ -96,8 +144,10 @@ impl Catalog {
         &self,
         symbol: &str,
     ) -> Option<(&'static str, crate::conversion::LinearScale)> {
+        let key = canonicalize_lookup(symbol.trim());
+
         self.spellings
-            .get(symbol.trim())
+            .get(key.as_ref())
             .map(|(unit, base)| (*base, unit.conversion()))
     }
 
@@ -153,8 +203,10 @@ impl Catalog {
     }
 
     pub(crate) fn resolve(&self, name: &str) -> Option<ParsedUnit> {
+        let key = canonicalize_lookup(name);
+
         self.spellings
-            .get(name)
+            .get(key.as_ref())
             .map(|&(parsed, _)| parsed)
             .or_else(|| crate::parsing::named_unit(name))
     }
@@ -170,17 +222,22 @@ impl Catalog {
         // global state, or symbolic definition graph is needed.
         let mut expanded = BTreeMap::new();
         let mut add = |name: String, factor: f64, exponent: i16| -> Result<(), CatalogError> {
-            if crate::parsing::reserved_unit_name(&name) {
+            let key = canonicalize_lookup(&name).into_owned();
+
+            if crate::parsing::reserved_unit_name(&name)
+                || (key != name && crate::parsing::reserved_unit_name(&key))
+            {
                 return Err(CatalogError::ReservedName(name));
             }
 
-            if self.spellings.contains_key(&name) {
+            if self.spellings.contains_key(&key) {
                 return Err(CatalogError::DuplicateName(name));
             }
+
             checked_scale(description.scale().value() * factor)?;
 
             if expanded
-                .insert(name.clone(), (factor, exponent))
+                .insert(key, (factor, exponent))
                 .is_some_and(|previous| previous != (factor, exponent))
             {
                 return Err(CatalogError::DuplicateName(name));

@@ -43,7 +43,8 @@ pub trait DisplayUnit: fmt::Display {
 
     #[doc(hidden)]
     fn needs_group(&self) -> bool {
-        self.as_symbol().is_none_or(|s| s.contains(['*', '/', '·']))
+        self.as_symbol()
+            .is_none_or(|s| s.contains(['*', '/', '·', '⋅']))
     }
 }
 
@@ -559,22 +560,59 @@ fn write_formatted_number(
     }
 }
 
-fn write_ascii_symbol(f: &mut fmt::Formatter<'_>, unit: &str) -> fmt::Result {
-    for c in unit.chars() {
+fn superscript_ascii_digit(c: char) -> Option<char> {
+    match c {
+        '⁰' => Some('0'),
+        '¹' => Some('1'),
+        '²' => Some('2'),
+        '³' => Some('3'),
+        '⁴' => Some('4'),
+        '⁵' => Some('5'),
+        '⁶' => Some('6'),
+        '⁷' => Some('7'),
+        '⁸' => Some('8'),
+        '⁹' => Some('9'),
+        _ => None,
+    }
+}
+
+fn write_ascii_symbol(w: &mut impl fmt::Write, unit: &str) -> fmt::Result {
+    let mut chars = unit.chars().peekable();
+
+    while let Some(c) = chars.next() {
         match c {
-            'µ' | 'μ' => f.write_str("u")?,
-            'Ω' | 'Ω' => f.write_str("ohm")?,
-            '°' => f.write_str("deg")?,
-            '℃' => f.write_str("degC")?,
-            '℉' => f.write_str("degF")?,
-            '√' => f.write_str("rt")?,
-            'Δ' => f.write_str("delta_")?,
-            '·' => f.write_str("*")?,
-            '²' => f.write_str("^2")?,
-            '³' => f.write_str("^3")?,
-            other => fmt::Write::write_char(f, other)?,
+            'µ' | 'μ' => w.write_str("u")?,
+            'Ω' | 'Ω' => w.write_str("ohm")?,
+            '°' => w.write_str("deg")?,
+            '℃' => w.write_str("degC")?,
+            '℉' => w.write_str("degF")?,
+            '√' => w.write_str("rt")?,
+            'Δ' | '∆' => w.write_str("delta_")?,
+            '·' | '⋅' => w.write_str("*")?,
+            '−' => w.write_str("-")?,
+            '⁻' | '⁺' => {
+                w.write_str(if c == '⁻' { "^-" } else { "^+" })?;
+                while let Some(d) = chars.peek().copied().and_then(superscript_ascii_digit) {
+                    chars.next();
+                    w.write_char(d)?;
+                }
+            }
+            other => {
+                if let Some(d) = superscript_ascii_digit(other) {
+                    w.write_char('^')?;
+                    w.write_char(d)?;
+                    while let Some(next_d) = chars.peek().copied().and_then(superscript_ascii_digit)
+                    {
+                        chars.next();
+                        w.write_char(next_d)?;
+                    }
+                } else {
+                    w.write_char(other)?;
+                }
+            }
         }
     }
+
     Ok(())
 }
 
@@ -761,37 +799,6 @@ pub fn display_si(si_value: f64, base_symbol: &str) -> DisplayWith<'_> {
 #[cfg(feature = "alloc")]
 pub fn normalize_ascii_unit_symbol(unit: &str) -> String {
     let mut out = String::with_capacity(unit.len());
-    let mut chars = unit.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            'µ' | 'μ' => out.push('u'),
-            'Ω' | 'Ω' => out.push_str("ohm"),
-            '°' => out.push_str("deg"),
-            '℃' => out.push_str("degC"),
-            '℉' => out.push_str("degF"),
-            '√' => out.push_str("rt"),
-            'Δ' => out.push_str("delta_"),
-            '·' => out.push('*'),
-            '⁻' => {
-                out.push_str("^-");
-                if let Some(next) = chars.peek().copied() {
-                    let digit = match next {
-                        '¹' => Some('1'),
-                        '²' => Some('2'),
-                        '³' => Some('3'),
-                        _ => None,
-                    };
-                    if let Some(d) = digit {
-                        chars.next();
-                        out.push(d);
-                    }
-                }
-            }
-            '¹' => out.push_str("^1"),
-            '²' => out.push_str("^2"),
-            '³' => out.push_str("^3"),
-            other => out.push(other),
-        }
-    }
+    let _ = write_ascii_symbol(&mut out, unit);
     out
 }

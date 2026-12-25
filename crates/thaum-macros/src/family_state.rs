@@ -25,6 +25,7 @@ impl Parse for StateDeclaration {
         let vis = input.parse()?;
         input.parse::<Token![struct]>()?;
         let name: Ident = input.parse()?;
+
         let (increment, rate) = if input.peek(Token![=>]) {
             input.parse::<Token![=>]>()?;
             if input.peek(syn::token::Paren) {
@@ -54,6 +55,7 @@ impl Parse for StateDeclaration {
                 format_ident!("{name}Rate"),
             )
         };
+
         let fields: FieldsNamed = input.parse()?;
         if fields.named.is_empty() {
             return Err(Error::new_spanned(
@@ -61,6 +63,7 @@ impl Parse for StateDeclaration {
                 "state_space requires at least one field",
             ));
         }
+
         if increment.unraw() == name.unraw()
             || rate.unraw() == name.unraw()
             || increment.unraw() == rate.unraw()
@@ -70,6 +73,7 @@ impl Parse for StateDeclaration {
                 "state, increment and rate must have distinct names",
             ));
         }
+
         for attr in attrs
             .iter()
             .chain(fields.named.iter().flat_map(|f| &f.attrs))
@@ -81,6 +85,7 @@ impl Parse for StateDeclaration {
                 ));
             }
         }
+
         Ok(Self {
             thaum,
             attrs,
@@ -110,8 +115,27 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
         .map(|f| f.ident.clone().unwrap())
         .collect();
     let visibility: Vec<_> = fields.named.iter().map(|f| f.vis.clone()).collect();
-    let field_attrs: Vec<_> = fields.named.iter().map(|f| f.attrs.as_slice()).collect();
     let sources: Vec<_> = fields.named.iter().map(|f| &f.ty).collect();
+
+    let mut has_local_fields = false;
+    let mut charts = Vec::with_capacity(fields.named.len());
+    let mut stripped_attrs: Vec<Vec<Attribute>> = Vec::with_capacity(fields.named.len());
+
+    for field in &fields.named {
+        let chart = update_frame(field, &thaum)?;
+        has_local_fields |= chart.is_some();
+        charts.push(chart.unwrap_or_else(|| quote!(#thaum::state::Linear)));
+
+        let kept: Vec<Attribute> = field
+            .attrs
+            .iter()
+            .filter(|attr| !attr.path().is_ident("state_space"))
+            .cloned()
+            .collect();
+        stripped_attrs.push(kept);
+    }
+
+    let field_attrs: Vec<&[Attribute]> = stripped_attrs.iter().map(Vec::as_slice).collect();
     let first = sources[0];
     let default = quote!(<#first as #thaum::family::OrdinaryFamily>::Family);
 
@@ -121,8 +145,9 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
         .collect();
     let inc_types: Vec<_> = sources
         .iter()
-        .map(|ty| {
-            quote!(<<#ty as #thaum::StateSpace>::Increment as #thaum::family::FamilyConstant<Q>>::Output)
+        .zip(&charts)
+        .map(|(ty, chart)| {
+            quote!(<<#ty as #thaum::StateSpace<#chart>>::Increment as #thaum::family::FamilyConstant<Q>>::Output)
         })
         .collect();
     let rate_types: Vec<_> = inc_types
@@ -141,8 +166,8 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
         #vis struct #name<Q: #thaum::QuantityFamily = #default> {
             #(#(#field_attrs)* #visibility #names: #state_types,)*
         }
-        impl<Q: #thaum::QuantityFamily> Copy for #name<Q> {}
-        impl<Q: #thaum::QuantityFamily> Clone for #name<Q> {
+        impl<Q: #thaum::QuantityFamily> ::core::marker::Copy for #name<Q> {}
+        impl<Q: #thaum::QuantityFamily> ::core::clone::Clone for #name<Q> {
             fn clone(&self) -> Self { *self }
         }
         impl<Q: #thaum::QuantityFamily> #thaum::TimeDerivative for #name<Q> {
@@ -206,8 +231,25 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
         let values = quote!(#thaum::family::#precision::Values);
         let perturbations = quote!(#thaum::family::#precision::Perturbations);
 
-        result.extend(family_debug_eq(&name, &names, &values));
-        result.extend(family_debug_eq(&name, &names, &perturbations));
+        if has_local_fields {
+            result.extend(family_debug(&name, &names, &values));
+
+            let perturbations_debug = family_debug(&name, &names, &perturbations);
+            result.extend(quote! {
+                #thaum::__if_autodiff! {
+                    #perturbations_debug
+                }
+            });
+        } else {
+            result.extend(family_debug_eq(&name, &names, &values));
+
+            let perturbations_debug_eq = family_debug_eq(&name, &names, &perturbations);
+            result.extend(quote! {
+                #thaum::__if_autodiff! {
+                    #perturbations_debug_eq
+                }
+            });
+        }
 
         let concrete_state_types: Vec<_> = sources
             .iter()
@@ -215,8 +257,9 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
             .collect();
         let concrete_inc_types: Vec<_> = sources
             .iter()
-            .map(|ty| {
-                quote!(<<#ty as #thaum::StateSpace>::Increment as #thaum::family::FamilyConstant<#values>>::Output)
+            .zip(&charts)
+            .map(|(ty, chart)| {
+                quote!(<<#ty as #thaum::StateSpace<#chart>>::Increment as #thaum::family::FamilyConstant<#values>>::Output)
             })
             .collect();
         let concrete_rate_types: Vec<_> = concrete_inc_types
@@ -238,7 +281,7 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
             &thaum,
         ));
         result.extend(quote! {
-            impl ::core::ops::Mul<#increment<#values>> for #precision {
+            impl ::core::ops::Mul<#increment<#values>> for ::core::primitive::#precision {
                 type Output = #increment<#values>;
                 fn mul(self, rhs: #increment<#values>) -> Self::Output {
                     rhs * self
@@ -264,7 +307,7 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
                 type State = #increment<#values>;
                 type Time = #thaum::#precision::Time;
 
-                fn scaled(self, factor: #precision) -> Self {
+                fn scaled(self, factor: ::core::primitive::#precision) -> Self {
                     let mut values = #thaum::QuantitySpace::into_coordinates(self);
                     for value in values.as_mut() { *value *= factor; }
                     <Self as #thaum::QuantitySpace>::from_coordinates(values)
@@ -279,7 +322,7 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
                     #thaum::RateFactor::apply(factor, self)
                 }
             }
-            impl ::core::ops::Mul<#rate<#values>> for #precision {
+            impl ::core::ops::Mul<#rate<#values>> for ::core::primitive::#precision {
                 type Output = #rate<#values>;
                 fn mul(self, rhs: #rate<#values>) -> Self::Output {
                     #thaum::RateSpace::scaled(rhs, self)
@@ -293,11 +336,47 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
             }
         });
 
-        // StateSpace, AffineState, OrdinaryFamily, FamilyConstant, and autodiff State traits on Name<Values>
+        // StateSpace, optional AffineState, OrdinaryFamily, FamilyConstant, and autodiff State traits on Name<Values>
         let state_spaces: Vec<_> = concrete_state_types
             .iter()
-            .map(|ty| quote!(<#ty as #thaum::StateSpace<#thaum::state::Linear>>))
+            .zip(&charts)
+            .map(|(ty, chart)| quote!(<#ty as #thaum::StateSpace<#chart>>))
             .collect();
+        let diff_states: Vec<_> = concrete_state_types
+            .iter()
+            .zip(&charts)
+            .map(
+                |(ty, chart)| quote!(<#ty as #thaum::differentiation::DifferentiableState<#chart>>),
+            )
+            .collect();
+        let seeded_states: Vec<_> = sources
+            .iter()
+            .zip(&charts)
+            .map(|(ty, chart)| {
+                quote!(<<#ty as #thaum::family::FamilyConstant<#perturbations>>::Output as #thaum::differentiation::SeededState<#chart>>)
+            })
+            .collect();
+
+        // Only records with a single global additive chart can be affine.
+        let affine = (!has_local_fields).then(|| {
+            quote! {
+                impl #thaum::AffineState for #name<#values> {
+                    fn displacement(self) -> #increment<#values> {
+                        #increment {
+                            #(#names: <#concrete_state_types as #thaum::AffineState>::displacement(self.#names),)*
+                        }
+                    }
+
+                    fn try_from_origin(
+                        value: #increment<#values>,
+                    ) -> ::core::result::Result<Self, #thaum::StateError> {
+                        ::core::result::Result::Ok(Self {
+                            #(#names: <#concrete_state_types as #thaum::AffineState>::try_from_origin(value.#names)?,)*
+                        })
+                    }
+                }
+            }
+        });
 
         result.extend(quote! {
             impl #thaum::family::OrdinaryFamily for #name<#values> {
@@ -312,22 +391,34 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
             impl #thaum::StateSpace for #name<#values> {
                 type Increment = #increment<#values>;
 
-                fn retract(self, by: #increment<#values>) -> Result<Self, #thaum::StateError> {
-                    Ok(Self { #(#names: #state_spaces::retract(self.#names, by.#names)?,)* })
+                fn retract(
+                    self,
+                    by: #increment<#values>,
+                ) -> ::core::result::Result<Self, #thaum::StateError> {
+                    ::core::result::Result::Ok(Self {
+                        #(#names: #state_spaces::retract(self.#names, by.#names)?,)*
+                    })
                 }
 
-                fn difference(self, base: Self) -> Result<#increment<#values>, #thaum::StateError> {
-                    Ok(#increment { #(#names: #state_spaces::difference(self.#names, base.#names)?,)* })
+                fn difference(
+                    self,
+                    base: Self,
+                ) -> ::core::result::Result<#increment<#values>, #thaum::StateError> {
+                    ::core::result::Result::Ok(#increment {
+                        #(#names: #state_spaces::difference(self.#names, base.#names)?,)*
+                    })
                 }
 
                 fn history_difference(
                     self,
                     current: Self,
                     path: #thaum::state::StepPath<#increment<#values>>,
-                ) -> Result<#increment<#values>, #thaum::StateError> {
-                    Ok(#increment { #(#names: #state_spaces::history_difference(
-                        self.#names, current.#names, path.map(|step| step.#names),
-                    )?,)* })
+                ) -> ::core::result::Result<#increment<#values>, #thaum::StateError> {
+                    ::core::result::Result::Ok(#increment {
+                        #(#names: #state_spaces::history_difference(
+                            self.#names, current.#names, path.map(|step| step.#names),
+                        )?,)*
+                    })
                 }
 
                 fn is_finite(self) -> bool {
@@ -338,42 +429,55 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
                     #increment { #(#names: #state_spaces::chart_origin(self.#names),)* }
                 }
 
-                fn chart_state(self, value: #increment<#values>) -> Result<Self, #thaum::StateError> {
-                    Ok(Self { #(#names: #state_spaces::chart_state(self.#names, value.#names)?,)* })
+                fn chart_state(
+                    self,
+                    value: #increment<#values>,
+                ) -> ::core::result::Result<Self, #thaum::StateError> {
+                    ::core::result::Result::Ok(Self {
+                        #(#names: #state_spaces::chart_state(self.#names, value.#names)?,)*
+                    })
                 }
 
-                fn rate_to_chart(at: #increment<#values>, rate: #rate<#values>) -> Option<#rate<#values>> {
-                    Some(#rate { #(#names: #state_spaces::rate_to_chart(at.#names, rate.#names)?,)* })
+                fn rate_to_chart(
+                    at: #increment<#values>,
+                    rate: #rate<#values>,
+                ) -> ::core::option::Option<#rate<#values>> {
+                    ::core::option::Option::Some(#rate {
+                        #(#names: #state_spaces::rate_to_chart(at.#names, rate.#names)?,)*
+                    })
                 }
 
-                fn rate_from_chart(at: #increment<#values>, rate: #rate<#values>) -> Option<#rate<#values>> {
-                    Some(#rate { #(#names: #state_spaces::rate_from_chart(at.#names, rate.#names)?,)* })
+                fn rate_from_chart(
+                    at: #increment<#values>,
+                    rate: #rate<#values>,
+                ) -> ::core::option::Option<#rate<#values>> {
+                    ::core::option::Option::Some(#rate {
+                        #(#names: #state_spaces::rate_from_chart(at.#names, rate.#names)?,)*
+                    })
                 }
 
-                fn error_reference(self, next: Self, step: #increment<#values>) -> #increment<#values> {
-                    #increment { #(#names: #state_spaces::error_reference(self.#names, next.#names, step.#names),)* }
+                fn error_reference(
+                    self,
+                    next: Self,
+                    step: #increment<#values>,
+                ) -> #increment<#values> {
+                    #increment {
+                        #(#names: #state_spaces::error_reference(self.#names, next.#names, step.#names),)*
+                    }
                 }
             }
-            impl #thaum::AffineState for #name<#values> {
-                fn displacement(self) -> #increment<#values> {
-                    #increment { #(#names: <#concrete_state_types as #thaum::AffineState>::displacement(self.#names),)* }
-                }
-
-                fn try_from_origin(value: #increment<#values>) -> Result<Self, #thaum::StateError> {
-                    Ok(Self { #(#names: <#concrete_state_types as #thaum::AffineState>::try_from_origin(value.#names)?,)* })
-                }
-            }
+            #affine
             #thaum::__if_autodiff! {
                 impl #thaum::differentiation::DifferentiableState for #name<#values> {
                     type Seeded = #name<#perturbations>;
                     fn seed_state(self, direction: #increment<#values>) -> Self::Seeded {
-                        #name { #(#names: #thaum::differentiation::DifferentiableState::seed_state(self.#names, direction.#names),)* }
+                        #name { #(#names: #diff_states::seed_state(self.#names, direction.#names),)* }
                     }
                 }
                 impl #thaum::differentiation::SeededState for #name<#perturbations> {
                     type Values = #name<#values>;
                     fn split_state(self) -> (Self::Values, #increment<#values>) {
-                        #(let (#value_names, #tangent_names) = #thaum::differentiation::SeededState::split_state(self.#names);)*
+                        #(let (#value_names, #tangent_names) = #seeded_states::split_state(self.#names);)*
                         (#name { #(#names: #value_names,)* }, #increment { #(#names: #tangent_names,)* })
                     }
                 }
@@ -382,4 +486,134 @@ pub(crate) fn expand(input: StateDeclaration) -> Result<Tokens> {
     }
 
     Ok(result)
+}
+
+fn family_debug(name: &Ident, names: &[Ident], family: &Tokens) -> Tokens {
+    let name_str = name.to_string();
+
+    quote! {
+        impl ::core::fmt::Debug for #name<#family> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct(#name_str)
+                    #(.field(stringify!(#names), &self.#names))*
+                    .finish()
+            }
+        }
+    }
+}
+
+fn update_frame(field: &syn::Field, thaum: &Path) -> Result<Option<Tokens>> {
+    let mut attributes = field
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("state_space"));
+
+    let Some(attr) = attributes.next() else {
+        return Ok(None);
+    };
+
+    if let Some(duplicate) = attributes.next() {
+        return Err(Error::new_spanned(
+            duplicate,
+            "choose only one state update convention per field",
+        ));
+    }
+
+    let invalid = || Error::new_spanned(attr, "expected `body`, `world` or `local`");
+    let convention = attr.parse_args::<Ident>().map_err(|_| invalid())?;
+    let chart = match convention.to_string().as_str() {
+        "body" => quote!(#thaum::state::BodyUpdate),
+        "world" => quote!(#thaum::state::WorldUpdate),
+        // A nested record specifies its own update frames.
+        "local" => quote!(#thaum::state::Linear),
+        _ => return Err(invalid()),
+    };
+
+    Ok(Some(chart))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    #[test]
+    fn family_state_parses_and_strips_chart_attributes() {
+        let expanded = expand(parse_quote! {
+            ::thaum;
+            struct Robot {
+                /// World position.
+                pub position: Point3<World>,
+                /// Body attitude.
+                #[state_space(body)]
+                pub attitude: FrameRotation<Body, World>,
+                #[state_space(world)]
+                pub tool: RigidTransform3<Tool, World>,
+                #[state_space(local)]
+                pub nested: SubState,
+            }
+        })
+        .unwrap();
+
+        let text = expanded.to_string();
+        assert!(text.contains("BodyUpdate"));
+        assert!(text.contains("WorldUpdate"));
+        assert!(!text.contains("AffineState"));
+
+        let file: syn::File = syn::parse2(expanded).unwrap();
+        let mut struct_count = 0;
+
+        for item in file.items {
+            if let syn::Item::Struct(record) = item {
+                struct_count += 1;
+
+                for field in record.fields {
+                    assert!(
+                        !field.attrs.iter().any(|a| a.path().is_ident("state_space")),
+                        "#[state_space(...)] leaked onto generated struct {}",
+                        record.ident
+                    );
+                }
+            }
+        }
+
+        assert_eq!(struct_count, 3);
+    }
+
+    #[test]
+    fn family_state_emits_affine_state_only_when_all_fields_are_linear() {
+        let expanded = expand(parse_quote! {
+            ::thaum;
+            struct Thermal {
+                temp: Temperature,
+                position: Point3<World>,
+            }
+        })
+        .unwrap();
+
+        let text = expanded.to_string();
+        assert!(text.contains("AffineState"));
+    }
+
+    #[test]
+    fn family_state_rejects_invalid_and_duplicate_update_frames() {
+        for option in ["body, world", "world, world", "inertial", "body = true", ""] {
+            let input: StateDeclaration = syn::parse_str(&format!(
+                "::thaum; struct Car {{ #[state_space({option})] pose: Rotation }}"
+            ))
+            .unwrap();
+            let err = expand(input).unwrap_err();
+            assert_eq!(err.to_string(), "expected `body`, `world` or `local`");
+        }
+
+        let dup: StateDeclaration = syn::parse_str(
+            "::thaum; struct Car { #[state_space(body)] #[state_space(world)] pose: Rotation }",
+        )
+        .unwrap();
+        let err = expand(dup).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "choose only one state update convention per field"
+        );
+    }
 }

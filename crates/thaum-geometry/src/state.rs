@@ -1,9 +1,9 @@
-use super::{FrameRotation, Point3, RigidTransform3};
+use super::{FrameRotation, Point3, RigidTransform3, Rotation3};
 use thaum::TimeDerivative;
 use thaum::differentiation::PerSecond;
 use thaum::state::{BodyUpdate, StepPath, WorldUpdate};
 use thaum::{Accumulable, Elementary, Float, Magnitude, SumAlgorithm};
-use thaum::{QuantitySpace, StateError, StateSpace, Vector, family};
+use thaum::{QuantityFamily, QuantitySpace, StateError, StateSpace, Vector, family};
 
 /// Cartesian translation and local angular increment in one explicit frame.
 /// For a pose, this is a product chart, not an SE(3) exponential/twist: body
@@ -369,10 +369,239 @@ macro_rules! ordinary {
                 }
             }
         }
-        impl<F> thaum::TimeDerivative for PoseIncrement<F, family::$p::Values> {
-            type Rate = thaum::differentiation::PerSecond<Self>;
-            type Time = thaum::$p::Time;
+        impl<F> family::OrdinaryFamily for PoseIncrement<F, family::$p::Values> {
+            type Family = family::$p::Values;
         }
+
+        impl<F, Q: QuantityFamily> family::FamilyConstant<Q>
+            for PoseIncrement<F, family::$p::Values>
+        {
+            type Output = PoseIncrement<F, Q>;
+
+            fn lift(self) -> Self::Output {
+                PoseIncrement {
+                    translation: Q::constant(self.translation),
+                    rotation: Q::constant(self.rotation),
+                }
+            }
+        }
+
+        impl<F> family::OrdinaryFamily for Point3<F, family::$p::Values> {
+            type Family = family::$p::Values;
+        }
+
+        impl<F, Q: QuantityFamily> family::FamilyConstant<Q> for Point3<F, family::$p::Values> {
+            type Output = Point3<F, Q>;
+
+            fn lift(self) -> Self::Output {
+                Point3::from_origin_displacement(Q::constant(self.coordinates()))
+            }
+        }
+
+        impl<A, B> family::OrdinaryFamily for FrameRotation<A, B, family::$p::Values> {
+            type Family = family::$p::Values;
+        }
+
+        impl<A, B, Q: QuantityFamily> family::FamilyConstant<Q>
+            for FrameRotation<A, B, family::$p::Values>
+        {
+            type Output = FrameRotation<A, B, Q>;
+
+            fn lift(self) -> Self::Output {
+                FrameRotation::from_quaternion(self.quaternion().map(Q::constant))
+                    .expect("constant checked rotation")
+            }
+        }
+
+        impl<A, B> family::OrdinaryFamily for RigidTransform3<A, B, family::$p::Values> {
+            type Family = family::$p::Values;
+        }
+
+        impl<A, B, Q: QuantityFamily> family::FamilyConstant<Q>
+            for RigidTransform3<A, B, family::$p::Values>
+        {
+            type Output = RigidTransform3<A, B, Q>;
+
+            fn lift(self) -> Self::Output {
+                RigidTransform3::from_parts(
+                    Q::constant(self.rotation()),
+                    Q::constant(self.translation()),
+                )
+            }
+        }
+
+        impl family::OrdinaryFamily for Rotation3<$p> {
+            type Family = family::$p::Values;
+        }
+
+        impl Rotation3<$p> {
+            /// Apply a right angular increment in the source/body frame.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`StateError`] if `self`, `increment`, or the updated orientation
+            /// is non-finite.
+            pub fn retract_body(
+                self,
+                increment: Vector<thaum::$p::Angle, 3>,
+            ) -> Result<Self, StateError> {
+                StateSpace::<BodyUpdate>::retract(self, increment)
+            }
+
+            /// Apply a left angular increment in the destination/world frame.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`StateError`] if `self`, `increment`, or the updated orientation
+            /// is non-finite.
+            pub fn retract_world(
+                self,
+                increment: Vector<thaum::$p::Angle, 3>,
+            ) -> Result<Self, StateError> {
+                StateSpace::<WorldUpdate>::retract(self, increment)
+            }
+
+            /// Local source-frame increment at `reference` that reaches `self`.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`StateError`] if either orientation is non-finite or the relative
+            /// rotation composition fails.
+            pub fn difference_body(
+                self,
+                reference: Self,
+            ) -> Result<Vector<thaum::$p::Angle, 3>, StateError> {
+                StateSpace::<BodyUpdate>::difference(self, reference)
+            }
+
+            /// Local destination-frame increment at `reference` that reaches `self`.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`StateError`] if either orientation is non-finite or the relative
+            /// rotation composition fails.
+            pub fn difference_world(
+                self,
+                reference: Self,
+            ) -> Result<Vector<thaum::$p::Angle, 3>, StateError> {
+                StateSpace::<WorldUpdate>::difference(self, reference)
+            }
+        }
+
+        impl StateSpace<BodyUpdate> for Rotation3<$p> {
+            type Increment = Vector<thaum::$p::Angle, 3>;
+            rotation_rates!(Chart::Body);
+
+            fn retract(self, d: Self::Increment) -> Result<Self, StateError> {
+                if !StateSpace::<BodyUpdate>::is_finite(self) {
+                    return Err(StateError::NonFinite);
+                }
+
+                let base =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        self,
+                    );
+
+                Ok(StateSpace::<BodyUpdate>::retract(base, d)?.into_unframed())
+            }
+
+            fn difference(self, reference: Self) -> Result<Self::Increment, StateError> {
+                if !StateSpace::<BodyUpdate>::is_finite(self)
+                    || !StateSpace::<BodyUpdate>::is_finite(reference)
+                {
+                    return Err(StateError::NonFinite);
+                }
+
+                if self.quaternion() == reference.quaternion() {
+                    return Ok(Vector::from_coordinates([0.; 3]));
+                }
+
+                let current =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        self,
+                    );
+                let base =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        reference,
+                    );
+
+                StateSpace::<BodyUpdate>::difference(current, base)
+            }
+
+            fn is_finite(self) -> bool {
+                self.quaternion().iter().all(|c| c.is_finite())
+            }
+
+            fn error_reference(
+                self,
+                _next: Self,
+                step_increment: Self::Increment,
+            ) -> Self::Increment {
+                let mut coords = step_increment.into_coordinates();
+                for c in &mut coords {
+                    *c = Magnitude::abs(*c).max(1.0);
+                }
+                Self::Increment::from_coordinates(coords)
+            }
+        }
+
+        impl StateSpace<WorldUpdate> for Rotation3<$p> {
+            type Increment = Vector<thaum::$p::Angle, 3>;
+            rotation_rates!(Chart::World);
+
+            fn retract(self, d: Self::Increment) -> Result<Self, StateError> {
+                if !StateSpace::<WorldUpdate>::is_finite(self) {
+                    return Err(StateError::NonFinite);
+                }
+
+                let base =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        self,
+                    );
+
+                Ok(StateSpace::<WorldUpdate>::retract(base, d)?.into_unframed())
+            }
+
+            fn difference(self, reference: Self) -> Result<Self::Increment, StateError> {
+                if !StateSpace::<WorldUpdate>::is_finite(self)
+                    || !StateSpace::<WorldUpdate>::is_finite(reference)
+                {
+                    return Err(StateError::NonFinite);
+                }
+
+                if self.quaternion() == reference.quaternion() {
+                    return Ok(Vector::from_coordinates([0.; 3]));
+                }
+
+                let current =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        self,
+                    );
+                let base =
+                    FrameRotation::<thaum::Unframed, thaum::Unframed, family::$p::Values>::new(
+                        reference,
+                    );
+
+                StateSpace::<WorldUpdate>::difference(current, base)
+            }
+
+            fn is_finite(self) -> bool {
+                self.quaternion().iter().all(|c| c.is_finite())
+            }
+
+            fn error_reference(
+                self,
+                _next: Self,
+                step_increment: Self::Increment,
+            ) -> Self::Increment {
+                let mut coords = step_increment.into_coordinates();
+                for c in &mut coords {
+                    *c = Magnitude::abs(*c).max(1.0);
+                }
+                Self::Increment::from_coordinates(coords)
+            }
+        }
+
         impl<F> thaum::AffineState for Point3<F, family::$p::Values> {
             fn displacement(self) -> Self::Increment {
                 self.coordinates()
@@ -425,13 +654,20 @@ macro_rules! ordinary {
                 )?)
             }
             fn difference(self, reference: Self) -> Result<Self::Increment, StateError> {
+                if !StateSpace::<BodyUpdate>::is_finite(self)
+                    || !StateSpace::<BodyUpdate>::is_finite(reference)
+                {
+                    return Err(StateError::NonFinite);
+                }
+
                 if self.quaternion() == reference.quaternion() {
                     return Ok(Vector::from_coordinates([0.; 3]));
                 }
+
                 Ok(reference.inverse().try_compose(self)?.scaled_axis())
             }
             fn is_finite(self) -> bool {
-                true
+                self.quaternion().iter().all(|c| c.is_finite())
             }
             fn error_reference(
                 self,
@@ -456,13 +692,20 @@ macro_rules! ordinary {
                 )
             }
             fn difference(self, reference: Self) -> Result<Self::Increment, StateError> {
+                if !StateSpace::<WorldUpdate>::is_finite(self)
+                    || !StateSpace::<WorldUpdate>::is_finite(reference)
+                {
+                    return Err(StateError::NonFinite);
+                }
+
                 if self.quaternion() == reference.quaternion() {
                     return Ok(Vector::from_coordinates([0.; 3]));
                 }
+
                 Ok(self.try_compose(reference.inverse())?.scaled_axis())
             }
             fn is_finite(self) -> bool {
-                true
+                self.quaternion().iter().all(|c| c.is_finite())
             }
             fn error_reference(
                 self,
@@ -531,7 +774,8 @@ macro_rules! ordinary {
             }
 
             fn is_finite(self) -> bool {
-                self.translation().is_finite()
+                StateSpace::<BodyUpdate>::is_finite(self.rotation())
+                    && self.translation().is_finite()
             }
         }
         impl<A, B> StateSpace<WorldUpdate> for RigidTransform3<A, B, family::$p::Values> {
@@ -583,13 +827,19 @@ macro_rules! ordinary {
             }
 
             fn is_finite(self) -> bool {
-                self.translation().is_finite()
+                StateSpace::<BodyUpdate>::is_finite(self.rotation())
+                    && self.translation().is_finite()
             }
         }
     };
 }
 ordinary!(f32);
 ordinary!(f64);
+
+impl<F, Q: family::FamilyTypes> thaum::TimeDerivative for PoseIncrement<F, Q> {
+    type Rate = thaum::differentiation::PerSecond<Self>;
+    type Time = Q::Time;
+}
 
 impl<F, Q: family::FamilyTypes> core::ops::Add for PoseIncrement<F, Q> {
     type Output = Self;

@@ -56,6 +56,11 @@ impl<F: AngleScalar> Rotation3<F> {
         })
     }
 
+    #[cfg(feature = "autodiff")]
+    pub(crate) fn from_quaternion_raw(quaternion: [F; 4]) -> Self {
+        Self { quaternion }
+    }
+
     fn normalized_quaternion(self) -> [f64; 4] {
         let q = self.quaternion.map(RealScalar::to_f64);
         let norm = q

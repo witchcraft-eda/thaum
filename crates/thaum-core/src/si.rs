@@ -185,7 +185,9 @@ pub fn is_prefixable_symbol(symbol: &str) -> bool {
 #[cfg(feature = "alloc")]
 pub(crate) fn split_symbol(text: &str) -> (Option<SiPrefix>, &str) {
     if base(text, true, false).is_none() && base(text, false, false).is_none() {
-        for prefix in core::iter::once(SiPrefix::Deca).chain(SiPrefix::ALL) {
+        for prefix in core::iter::once(SiPrefix::Deca)
+            .chain(SiPrefix::ALL.into_iter().filter(|p| *p != SiPrefix::Deca))
+        {
             for symbol in prefix.input_symbols() {
                 if let Some(rest) = text.strip_prefix(symbol)
                     && is_prefixable_symbol(rest)
@@ -203,7 +205,8 @@ pub(crate) fn split_symbol(text: &str) -> (Option<SiPrefix>, &str) {
 pub(crate) fn resolve(text: &str) -> Option<ResolvedUnit> {
     let explicit_delta = text
         .strip_prefix("delta_")
-        .or_else(|| text.strip_prefix('Δ'));
+        .or_else(|| text.strip_prefix('Δ'))
+        .or_else(|| text.strip_prefix('∆'));
 
     if let Some(inner) = explicit_delta {
         let mut unit = resolve_base(inner)?;
@@ -216,6 +219,7 @@ pub(crate) fn resolve(text: &str) -> Option<ResolvedUnit> {
         }
         return Some(unit);
     }
+
     resolve_base(text)
 }
 

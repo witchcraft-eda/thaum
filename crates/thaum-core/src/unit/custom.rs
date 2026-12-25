@@ -5,8 +5,10 @@ use crate::{CatalogError, CatalogUnit, UnitDefinition};
 /// Define a zero-sized linear unit in terms of an existing `f64` unit.
 ///
 /// Give the constant and its scale type separate names. The quantity kind
-/// checks the reference at compile time. The symbol must be a single ASCII
-/// identifier, starting with a letter. Built-in names and prefixes, trailing
+/// checks the reference at compile time. The scale factor may be a numeric
+/// literal or a parenthesized `const` `f64` expression such as `(1852.0 / 3600.0)`.
+/// The symbol must be a single ASCII identifier, starting with a letter. Built-in
+/// names and prefixes (including `bar`, `eV`, `rpm`, `Å`, and `mil`), trailing
 /// powers `2` and `3`, and the `delta_` prefix are reserved.
 ///
 /// ```
@@ -20,15 +22,30 @@ use crate::{CatalogError, CatalogUnit, UnitDefinition};
 ///     }
 /// }
 ///
+/// define_unit! {
+///     pub knot as Knot: Velocity {
+///         symbol: "kn",
+///         scale: (1852.0 / 3600.0) * meter_per_second,
+///     }
+/// }
+///
 /// let turns: Reading<Angle, CrankRevolution> = "1.5 rev_crank".parse()?;
 /// assert_eq!(turns, crank_revolution.reading(1.5));
 /// assert_eq!(turns.in_unit(degree), 540.0);
-/// # Ok::<_, thaum::ParseQuantityError>(())
+///
+/// let speed: Reading<Velocity, Knot> = "180 kn".parse()?;
+/// assert!((speed.in_unit(meter_per_second) - 92.6).abs() < 1e-12);
+///
+/// let catalog = Catalog::si().with(knot.definition("knot")?.alias("kt")?)?;
+/// let wind: Velocity = catalog.parse("25 kt")?;
+/// assert!((wind.in_unit(knot) - 25.0).abs() < 1e-12);
+/// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// Typed readings know their symbol directly, including with Serde. For
-/// runtime input use `Catalog::si().with_unit(crank_revolution)?`. The scale has floating-point precision.
-/// Use [`UnitDefinition::exact_ratio`] for certified rational scales.
+/// runtime input use `Catalog::si().with_unit(knot)?` or
+/// `Catalog::si().with(knot.definition("knot")?)?`. The scale has floating-point
+/// precision; use [`UnitDefinition::exact_ratio`] for certified rational scales.
 ///
 /// ```compile_fail
 /// # extern crate thaum_core as thaum;
@@ -65,6 +82,35 @@ macro_rules! define_unit {
         $(#[$attr:meta])*
         $vis:vis $unit:ident as $marker:ident: $quantity:ident {
             symbol: $symbol:literal, scale: $factor:literal * $reference:path $(,)?
+        }
+    ) => {
+        $crate::define_unit! {
+            @impl
+            $(#[$attr])*
+            $vis $unit as $marker: $quantity {
+                symbol: $symbol, scale: ($factor) * $reference,
+            }
+        }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis $unit:ident as $marker:ident: $quantity:ident {
+            symbol: $symbol:literal, scale: ($factor:expr) * $reference:path $(,)?
+        }
+    ) => {
+        $crate::define_unit! {
+            @impl
+            $(#[$attr])*
+            $vis $unit as $marker: $quantity {
+                symbol: $symbol, scale: ($factor) * $reference,
+            }
+        }
+    };
+    (
+        @impl
+        $(#[$attr:meta])*
+        $vis:vis $unit:ident as $marker:ident: $quantity:ident {
+            symbol: $symbol:literal, scale: ($factor:expr) * $reference:path $(,)?
         }
     ) => {
         #[doc(hidden)]

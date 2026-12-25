@@ -59,6 +59,14 @@ impl<A, B, Q: FamilyTypes> FrameRotation<A, B, Q> {
         })
     }
 
+    #[cfg(feature = "autodiff")]
+    pub(crate) fn from_quaternion_raw(quaternion: [Q::Number; 4]) -> Self {
+        Self {
+            quaternion,
+            frames: PhantomData,
+        }
+    }
+
     /// Unit quaternion components in `[w, x, y, z]` order.
     pub fn quaternion(self) -> [Q::Number; 4] {
         self.quaternion

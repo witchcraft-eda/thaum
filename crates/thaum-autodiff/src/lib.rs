@@ -1,11 +1,13 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-//! Typed first-order differentiation of user-written physical models.
+//! Typed first- and second-order differentiation of user-written physical models.
 //!
 //! Use [`directional_derivative`] for a single change, [`time_derivative`] for
-//! physical rates, or [`linearize`] to build a reusable Jacobian. Write the model
-//! once over [`QuantityFamily`] to evaluate both ordinary values and derivatives.
+//! physical rates, [`linearize`] to build a reusable Jacobian, or [`HyperDual`],
+//! [`second_derivative`], and [`hessian`] for exact second derivatives and
+//! typed Hessians. Write first-order models once over [`QuantityFamily`] to
+//! evaluate both ordinary values and derivatives.
 //!
 //! # A moving robot arm
 //!
@@ -81,8 +83,12 @@
 //! Capture an origin and use a `TemperatureDifference` state field. Matrix fields
 //! and general affine state declarations remain unsupported. Framed vectors retain
 //! their markers. [`linearize_state`] supports point inputs/outputs via the shared
-//! [`thaum::StateSpace`] increment contract. Family-backed geometry preserves AD
-//! through angle/translation models. Direct rotation/pose AD seeding is deferred.
+//! [`thaum::StateSpace`] increment contract, including direct Lie-group `SO(3)` /
+//! `SE(3)` seeding for `FrameRotation`, `RigidTransform3`, and `Rotation3` via
+//! explicit `BodyUpdate` / `WorldUpdate` charts. Family-backed geometry preserves
+//! AD through angle/translation models, and second-order AD (univariate curvature
+//! and multivariate Hessians) is provided via [`HyperDual`], [`second_derivative`],
+//! and [`hessian`].
 //!
 //! # Domain checks and model errors
 //!
@@ -154,6 +160,7 @@ use thaum::Zero;
 
 mod dynamic;
 mod finite_difference;
+pub mod hyper_dual;
 mod jacobian;
 mod jet;
 mod state;
@@ -165,6 +172,10 @@ pub use finite_difference::{
     finite_difference, finite_difference_state, forward_difference, optimal_step_central,
     optimal_step_forward, optimal_steps_central, optimal_steps_forward, try_finite_difference,
     try_finite_difference_state, try_forward_difference,
+};
+pub use hyper_dual::{
+    DynamicHessian, HyperDual, SecondDerivative, TypedHessian, hessian, hessian_dynamic,
+    second_derivative, try_hessian, try_hessian_dynamic, try_second_derivative,
 };
 pub use jet::{
     linearize_jet, linearize_quantities_jet, try_linearize_jet, try_linearize_quantities_jet,

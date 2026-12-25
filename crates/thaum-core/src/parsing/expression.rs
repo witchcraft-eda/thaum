@@ -70,6 +70,8 @@ impl ParsedUnit {
             } else {
                 (Elementary::powi(self.scale, i32::from(exponent)), None)
             }
+        } else if let Some(inv) = self.inv_scale {
+            (Elementary::powi(inv, -i32::from(exponent)), None)
         } else if crate::unit::is_exact_pow10_f64(self.scale) {
             let p = Elementary::powi(self.scale, -i32::from(exponent));
             if p <= 1e22 && crate::unit::is_exact_pow10_f64(p) {
@@ -95,6 +97,8 @@ pub(crate) fn parse(
     text: &str,
     resolve: &dyn Fn(&str) -> Option<ParsedUnit>,
 ) -> Result<ParsedUnit, ParseQuantityError> {
+    let text = text.trim();
+
     // A catalog entry can contain a numeric scale in its spelling (L/100km).
     // Resolve the complete symbol before treating it as a product or quotient.
     if text.contains('/')
@@ -118,6 +122,26 @@ pub(crate) fn parse(
     }
 
     Ok(unit)
+}
+
+fn superscript_digit(c: char) -> Option<i32> {
+    match c {
+        '⁰' => Some(0),
+        '¹' => Some(1),
+        '²' => Some(2),
+        '³' => Some(3),
+        '⁴' => Some(4),
+        '⁵' => Some(5),
+        '⁶' => Some(6),
+        '⁷' => Some(7),
+        '⁸' => Some(8),
+        '⁹' => Some(9),
+        _ => None,
+    }
+}
+
+fn is_superscript_start(c: char) -> bool {
+    matches!(c, '⁺' | '⁻') || superscript_digit(c).is_some()
 }
 
 struct UnitParser<'a> {
@@ -148,6 +172,8 @@ impl UnitParser<'_> {
     }
 
     fn expression(&mut self) -> Result<ParsedUnit, ParseQuantityError> {
+        self.skip_space();
+
         let mut result = if self.peek() == Some('/') {
             ParsedUnit {
                 kind: None,
@@ -160,6 +186,7 @@ impl UnitParser<'_> {
         } else {
             self.factor()?
         };
+
         loop {
             let spaced = self.skip_space();
             let divide = match self.peek() {
@@ -167,19 +194,109 @@ impl UnitParser<'_> {
                     self.position += 1;
                     true
                 }
-                Some('*' | '·') => {
-                    self.position += self.peek().unwrap().len_utf8();
+                Some(c @ ('*' | '·' | '⋅')) => {
+                    self.position += c.len_utf8();
                     false
                 }
-                Some(c) if spaced && (c.is_alphabetic() || c == '(' || c == '°' || c == '1') => {
+                Some(c)
+                    if spaced
+                        && (c.is_alphabetic()
+                            || matches!(c, '(' | '°' | '℃' | '℉' | '∆' | '1')) =>
+                {
                     false
                 }
                 _ => break,
             };
+
             result = result.combine(self.factor()?, divide)?;
         }
 
         Ok(result)
+    }
+
+    fn parse_caret_exponent(&mut self) -> Result<i16, ParseQuantityError> {
+        let negative = match self.peek() {
+            Some('+') => {
+                self.position += 1;
+                false
+            }
+            Some(c @ ('-' | '−')) => {
+                self.position += c.len_utf8();
+                true
+            }
+            _ => false,
+        };
+
+        let digits_start = self.position;
+        let mut magnitude: i32 = 0;
+        let mut overflowed = false;
+
+        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
+            self.position += 1;
+            let digit = i32::from(c as u8 - b'0');
+
+            match magnitude
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+            {
+                Some(next) => magnitude = next,
+                None => overflowed = true,
+            }
+        }
+
+        if self.position == digits_start {
+            return Err(self.expected("an integer unit exponent"));
+        }
+
+        if overflowed {
+            return Err(ParseQuantityError::new("unit exponent is too large"));
+        }
+
+        let signed = if negative { -magnitude } else { magnitude };
+
+        i16::try_from(signed).map_err(|_| ParseQuantityError::new("unit exponent is too large"))
+    }
+
+    fn parse_superscript_exponent(&mut self) -> Result<i16, ParseQuantityError> {
+        let negative = match self.peek() {
+            Some('⁺') => {
+                self.position += '⁺'.len_utf8();
+                false
+            }
+            Some('⁻') => {
+                self.position += '⁻'.len_utf8();
+                true
+            }
+            _ => false,
+        };
+
+        let digits_start = self.position;
+        let mut magnitude: i32 = 0;
+        let mut overflowed = false;
+
+        while let Some((c, digit)) = self.peek().and_then(|c| Some((c, superscript_digit(c)?))) {
+            self.position += c.len_utf8();
+
+            match magnitude
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+            {
+                Some(next) => magnitude = next,
+                None => overflowed = true,
+            }
+        }
+
+        if self.position == digits_start {
+            return Err(self.expected("an integer unit exponent"));
+        }
+
+        if overflowed {
+            return Err(ParseQuantityError::new("unit exponent is too large"));
+        }
+
+        let signed = if negative { -magnitude } else { magnitude };
+
+        i16::try_from(signed).map_err(|_| ParseQuantityError::new("unit exponent is too large"))
     }
 
     fn factor(&mut self) -> Result<ParsedUnit, ParseQuantityError> {
@@ -221,12 +338,7 @@ impl UnitParser<'_> {
         } else {
             let start = self.position;
             while let Some(c) = self.peek().filter(|c| {
-                c.is_alphabetic()
-                    || c.is_ascii_digit()
-                    || *c == '_'
-                    || *c == '°'
-                    || *c == '℃'
-                    || *c == '℉'
+                c.is_alphabetic() || c.is_ascii_digit() || matches!(c, '_' | '°' | '℃' | '℉' | '∆')
             }) {
                 self.position += c.len_utf8();
             }
@@ -249,6 +361,7 @@ impl UnitParser<'_> {
                     ))
                 }
             };
+
             if let Some(unit) = (self.resolve)(name) {
                 unit
             } else if let Some(base) = name.strip_suffix('2').or_else(|| name.strip_suffix('3')) {
@@ -267,29 +380,11 @@ impl UnitParser<'_> {
         if !already_powered && self.peek() == Some('^') {
             self.position += 1;
             self.skip_space();
-            let start = self.position;
-
-            if matches!(self.peek(), Some('+' | '-')) {
-                self.position += 1;
-            }
-
-            let digits = self.position;
-            while let Some(c) = self.peek().filter(char::is_ascii_digit) {
-                self.position += c.len_utf8();
-            }
-
-            if self.position == digits {
-                return Err(self.expected("an integer unit exponent"));
-            }
-
-            let exponent = self.text[start..self.position]
-                .parse::<i16>()
-                .map_err(|_| ParseQuantityError::new("unit exponent is too large"))?;
+            let exponent = self.parse_caret_exponent()?;
             unit = unit.power(exponent)?;
-        } else if !already_powered && !had_space && matches!(self.peek(), Some('²' | '³')) {
-            let c = self.peek().unwrap();
-            self.position += c.len_utf8();
-            unit = unit.power(if c == '²' { 2 } else { 3 })?;
+        } else if !already_powered && !had_space && self.peek().is_some_and(is_superscript_start) {
+            let exponent = self.parse_superscript_exponent()?;
+            unit = unit.power(exponent)?;
         } else {
             self.position = after_unit;
         }

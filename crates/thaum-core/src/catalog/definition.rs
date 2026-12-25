@@ -127,7 +127,7 @@ fn check_name(name: &str) -> Result<(), CatalogError> {
             .all(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '_')
         || name.ends_with(['2', '3'])
         || name.starts_with("delta_")
-        || name.starts_with('Δ')
+        || name.starts_with(['Δ', '∆'])
     {
         return Err(CatalogError::InvalidName(name.to_owned()));
     }
