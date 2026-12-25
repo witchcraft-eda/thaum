@@ -205,26 +205,20 @@ const DISPLAY_PREFIXES: &[(i8, &str, &str, &str, &str)] = &[
     (-18, "a", "a", "a", "a"),
 ];
 
+const ZERO_PREFIX_INDEX: usize = 4;
+
+const _: () = assert!(DISPLAY_PREFIXES[ZERO_PREFIX_INDEX].0 == 0);
+
 #[inline]
 fn scale_for_exp(si_value: f64, exp10: i8) -> f64 {
-    if exp10 == 0 {
-        si_value
-    } else if exp10 > 0 {
-        si_value / crate::unit::pow10_exact(exp10 as u8).unwrap()
-    } else {
-        si_value * crate::unit::pow10_exact((-exp10) as u8).unwrap()
-    }
+    crate::unit::LinearScale::decimal(exp10)
+        .inverse()
+        .apply(si_value)
 }
 
 #[inline]
 fn threshold_for_exp(exp10: i8) -> f64 {
-    if exp10 == 0 {
-        1.0
-    } else if exp10 > 0 {
-        crate::unit::pow10_exact(exp10 as u8).unwrap()
-    } else {
-        1.0 / crate::unit::pow10_exact((-exp10) as u8).unwrap()
-    }
+    crate::unit::prefix_threshold(exp10)
 }
 
 /// Select the engineering `(scaled_value, prefix)` pair for a finite SI scalar in `[1e-18, 1e15)`
@@ -623,7 +617,7 @@ impl fmt::Display for DisplayWith<'_> {
                 explicit_precision,
             )
         } else if self.si_value == 0.0 || (1.0..1000.0).contains(&Magnitude::abs(self.si_value)) {
-            let zero_idx = DISPLAY_PREFIXES.iter().position(|&(e, ..)| e == 0).unwrap();
+            let zero_idx = ZERO_PREFIX_INDEX;
             let p = explicit_precision.unwrap_or(if Magnitude::abs(self.si_value) >= 100.0 {
                 1
             } else {

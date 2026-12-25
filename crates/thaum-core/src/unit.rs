@@ -84,6 +84,7 @@ pub(crate) const fn exact_pow10_quotient(num: f64, den: f64) -> Option<f64> {
 }
 
 mod scale;
+pub(crate) use scale::prefix_threshold;
 pub use scale::{AffineScale, LinearScale, scale_from_prefix_exact, scale_to_prefix_exact};
 
 /// Keep the same rounding for parsed expressions and typed unit arithmetic.

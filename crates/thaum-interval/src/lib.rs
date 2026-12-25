@@ -65,55 +65,34 @@ pub trait EnclosureValue: Copy {
 }
 
 /// A construction, domain, or certified-conversion failure.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EnclosureError {
+    #[error("NaN cannot be an enclosure endpoint")]
     NaN,
+    #[error("enclosure bounds are reversed")]
     ReversedBounds,
+    #[error("certified endpoint ranges overlap without establishing their order")]
     AmbiguousBounds,
+    #[error("infinity denotes an unbounded direction, not a real point")]
     InfinitePoint,
+    #[error("an empty enclosure has no possible values")]
     Empty,
+    #[error("divisor enclosure contains zero")]
     DivisionByZero,
+    #[error("nonempty enclosure extends outside the function domain")]
     OutsideDomain,
+    #[error("indeterminate arithmetic on infinite endpoints")]
     Indeterminate,
+    #[error("invalid decimal or decimal resource limit exceeded")]
     InvalidDecimal,
+    #[error("unsupported or invalid enclosure encoding")]
     InvalidEncoding,
+    #[error("unit has no supported certified definition")]
     UnsupportedConversion,
+    #[error("certified scale must be finite, positive, and ordered")]
     InvalidScale,
-    Parse(thaum::ParseQuantityError),
-}
-impl fmt::Display for EnclosureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NaN => "NaN cannot be an enclosure endpoint",
-            Self::ReversedBounds => "enclosure bounds are reversed",
-            Self::AmbiguousBounds => {
-                "certified endpoint ranges overlap without establishing their order"
-            }
-            Self::InfinitePoint => "infinity denotes an unbounded direction, not a real point",
-            Self::Empty => "an empty enclosure has no possible values",
-            Self::DivisionByZero => "divisor enclosure contains zero",
-            Self::OutsideDomain => "nonempty enclosure extends outside the function domain",
-            Self::Indeterminate => "indeterminate arithmetic on infinite endpoints",
-            Self::InvalidDecimal => "invalid decimal or decimal resource limit exceeded",
-            Self::InvalidEncoding => "unsupported or invalid enclosure encoding",
-            Self::UnsupportedConversion => "unit has no supported certified definition",
-            Self::InvalidScale => "certified scale must be finite, positive, and ordered",
-            Self::Parse(e) => return e.fmt(f),
-        })
-    }
-}
-impl std::error::Error for EnclosureError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Parse(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-impl From<thaum::ParseQuantityError> for EnclosureError {
-    fn from(e: thaum::ParseQuantityError) -> Self {
-        Self::Parse(e)
-    }
+    #[error("{0}")]
+    Parse(#[from] thaum::ParseQuantityError),
 }
 
 impl From<broomstick_interval::EnclosureError> for EnclosureError {

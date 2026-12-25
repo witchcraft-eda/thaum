@@ -229,7 +229,11 @@ mod dimension;
 mod dyn_quantity;
 #[cfg(feature = "exact")]
 pub mod exact;
+#[cfg(feature = "model")]
+pub mod family;
 pub mod format;
+#[cfg(feature = "linear")]
+mod frame;
 mod grid;
 #[cfg(feature = "model")]
 mod linear_map;
@@ -241,19 +245,35 @@ mod numeric;
 pub mod parsing;
 mod physical_quantity;
 mod prefixed;
+mod quantity;
+mod ratio;
 mod reading;
 #[cfg(feature = "alloc")]
 mod runtime;
 mod sample;
-pub use reading::{Reading, ReadingError, ReadingQuantity};
-#[cfg(feature = "alloc")]
-pub use runtime::{
-    LogScale, PressureReference, RuntimeQuantity, RuntimeReading, RuntimeTarget, RuntimeUnit,
-    UnitConversion,
-};
-#[cfg(feature = "alloc")]
-pub use sample::SeriesSample;
-pub use sample::{SampleValue, Slope};
+#[cfg(feature = "serde")]
+mod serde_support;
+mod si;
+#[cfg(feature = "linear")]
+pub mod solver;
+#[cfg(feature = "model")]
+mod space;
+#[cfg(feature = "model")]
+pub mod state;
+mod tolerance;
+mod unit;
+mod unit_exports {
+    include!(concat!(env!("OUT_DIR"), "/unit_exports.rs"));
+    pub(crate) use {imperial_unit_constants, si_unit_constants};
+}
+mod validation;
+#[cfg(feature = "linear")]
+mod vector;
+
+#[cfg(feature = "linear")]
+use broomstick_core::scaled;
+#[cfg(feature = "linear")]
+pub(crate) use broomstick_views::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
 
 /// Scale types for annotations such as `Reading<Length, Millimeter>`.
 /// A unit's `reading` method infers these types in most expressions.
@@ -269,36 +289,18 @@ pub mod scales {
     include!(concat!(env!("OUT_DIR"), "/scale_names.rs"));
 }
 
-mod ratio;
-#[cfg(feature = "linear")]
-use broomstick_core::scaled;
-mod si;
-mod unit_exports {
-    include!(concat!(env!("OUT_DIR"), "/unit_exports.rs"));
-    pub(crate) use {imperial_unit_constants, si_unit_constants};
-}
-#[cfg(feature = "linear")]
-mod frame;
-mod quantity;
-#[cfg(feature = "serde")]
-mod serde_support;
-#[cfg(feature = "serde")]
-pub use serde_support::{canonical as serde_canonical, prefixed as serde_prefixed};
-#[cfg(feature = "linear")]
-pub mod solver;
-#[cfg(feature = "model")]
-mod space;
-#[cfg(feature = "model")]
-pub mod state;
-mod tolerance;
-mod unit;
 #[doc(hidden)]
 pub mod __custom {
     pub use crate::unit::{Entry, Named, RuntimeScale, custom_scale, custom_unit};
 }
-mod validation;
-#[cfg(feature = "linear")]
-mod vector;
+
+// --- Core quantities, units, readings, and formatting ---
+
+pub use accumulation::{
+    Accumulable, Accumulator, BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, SumExt,
+    WideNeumaier,
+};
+pub use constants::{ConstantKind, ConstantMetadata};
 #[cfg(feature = "alloc")]
 pub use dyn_quantity::DynQuantity;
 pub use format::{
@@ -306,8 +308,16 @@ pub use format::{
 };
 #[cfg(feature = "alloc")]
 pub use format::{format_si, normalize_ascii_unit_symbol};
-#[cfg(feature = "linear")]
-pub use frame::{Frame, Unframed};
+pub use grid::{
+    DbuScale, Grid, GridError, IntegerGrid, Interval, Intervals, QuantityRangeExt, Rounding, Steps,
+    TryIntervals,
+};
+pub use measurement::{LocalValue, UncertainValue};
+pub use number::{Number, NumberRepresentation};
+pub use numeric::{Coordinate, FloatClassification, RealScalar};
+#[cfg(feature = "alloc")]
+pub use parsing::ParseQuantityError;
+pub use physical_quantity::{PhysicalKind, PhysicalQuantity, ScalarStorage};
 #[cfg(feature = "alloc")]
 pub use prefixed::{PrefixedUnit, QuantityKind, format_ascii_prefixed, format_ascii_prefixed_f32};
 pub use prefixed::{select_ascii_prefix_exact, select_ascii_prefix_exact_f32};
@@ -316,67 +326,63 @@ pub use quantity::{
     ReciprocalKind, SqrtKind, Temperature, kinds,
 };
 pub use ratio::{Percent, Ppb, Ppm};
-
-pub use accumulation::{
-    Accumulable, Accumulator, BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, SumExt,
-    WideNeumaier,
+pub use reading::{Reading, ReadingError, ReadingQuantity};
+#[cfg(feature = "alloc")]
+pub use runtime::{
+    LogScale, PressureReference, RuntimeQuantity, RuntimeReading, RuntimeTarget, RuntimeUnit,
+    UnitConversion,
 };
+#[cfg(feature = "alloc")]
+pub use sample::SeriesSample;
+pub use sample::{SampleValue, Slope};
+#[cfg(feature = "serde")]
+pub use serde_support::{canonical as serde_canonical, prefixed as serde_prefixed};
+pub use si::SiPrefix;
+pub use tolerance::{Tolerance, ToleranceError, ToleranceValue};
+pub use unit::{StaticUnit, TemperatureScale, TemperatureUnit, Unit, UnitSpec};
+#[doc(hidden)]
+pub use unit::{UnitDiv, UnitMul};
+pub use validation::RangeError;
+
 #[cfg(feature = "serde")]
 pub use catalog::CatalogSeed;
 #[cfg(feature = "alloc")]
 pub use catalog::{
     Catalog, CatalogError, CatalogQuantity, CatalogUnit, UnitDefinition, UnitDescription, UnitScale,
 };
+
+// --- Linear algebra, frames, and complex quantities (`linear`) ---
+
+#[cfg(feature = "linear")]
+pub use broomstick_complex::ComplexFactor;
+#[cfg(feature = "linear")]
+pub use broomstick_sum::NormalizeError;
 #[cfg(feature = "linear")]
 pub use complex::{AngleScalar, Complex, ComplexExt};
-pub use constants::{ConstantKind, ConstantMetadata};
-#[cfg(feature = "model")]
-pub mod family;
+#[cfg(feature = "linear")]
+pub use frame::{Frame, Unframed};
+#[cfg(feature = "linear")]
+pub use matrix::{Matrix, Matrix2, Matrix3, MatrixFactorization};
+#[cfg(feature = "linear")]
+pub use solver::SolveError;
+#[cfg(feature = "linear")]
+pub use vector::{CrossProduct, DotProduct, Vector, Vector2, Vector3, VectorFactor};
+
+// --- Spaces, linear maps, and state conventions (`model`) ---
+
 #[cfg(feature = "model")]
 pub use differentiation::DifferentiationError;
 #[cfg(feature = "model")]
 pub use family::QuantityFamily;
-pub use grid::{
-    DbuScale, Grid, GridError, IntegerGrid, Interval, Intervals, QuantityRangeExt, Rounding, Steps,
-    TryIntervals,
-};
-
-#[cfg(feature = "linear")]
-pub use broomstick_complex::ComplexFactor;
-pub use broomstick_core::{
-    Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Real, Scalar, Zero,
-};
-#[cfg(feature = "linear")]
-pub use broomstick_sum::NormalizeError;
-pub use broomstick_sum::sum_products;
-#[cfg(feature = "views")]
-pub use broomstick_views::{Layout, LayoutError, Shape, ShapeError, Strides};
-#[cfg(feature = "linear")]
-pub(crate) use broomstick_views::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
 #[doc(hidden)]
 #[cfg(feature = "model")]
 pub use linear_map::MapCoefficient;
 #[cfg(feature = "model")]
 pub use linear_map::{FieldComponents, LinearMap, LinearMapBuilder, LinearMapFactorization};
-#[cfg(feature = "linear")]
-pub use matrix::{Matrix, Matrix2, Matrix3, MatrixFactorization};
-pub use measurement::{LocalValue, UncertainValue};
-#[cfg(feature = "num-traits")]
-pub use num_traits;
-pub use number::{Number, NumberRepresentation};
-pub use numeric::{Coordinate, FloatClassification, RealScalar};
-#[cfg(feature = "alloc")]
-pub use parsing::ParseQuantityError;
-pub use physical_quantity::{PhysicalKind, PhysicalQuantity, ScalarStorage};
-pub use si::SiPrefix;
-#[cfg(feature = "linear")]
-pub use solver::SolveError;
 #[cfg(feature = "model")]
 pub use space::{QuantitySpace, RateFactor, RateSpace, SpaceField, SpaceValue, TimeDerivative};
 #[cfg(feature = "model")]
-pub use state::RotationError;
-#[cfg(feature = "model")]
-pub use state::{AffineState, StateError, StateSpace};
+pub use state::{AffineState, RotationError, StateError, StateSpace};
 #[doc(hidden)]
 #[cfg(feature = "model")]
 pub use thaum_macros::{__linear_map, __quantity_space, __state_space};
@@ -390,7 +396,17 @@ pub use thaum_model::evaluation::{
 };
 #[cfg(feature = "model")]
 pub use tolerance::SpaceTolerance;
-pub use tolerance::{Tolerance, ToleranceError, ToleranceValue};
+
+// --- Upstream numerical primitives ---
+
+pub use broomstick_core::{
+    Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Real, Scalar, Zero,
+};
+pub use broomstick_sum::sum_products;
+#[cfg(feature = "views")]
+pub use broomstick_views::{Layout, LayoutError, Shape, ShapeError, Strides};
+#[cfg(feature = "num-traits")]
+pub use num_traits;
 
 /// Conversion primitives shared by the catalog, wire formats and slice routines.
 pub mod conversion {
@@ -419,12 +435,6 @@ macro_rules! linear_map {
         $crate::__linear_map!($crate; $($body)*)
     };
 }
-pub use unit::{StaticUnit, TemperatureScale, TemperatureUnit, Unit, UnitSpec};
-#[doc(hidden)]
-pub use unit::{UnitDiv, UnitMul};
-pub use validation::RangeError;
-#[cfg(feature = "linear")]
-pub use vector::{CrossProduct, DotProduct, Vector, Vector2, Vector3, VectorFactor};
 
 /// Quantities and unit constants backed by `f64`.
 pub mod f64 {

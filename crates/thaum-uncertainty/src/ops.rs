@@ -8,6 +8,47 @@ use thaum::{LocalValue, One, Zero};
 use super::{Sensitivities, Uncertain, UncertainRecip, UncertainSqrt, UncertainValue};
 use thaum::Number;
 
+/// Argument accepted by multi-operand methods such as [`Uncertain::powf`],
+/// [`Uncertain::atan2`], [`Uncertain::atan2_angle`], and [`Uncertain::hypot`].
+///
+/// Accepts a borrowed `&Uncertain<Q>` (without cloning), an owned `Uncertain<Q>`,
+/// or an exact deterministic value `Q`.
+pub enum UncertainArg<'a, Q: UncertainValue> {
+    Borrowed(&'a Uncertain<Q>),
+    Owned(Uncertain<Q>),
+}
+
+impl<Q: UncertainValue> UncertainArg<'_, Q> {
+    #[inline]
+    fn as_ref(&self) -> &Uncertain<Q> {
+        match self {
+            Self::Borrowed(u) => u,
+            Self::Owned(u) => u,
+        }
+    }
+}
+
+impl<'a, Q: UncertainValue> From<&'a Uncertain<Q>> for UncertainArg<'a, Q> {
+    #[inline]
+    fn from(value: &'a Uncertain<Q>) -> Self {
+        Self::Borrowed(value)
+    }
+}
+
+impl<Q: UncertainValue> From<Uncertain<Q>> for UncertainArg<'_, Q> {
+    #[inline]
+    fn from(value: Uncertain<Q>) -> Self {
+        Self::Owned(value)
+    }
+}
+
+impl<Q: UncertainValue> From<Q> for UncertainArg<'_, Q> {
+    #[inline]
+    fn from(value: Q) -> Self {
+        Self::Owned(Uncertain::exact(value))
+    }
+}
+
 #[inline]
 fn add_uncertain<Q, R>(lhs: &Uncertain<Q>, rhs: &Uncertain<R>) -> Uncertain<Q::Output>
 where
@@ -206,143 +247,88 @@ where
 
 // --- Uncertain <op> Deterministic RHS (scalars, Number, and typed quantities) ---
 
-impl<Q, R> Add<R> for Uncertain<Q>
-where
-    Q: UncertainValue + Add<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
+macro_rules! impl_det_rhs_additive {
+    ($trait:ident, $method:ident, $op:tt) => {
+        impl<Q, R> $trait<R> for Uncertain<Q>
+        where
+            Q: UncertainValue + $trait<R>,
+            R: UncertainValue,
+            Q::Output: UncertainValue,
+        {
+            type Output = Uncertain<Q::Output>;
 
-    #[inline]
-    fn add(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal + rhs,
-            sensitivities: self.sensitivities,
+            #[inline]
+            fn $method(self, rhs: R) -> Self::Output {
+                Uncertain {
+                    nominal: self.nominal $op rhs,
+                    sensitivities: self.sensitivities,
+                }
+            }
         }
-    }
+
+        impl<Q, R> $trait<R> for &Uncertain<Q>
+        where
+            Q: UncertainValue + $trait<R>,
+            R: UncertainValue,
+            Q::Output: UncertainValue,
+        {
+            type Output = Uncertain<Q::Output>;
+
+            #[inline]
+            fn $method(self, rhs: R) -> Self::Output {
+                Uncertain {
+                    nominal: self.nominal $op rhs,
+                    sensitivities: self.sensitivities.clone(),
+                }
+            }
+        }
+    };
 }
 
-impl<Q, R> Add<R> for &Uncertain<Q>
-where
-    Q: UncertainValue + Add<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
+macro_rules! impl_det_rhs_scale {
+    ($trait:ident, $method:ident, $op:tt, $in_place:ident, $cloned:ident) => {
+        impl<Q, R> $trait<R> for Uncertain<Q>
+        where
+            Q: UncertainValue + $trait<R>,
+            R: UncertainValue,
+            Q::Output: UncertainValue,
+        {
+            type Output = Uncertain<Q::Output>;
 
-    #[inline]
-    fn add(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal + rhs,
-            sensitivities: self.sensitivities.clone(),
+            #[inline]
+            fn $method(mut self, rhs: R) -> Self::Output {
+                self.sensitivities.$in_place(rhs.nominal_si_f64());
+
+                Uncertain {
+                    nominal: self.nominal $op rhs,
+                    sensitivities: self.sensitivities,
+                }
+            }
         }
-    }
+
+        impl<Q, R> $trait<R> for &Uncertain<Q>
+        where
+            Q: UncertainValue + $trait<R>,
+            R: UncertainValue,
+            Q::Output: UncertainValue,
+        {
+            type Output = Uncertain<Q::Output>;
+
+            #[inline]
+            fn $method(self, rhs: R) -> Self::Output {
+                Uncertain {
+                    nominal: self.nominal $op rhs,
+                    sensitivities: self.sensitivities.$cloned(rhs.nominal_si_f64()),
+                }
+            }
+        }
+    };
 }
 
-impl<Q, R> Sub<R> for Uncertain<Q>
-where
-    Q: UncertainValue + Sub<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn sub(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal - rhs,
-            sensitivities: self.sensitivities,
-        }
-    }
-}
-
-impl<Q, R> Sub<R> for &Uncertain<Q>
-where
-    Q: UncertainValue + Sub<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn sub(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal - rhs,
-            sensitivities: self.sensitivities.clone(),
-        }
-    }
-}
-
-impl<Q, R> Mul<R> for Uncertain<Q>
-where
-    Q: UncertainValue + Mul<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn mul(mut self, rhs: R) -> Self::Output {
-        self.sensitivities.scale_in_place(rhs.nominal_si_f64());
-        Uncertain {
-            nominal: self.nominal * rhs,
-            sensitivities: self.sensitivities,
-        }
-    }
-}
-
-impl<Q, R> Mul<R> for &Uncertain<Q>
-where
-    Q: UncertainValue + Mul<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn mul(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal * rhs,
-            sensitivities: self.sensitivities.scaled(rhs.nominal_si_f64()),
-        }
-    }
-}
-
-impl<Q, R> Div<R> for Uncertain<Q>
-where
-    Q: UncertainValue + Div<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn div(mut self, rhs: R) -> Self::Output {
-        self.sensitivities.div_in_place(rhs.nominal_si_f64());
-        Uncertain {
-            nominal: self.nominal / rhs,
-            sensitivities: self.sensitivities,
-        }
-    }
-}
-
-impl<Q, R> Div<R> for &Uncertain<Q>
-where
-    Q: UncertainValue + Div<R>,
-    R: UncertainValue,
-    Q::Output: UncertainValue,
-{
-    type Output = Uncertain<Q::Output>;
-
-    #[inline]
-    fn div(self, rhs: R) -> Self::Output {
-        Uncertain {
-            nominal: self.nominal / rhs,
-            sensitivities: self.sensitivities.divided(rhs.nominal_si_f64()),
-        }
-    }
-}
+impl_det_rhs_additive!(Add, add, +);
+impl_det_rhs_additive!(Sub, sub, -);
+impl_det_rhs_scale!(Mul, mul, *, scale_in_place, scaled);
+impl_det_rhs_scale!(Div, div, /, div_in_place, divided);
 
 // --- Deterministic LHS <op> Uncertain RHS ---
 
@@ -531,49 +517,25 @@ impl_left_temperature_affine!(f64);
 
 // --- Compound assignment ---
 
-impl<Q, R> AddAssign<R> for Uncertain<Q>
-where
-    Q: UncertainValue,
-    for<'a> &'a Uncertain<Q>: Add<R, Output = Uncertain<Q>>,
-{
-    #[inline]
-    fn add_assign(&mut self, rhs: R) {
-        *self = &*self + rhs;
-    }
+macro_rules! impl_compound_assign {
+    ($assign_trait:ident, $assign_method:ident, $op_trait:ident, $op:tt) => {
+        impl<Q, R> $assign_trait<R> for Uncertain<Q>
+        where
+            Q: UncertainValue,
+            for<'a> &'a Uncertain<Q>: $op_trait<R, Output = Uncertain<Q>>,
+        {
+            #[inline]
+            fn $assign_method(&mut self, rhs: R) {
+                *self = &*self $op rhs;
+            }
+        }
+    };
 }
 
-impl<Q, R> SubAssign<R> for Uncertain<Q>
-where
-    Q: UncertainValue,
-    for<'a> &'a Uncertain<Q>: Sub<R, Output = Uncertain<Q>>,
-{
-    #[inline]
-    fn sub_assign(&mut self, rhs: R) {
-        *self = &*self - rhs;
-    }
-}
-
-impl<Q, R> MulAssign<R> for Uncertain<Q>
-where
-    Q: UncertainValue,
-    for<'a> &'a Uncertain<Q>: Mul<R, Output = Uncertain<Q>>,
-{
-    #[inline]
-    fn mul_assign(&mut self, rhs: R) {
-        *self = &*self * rhs;
-    }
-}
-
-impl<Q, R> DivAssign<R> for Uncertain<Q>
-where
-    Q: UncertainValue,
-    for<'a> &'a Uncertain<Q>: Div<R, Output = Uncertain<Q>>,
-{
-    #[inline]
-    fn div_assign(&mut self, rhs: R) {
-        *self = &*self / rhs;
-    }
-}
+impl_compound_assign!(AddAssign, add_assign, Add, +);
+impl_compound_assign!(SubAssign, sub_assign, Sub, -);
+impl_compound_assign!(MulAssign, mul_assign, Mul, *);
+impl_compound_assign!(DivAssign, div_assign, Div, /);
 
 // --- Unary reciprocal & square root preserving nominal quantity kinds ---
 
@@ -644,73 +606,25 @@ impl SqrtNominal for Number<f64> {
     }
 }
 
-macro_rules! impl_quantity_sqrt {
-    ($prec:ident) => {
-        impl SqrtNominal for thaum::$prec::Area {
-            type Root = thaum::$prec::Length;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::TimeSquared {
-            type Root = thaum::$prec::Time;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::VelocitySquared {
-            type Root = thaum::$prec::Velocity;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::SolidAngle {
-            type Root = thaum::$prec::Angle;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::InverseTimeSquared {
-            type Root = thaum::$prec::InverseTime;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::TemperatureSquared {
-            type Root = thaum::$prec::TemperatureDifference;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::TemperatureFourthPower {
-            type Root = thaum::$prec::TemperatureSquared;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                self.sqrt()
-            }
-        }
-        impl SqrtNominal for thaum::$prec::Ratio {
-            type Root = thaum::$prec::Ratio;
-            #[inline]
-            fn sqrt_val(self) -> Self::Root {
-                use thaum::Coordinate;
-                Self::from_si(self.into_si().sqrt())
-            }
-        }
-    };
+impl<K, F> SqrtNominal for thaum::Quantity<K, F>
+where
+    K: thaum::SqrtKind + thaum::LinearKind,
+    F: thaum::RealScalar + thaum::Elementary,
+    thaum::Quantity<K, F>: UncertainValue<Scalar = F>,
+    thaum::Quantity<K::Output, F>: UncertainValue<Scalar = F>,
+{
+    type Root = thaum::Quantity<K::Output, F>;
+
+    #[inline]
+    fn sqrt_val(self) -> Self::Root {
+        self.sqrt()
+    }
 }
-impl_quantity_sqrt!(f32);
-impl_quantity_sqrt!(f64);
 
 impl<Q: UncertainRecip> Uncertain<Q> {
     /// Reciprocal `1 / self`, preserving registered inverse quantity kinds
     /// (for example `Uncertain<Resistance>` -> `Uncertain<ElectricalConductance>`).
+    #[must_use]
     #[inline]
     pub fn recip(&self) -> Uncertain<Q::Output> {
         let (_, sensitivities) = quotient_rule(1.0, &Sensitivities::empty(), self);
@@ -724,6 +638,7 @@ impl<Q: UncertainRecip> Uncertain<Q> {
 impl<Q: UncertainSqrt> Uncertain<Q> {
     /// Square root `sqrt(self)`, preserving registered root quantity kinds
     /// (for example `Uncertain<Area>` -> `Uncertain<Length>`).
+    #[must_use]
     #[inline]
     pub fn sqrt(&self) -> Uncertain<Q::Output> {
         let nominal = self.nominal.sqrt_nominal();
@@ -814,9 +729,11 @@ macro_rules! impl_dimensionless_functions {
 
             /// Four-quadrant arctangent `atan2(self, x)` using `hypot`-scaled derivatives
             /// `(x/r)/r * dy - (y/r)/r * dx` to prevent intermediate overflow or underflow.
+            #[must_use]
             #[inline]
-            pub fn atan2(&self, x: impl Borrow<Self>) -> Self {
-                let x_ref = x.borrow();
+            pub fn atan2<'a>(&self, x: impl Into<UncertainArg<'a, $ty>>) -> Self {
+                let x_arg = x.into();
+                let x_ref = x_arg.as_ref();
                 let y_s: $scalar = ($to_s)(self.nominal);
                 let x_s: $scalar = ($to_s)(x_ref.nominal);
                 let y64 = y_s as f64;
@@ -1020,9 +937,11 @@ macro_rules! impl_dimensionless_functions {
 
             /// General real power `self^exponent`, propagating uncertainty from both
             /// base and exponent while preserving shared-source correlation.
+            #[must_use]
             #[inline]
-            pub fn powf(&self, exponent: impl Borrow<Self>) -> Self {
-                let y_ref = exponent.borrow();
+            pub fn powf<'a>(&self, exponent: impl Into<UncertainArg<'a, $ty>>) -> Self {
+                let y_arg = exponent.into();
+                let y_ref = y_arg.as_ref();
                 let x_s: $scalar = ($to_s)(self.nominal);
                 let y_s: $scalar = ($to_s)(y_ref.nominal);
                 let x64 = x_s as f64;
@@ -1142,13 +1061,18 @@ where
 {
     /// Typed four-quadrant angle `atan2(self, x)` from two uncertain coordinates of the
     /// same linear quantity kind (such as `(y: Uncertain<Length>, x: Uncertain<Length>)`).
+    #[must_use]
     #[inline]
-    pub fn atan2_angle(
+    pub fn atan2_angle<'a>(
         &self,
-        x: impl Borrow<Self>,
-    ) -> Uncertain<<<Q as thaum::Coordinate>::Scalar as thaum::AngleScalar>::Angle> {
+        x: impl Into<UncertainArg<'a, Q>>,
+    ) -> Uncertain<<<Q as thaum::Coordinate>::Scalar as thaum::AngleScalar>::Angle>
+    where
+        Q: 'a,
+    {
         use thaum::{Coordinate, RealScalar};
-        let x_ref = x.borrow();
+        let x_arg = x.into();
+        let x_ref = x_arg.as_ref();
         let y_s = self.nominal.into_si();
         let x_s = x_ref.nominal.into_si();
         let y64 = y_s.to_f64();
@@ -1170,10 +1094,15 @@ where
 
     /// Euclidean hypotenuse `sqrt(self^2 + other^2)` for two uncertain coordinates of
     /// the same linear quantity kind, avoiding intermediate overflow/underflow.
+    #[must_use]
     #[inline]
-    pub fn hypot(&self, other: impl Borrow<Self>) -> Self {
+    pub fn hypot<'a>(&self, other: impl Into<UncertainArg<'a, Q>>) -> Self
+    where
+        Q: 'a,
+    {
         use thaum::RealScalar;
-        let other_ref = other.borrow();
+        let other_arg = other.into();
+        let other_ref = other_arg.as_ref();
         let x_s = self.nominal.into_si();
         let y_s = other_ref.nominal.into_si();
         let x64 = x_s.to_f64();
@@ -1221,21 +1150,33 @@ impl<Q: UncertainValue> From<Q> for Uncertain<Q> {
 
 // --- Sum support for iterators of linear uncertain quantities ---
 
+fn sum_uncertain<Q, T, I>(iter: I) -> Uncertain<Q>
+where
+    Q: UncertainValue + Zero + Add<Output = Q>,
+    T: Borrow<Uncertain<Q>>,
+    I: Iterator<Item = T>,
+{
+    let mut nominal = Q::zero();
+    let mut pairs = Vec::new();
+
+    for item in iter {
+        let item = item.borrow();
+        nominal = nominal + item.nominal;
+        pairs.extend_from_slice(item.sensitivities.as_slice());
+    }
+
+    Uncertain {
+        nominal,
+        sensitivities: Sensitivities::from_unsorted_pairs(pairs),
+    }
+}
+
 impl<Q> std::iter::Sum for Uncertain<Q>
 where
     Q: UncertainValue + Zero + Add<Output = Q>,
 {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        let mut nominal = Q::zero();
-        let mut pairs = Vec::new();
-        for item in iter {
-            nominal = nominal + item.nominal;
-            pairs.extend_from_slice(item.sensitivities.as_slice());
-        }
-        Self {
-            nominal,
-            sensitivities: Sensitivities::from_unsorted_pairs(pairs),
-        }
+        sum_uncertain(iter)
     }
 }
 
@@ -1244,15 +1185,6 @@ where
     Q: UncertainValue + Zero + Add<Output = Q> + 'a,
 {
     fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
-        let mut nominal = Q::zero();
-        let mut pairs = Vec::new();
-        for item in iter {
-            nominal = nominal + item.nominal;
-            pairs.extend_from_slice(item.sensitivities.as_slice());
-        }
-        Self {
-            nominal,
-            sensitivities: Sensitivities::from_unsorted_pairs(pairs),
-        }
+        sum_uncertain(iter)
     }
 }

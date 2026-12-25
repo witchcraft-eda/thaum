@@ -1,4 +1,33 @@
 #![doc = include_str!("../README.md")]
+//! # Compile-time safety
+//!
+//! Adding two absolute power levels or mixing incompatible references is rejected:
+//!
+//! ```compile_fail
+//! use thaum_signals::Dbm;
+//! let _ = Dbm::new(0.0) + Dbm::new(0.0);
+//! ```
+//!
+//! ```compile_fail
+//! use thaum_signals::{Dbm, Dbv};
+//! let _ = Dbm::new(0.0) - Dbv::new(0.0);
+//! ```
+//!
+//! ```compile_fail
+//! use thaum_signals::{CurrentNoiseDensity, VoltageNoiseDensity};
+//! let _ = VoltageNoiseDensity::from_nv_per_rthz(1.0) + CurrentNoiseDensity::from_pa_per_rthz(1.0);
+//! ```
+//!
+//! ```compile_fail
+//! use thaum_signals::{VoltageNoiseDensity, VoltagePsd};
+//! let _ = VoltageNoiseDensity::from_nv_per_rthz(1.0) + VoltagePsd::from_v2_per_hz(1e-18);
+//! ```
+//!
+//! ```compile_fail
+//! use thaum::f64::*;
+//! use thaum_signals::VoltageNoiseDensity;
+//! let _ = VoltageNoiseDensity::from_nv_per_rthz(1.0) + 1.0 * volt;
+//! ```
 #![forbid(unsafe_code)]
 
 mod log;

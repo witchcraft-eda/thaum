@@ -26,12 +26,14 @@ impl<R> Temperature<R> {
     }
 
     /// Construct an absolute temperature from its stored SI reading in kelvin.
+    #[must_use]
     #[inline(always)]
     pub const fn from_kelvin(value: R) -> Self {
         Self(value)
     }
 
     /// Return the stored SI reading in kelvin without a unit conversion.
+    #[must_use]
     #[inline(always)]
     pub const fn as_kelvin(self) -> R
     where

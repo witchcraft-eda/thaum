@@ -1,4 +1,40 @@
 #![doc = include_str!("../README.md")]
+//! # Compile-time safety
+//!
+//! Axis and value quantity kinds are checked at compile time:
+//!
+//! ```compile_fail
+//! use thaum::f64::*;
+//! use thaum_tables::{Axis, Boundary, Curve, Interpolation};
+//!
+//! let curve = Curve::new(
+//!     Axis::new(vec![0.0 * second, 1.0 * second], Boundary::Clamp),
+//!     vec![0.0 * volt, 5.0 * volt],
+//!     Interpolation::Linear,
+//! ).unwrap();
+//! let _ = curve.sample(0.5 * meter);
+//! ```
+//!
+//! ```compile_fail
+//! use thaum::f64::*;
+//! use thaum_tables::{Axis, Boundary, Curve, Interpolation};
+//!
+//! let curve = Curve::new(
+//!     Axis::new(vec![0.0 * second, 1.0 * second], Boundary::Clamp),
+//!     vec![0.0 * volt, 5.0 * volt],
+//!     Interpolation::Linear,
+//! ).unwrap();
+//! let _: Current = curve.sample(0.5 * second).unwrap();
+//! ```
+//!
+//! ```compile_fail
+//! use thaum::f64::*;
+//! use thaum_tables::Slope;
+//!
+//! let a: Slope<Time, Voltage> = Slope::try_from_si(1.0).unwrap();
+//! let b: Slope<Length, Voltage> = a;
+//! let _ = b;
+//! ```
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "serde")]
@@ -403,6 +439,10 @@ impl<X: Value, V: Value, D: Samples<1>> Curve<X, V, D> {
 }
 
 /// Tensor product multilinear map with the last index varying fastest.
+///
+/// Construct 2D and 3D tables through the [`Table2`] and [`Table3`] aliases
+/// (for example `Table2::new(...)` or `Table3::from_slices(...)`) so the
+/// grid dimensionality is unambiguous.
 #[derive(Clone, Debug)]
 pub struct Grid<A, V, const N: usize = 2, D = Data<A, V>> {
     inner: broomstick_interpolation::Grid<N, D>,

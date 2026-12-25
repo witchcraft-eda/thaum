@@ -138,9 +138,18 @@ mod storage {
 /// Both types must have identical alignment, size and validity in both directions.
 /// No conversion, normalization or value-dependent invariant may be required.
 pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'static {
+    /// Compile-time witness that `Self` and `T` share identical size and alignment.
+    #[doc(hidden)]
+    const ASSERT_LAYOUT: () = {
+        assert!(core::mem::size_of::<Self>() == core::mem::size_of::<T>());
+        assert!(core::mem::align_of::<Self>() == core::mem::align_of::<T>());
+    };
+
     /// Borrow the canonical scalar values.
     #[inline]
     fn scalars(values: &[Self]) -> &[T] {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: ScalarStorage preserves element layout, provenance and validity.
         unsafe { core::slice::from_raw_parts(values.as_ptr().cast(), values.len()) }
     }
@@ -148,6 +157,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     /// Borrow the canonical scalar values exclusively.
     #[inline]
     fn scalars_mut(values: &mut [Self]) -> &mut [T] {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the exclusive slice is reborrowed for the result lifetime.
         unsafe { core::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len()) }
     }
@@ -155,6 +166,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     /// View canonical scalar storage as typed values.
     #[inline]
     fn from_scalars(values: &[T]) -> &[Self] {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: every scalar bit pattern is a valid typed value.
         unsafe { core::slice::from_raw_parts(values.as_ptr().cast(), values.len()) }
     }
@@ -162,6 +175,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     /// Reborrow canonical scalar storage as typed values exclusively.
     #[inline]
     fn from_scalars_mut(values: &mut [T]) -> &mut [Self] {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: every typed bit pattern is also valid scalar storage.
         unsafe { core::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len()) }
     }
@@ -169,6 +184,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     /// Transfer the canonical SI allocation without moving any elements.
     #[cfg(feature = "alloc")]
     fn into_scalar_box(values: Box<[Self]>) -> Box<[T]> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the sealed layout guarantee preserves allocation size, alignment,
         // length and validity. Both element types are Copy and ownership moves once.
         unsafe { Box::from_raw(Box::into_raw(values) as *mut [T]) }
@@ -177,6 +194,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     /// Adopt an allocation whose elements are expressed in canonical SI units.
     #[cfg(feature = "alloc")]
     fn from_scalar_box(values: Box<[T]>) -> Box<[Self]> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the same layout guarantee applies in reverse, including all
         // scalar bit patterns. The original box relinquishes ownership.
         unsafe { Box::from_raw(Box::into_raw(values) as *mut [Self]) }
@@ -188,6 +207,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     fn scalar_view(
         values: broomstick_views::MatrixView<'_, Self>,
     ) -> broomstick_views::MatrixView<'_, T> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the element layout is identical, including for strided subsets.
         unsafe { values.cast::<T>() }
     }
@@ -198,6 +219,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     fn scalar_view_mut(
         values: broomstick_views::MatrixViewMut<'_, Self>,
     ) -> broomstick_views::MatrixViewMut<'_, T> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the exclusive borrow is consumed and the layout is preserved.
         unsafe { values.cast::<T>() }
     }
@@ -208,6 +231,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     fn scalar_vector_view(
         values: broomstick_views::VectorView<'_, Self>,
     ) -> broomstick_views::VectorView<'_, T> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the element layout is identical, including for strided subsets.
         unsafe { values.cast::<T>() }
     }
@@ -218,6 +243,8 @@ pub unsafe trait ScalarStorage<T: Arithmetic>: storage::Sealed<T> + Copy + 'stat
     fn scalar_vector_view_mut(
         values: broomstick_views::VectorViewMut<'_, Self>,
     ) -> broomstick_views::VectorViewMut<'_, T> {
+        let () = Self::ASSERT_LAYOUT;
+
         // SAFETY: the exclusive borrow is consumed and the layout is preserved.
         unsafe { values.cast::<T>() }
     }

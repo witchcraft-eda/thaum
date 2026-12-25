@@ -6,7 +6,7 @@ This is a preview and mostly vibe-coded so don't expect this to be the numerical
 
 ```toml
 [dependencies]
-thaum = { git = "https://github.com/witchcraft-eda/thaum.git" }
+thaum = "0.1"
 ```
 
 ```rust

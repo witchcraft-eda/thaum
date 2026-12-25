@@ -62,6 +62,9 @@
 //! let t = model.independent("t", 1.0 * second, 0.01 * second).unwrap();
 //! let _ = x + t;
 //! ```
+#![forbid(unsafe_code)]
+
+pub use ops::UncertainArg;
 
 mod input;
 mod ops;

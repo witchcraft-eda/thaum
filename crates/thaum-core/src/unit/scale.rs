@@ -132,6 +132,12 @@ impl LinearScale {
     }
 }
 
+/// Return the decimal threshold `10^exp10` for engineering prefix selection.
+#[inline]
+pub(crate) fn prefix_threshold(exp10: i8) -> f64 {
+    LinearScale::decimal(exp10).apply(1.0)
+}
+
 /// Convert from SI to a decimal prefix, normalizing signed zero for text.
 #[inline]
 pub fn scale_to_prefix_exact(si: f64, exp10: i8) -> f64 {

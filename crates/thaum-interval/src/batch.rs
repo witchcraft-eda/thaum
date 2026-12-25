@@ -22,34 +22,16 @@ use thaum::{DotProduct, ShapeError};
 use thaum_arrays::{GemmProduct, MatrixView, MatrixViewMut, VectorView, VectorViewMut};
 
 /// A failed checked bulk operation. Shape and domain failures leave output intact.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BatchError {
-    Shape(ShapeError),
+    #[error("{0}")]
+    Shape(#[from] ShapeError),
+    #[error("enclosure at index {index}: {source}")]
     Element {
         index: usize,
+        #[source]
         source: EnclosureError,
     },
-}
-impl std::fmt::Display for BatchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Shape(e) => e.fmt(f),
-            Self::Element { index, source } => write!(f, "enclosure at index {index}: {source}"),
-        }
-    }
-}
-impl std::error::Error for BatchError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(match self {
-            Self::Shape(e) => e,
-            Self::Element { source, .. } => source,
-        })
-    }
-}
-impl From<ShapeError> for BatchError {
-    fn from(e: ShapeError) -> Self {
-        Self::Shape(e)
-    }
 }
 
 impl From<broomstick_interval::BatchError> for BatchError {
@@ -64,33 +46,62 @@ impl From<broomstick_interval::BatchError> for BatchError {
     }
 }
 
-// SAFETY: Enclosure<Q> is transparent over Interval<Q::Scalar>. The quantity
-// marker is zero-sized and imposes no extra validity constraints. Each cast
-// preserves the lifetime, uniqueness, length and strides of its source.
 #[allow(unsafe_code)]
+#[deny(unsafe_op_in_unsafe_fn)]
 mod storage {
     use super::*;
+
+    #[inline(always)]
+    const fn assert_enclosure_layout<Q: EnclosureValue>() {
+        assert!(
+            std::mem::size_of::<Enclosure<Q>>() == std::mem::size_of::<Interval<Q::Scalar>>()
+                && std::mem::align_of::<Enclosure<Q>>()
+                    == std::mem::align_of::<Interval<Q::Scalar>>()
+        );
+    }
+
     pub(super) fn slice<Q: EnclosureValue>(s: &[Enclosure<Q>]) -> &[Interval<Q::Scalar>] {
+        const { assert_enclosure_layout::<Q>() };
+
+        // SAFETY: `Enclosure<Q>` is `#[repr(transparent)]` over `Interval<Q::Scalar>` with
+        // identical size, alignment, and validity; lifetime and length are preserved.
         unsafe { std::slice::from_raw_parts(s.as_ptr().cast(), s.len()) }
     }
+
     pub(super) fn slice_mut<Q: EnclosureValue>(
         s: &mut [Enclosure<Q>],
     ) -> &mut [Interval<Q::Scalar>] {
+        const { assert_enclosure_layout::<Q>() };
+
+        // SAFETY: `Enclosure<Q>` is `#[repr(transparent)]` over `Interval<Q::Scalar>` with
+        // identical size, alignment, and bidirectional validity; exclusive borrow is preserved.
         unsafe { std::slice::from_raw_parts_mut(s.as_mut_ptr().cast(), s.len()) }
     }
+
     pub(super) fn vector<Q: EnclosureValue>(
         v: VectorView<'_, Enclosure<Q>>,
     ) -> VectorView<'_, Interval<Q::Scalar>> {
+        const { assert_enclosure_layout::<Q>() };
+
+        // SAFETY: `Enclosure<Q>` has identical layout to `Interval<Q::Scalar>`, preserving strides.
         unsafe { v.cast() }
     }
+
     pub(super) fn matrix<Q: EnclosureValue>(
         v: MatrixView<'_, Enclosure<Q>>,
     ) -> MatrixView<'_, Interval<Q::Scalar>> {
+        const { assert_enclosure_layout::<Q>() };
+
+        // SAFETY: `Enclosure<Q>` has identical layout to `Interval<Q::Scalar>`, preserving strides.
         unsafe { v.cast() }
     }
+
     pub(super) fn matrix_mut<Q: EnclosureValue>(
         v: MatrixViewMut<'_, Enclosure<Q>>,
     ) -> MatrixViewMut<'_, Interval<Q::Scalar>> {
+        const { assert_enclosure_layout::<Q>() };
+
+        // SAFETY: `Enclosure<Q>` has identical bidirectional layout to `Interval<Q::Scalar>`.
         unsafe { v.cast() }
     }
 }
@@ -222,5 +233,75 @@ where
         output: VectorViewMut<'_, Self::Output>,
     ) {
         Self::gemm(left, right.as_matrix(), output.into_matrix())
+    }
+}
+
+#[cfg(test)]
+mod storage_miri_tests {
+    use super::storage;
+    use super::*;
+    use thaum::f32 as q32;
+    use thaum::f64 as q64;
+
+    #[test]
+    fn slice_casts_preserve_layout_and_empty_slices() {
+        let mut values = [
+            Enclosure::point(1.5 * q64::meter).unwrap(),
+            Enclosure::from_bounds(-2.0 * q64::meter, 3.0 * q64::meter).unwrap(),
+            Enclosure::empty(),
+        ];
+        let ptr = values.as_ptr() as usize;
+
+        let ro = storage::slice(&values);
+        assert_eq!(ro.as_ptr() as usize, ptr);
+        assert_eq!(ro.len(), 3);
+        assert_eq!(ro[0].bounds(), Some((1.5, 1.5)));
+        assert_eq!(ro[1].bounds(), Some((-2.0, 3.0)));
+        assert_eq!(ro[2].bounds(), None);
+
+        let rw = storage::slice_mut(&mut values);
+        rw[2] = Interval::point(4.0).unwrap();
+
+        assert_eq!(
+            values[2].bounds(),
+            Some((4.0 * q64::meter, 4.0 * q64::meter))
+        );
+
+        let empty: [Enclosure<q32::Length>; 0] = [];
+        assert!(storage::slice(&empty).is_empty());
+
+        let mut empty_mut: [Enclosure<q32::Temperature>; 0] = [];
+        assert!(storage::slice_mut(&mut empty_mut).is_empty());
+    }
+
+    #[test]
+    fn view_casts_preserve_strides_and_f32_layout() {
+        let mut mat_vals = [
+            Enclosure::point(1.0 * q32::volt).unwrap(),
+            Enclosure::point(2.0 * q32::volt).unwrap(),
+            Enclosure::point(3.0 * q32::volt).unwrap(),
+            Enclosure::point(4.0 * q32::volt).unwrap(),
+            Enclosure::point(5.0 * q32::volt).unwrap(),
+            Enclosure::point(6.0 * q32::volt).unwrap(),
+        ];
+
+        let mut view_mut = MatrixViewMut::from_row_major(&mut mat_vals, 2, 3).unwrap();
+        storage::matrix_mut(view_mut.transpose_mut())[(2, 0)] = Interval::point(9.0_f32).unwrap();
+
+        let view_ro = MatrixView::from_row_major(&mat_vals, 2, 3).unwrap();
+        assert_eq!(
+            storage::matrix(view_ro)[(0, 2)].bounds(),
+            Some((9.0_f32, 9.0_f32))
+        );
+
+        let vec_ro = VectorView::from_slice(&mat_vals);
+        assert_eq!(
+            storage::vector(vec_ro)[2].bounds(),
+            Some((9.0_f32, 9.0_f32))
+        );
+        assert_eq!(
+            storage::vector(vec_ro)[5].bounds(),
+            Some((6.0_f32, 6.0_f32))
+        );
     }
 }

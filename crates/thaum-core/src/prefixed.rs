@@ -2,7 +2,7 @@
 
 #[cfg(feature = "alloc")]
 use crate::ParseQuantityError;
-use crate::unit::{pow10_exact, scale_from_prefix_exact, scale_to_prefix_exact};
+use crate::unit::{prefix_threshold, scale_from_prefix_exact, scale_to_prefix_exact};
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String};
 use broomstick_core::Magnitude;
@@ -161,13 +161,7 @@ pub fn select_ascii_prefix_exact_f32(si_value: f32) -> (f32, &'static str, i8) {
         return (si_value, "", 0);
     }
     for (idx, &(sym, exp10)) in ENGINEERING_PREFIXES.iter().enumerate() {
-        let threshold = if exp10 == 0 {
-            1.0
-        } else if exp10 > 0 {
-            pow10_exact(exp10 as u8).unwrap()
-        } else {
-            1.0 / pow10_exact((-exp10) as u8).unwrap()
-        };
+        let threshold = prefix_threshold(exp10);
         if a >= threshold {
             let approx = scale_to_prefix_exact(si_f64, exp10) as f32;
             if let Some(exact) = shortest_exact_scaled_f32(target_bits, approx, |c| {
@@ -224,13 +218,7 @@ pub fn select_ascii_prefix_exact(si_value: f64) -> (f64, &'static str, i8) {
         return (si_value, "", 0);
     }
     for (idx, &(sym, exp10)) in ENGINEERING_PREFIXES.iter().enumerate() {
-        let threshold = if exp10 == 0 {
-            1.0
-        } else if exp10 > 0 {
-            pow10_exact(exp10 as u8).unwrap()
-        } else {
-            1.0 / pow10_exact((-exp10) as u8).unwrap()
-        };
+        let threshold = prefix_threshold(exp10);
         if a >= threshold {
             let approx = scale_to_prefix_exact(si_value, exp10);
             if let Some(exact) =

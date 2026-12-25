@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Typed first-order differentiation of user-written physical models.
 //!
 //! Use [`directional_derivative`] for a single change, [`time_derivative`] for

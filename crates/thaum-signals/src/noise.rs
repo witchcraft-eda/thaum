@@ -707,81 +707,56 @@ impl Div<CurrentNoiseDensity> for VoltageNoiseDensity {
     }
 }
 
-impl Mul<f64> for VoltageNoiseDensity {
-    type Output = Self;
-    #[inline]
-    fn mul(self, gain: f64) -> Self {
-        Self(self.0 * gain.abs())
-    }
+macro_rules! impl_noise_gain_ops {
+    ($ty:ident) => {
+        impl Mul<f64> for $ty {
+            type Output = Self;
+
+            #[inline]
+            fn mul(self, gain: f64) -> Self {
+                Self(self.0 * gain.abs())
+            }
+        }
+
+        impl Mul<$ty> for f64 {
+            type Output = $ty;
+
+            #[inline]
+            fn mul(self, rhs: $ty) -> $ty {
+                $ty(self.abs() * rhs.0)
+            }
+        }
+
+        impl Div<f64> for $ty {
+            type Output = Self;
+
+            #[inline]
+            fn div(self, gain: f64) -> Self {
+                Self(self.0 / gain.abs())
+            }
+        }
+    };
 }
 
-impl Mul<VoltageNoiseDensity> for f64 {
-    type Output = VoltageNoiseDensity;
-    #[inline]
-    fn mul(self, rhs: VoltageNoiseDensity) -> VoltageNoiseDensity {
-        VoltageNoiseDensity(self.abs() * rhs.0)
-    }
+macro_rules! impl_noise_display {
+    ($ty:ident, $unit:literal) => {
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&thaum::format::normalize_zero(self.0), f)?;
+                f.write_str(" ")?;
+                f.write_str($unit)
+            }
+        }
+    };
 }
 
-impl Div<f64> for VoltageNoiseDensity {
-    type Output = Self;
-    #[inline]
-    fn div(self, gain: f64) -> Self {
-        Self(self.0 / gain.abs())
-    }
-}
+impl_noise_gain_ops!(VoltageNoiseDensity);
+impl_noise_gain_ops!(CurrentNoiseDensity);
 
-impl Mul<f64> for CurrentNoiseDensity {
-    type Output = Self;
-    #[inline]
-    fn mul(self, gain: f64) -> Self {
-        Self(self.0 * gain.abs())
-    }
-}
-
-impl Mul<CurrentNoiseDensity> for f64 {
-    type Output = CurrentNoiseDensity;
-    #[inline]
-    fn mul(self, rhs: CurrentNoiseDensity) -> CurrentNoiseDensity {
-        CurrentNoiseDensity(self.abs() * rhs.0)
-    }
-}
-
-impl Div<f64> for CurrentNoiseDensity {
-    type Output = Self;
-    #[inline]
-    fn div(self, gain: f64) -> Self {
-        Self(self.0 / gain.abs())
-    }
-}
-
-impl fmt::Display for VoltageNoiseDensity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&thaum::format::normalize_zero(self.0), f)?;
-        f.write_str(" V/√Hz")
-    }
-}
-
-impl fmt::Display for CurrentNoiseDensity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&thaum::format::normalize_zero(self.0), f)?;
-        f.write_str(" A/√Hz")
-    }
-}
-
-impl fmt::Display for VoltagePsd {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&thaum::format::normalize_zero(self.0), f)?;
-        f.write_str(" V^2/Hz")
-    }
-}
-
-impl fmt::Display for CurrentPsd {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&thaum::format::normalize_zero(self.0), f)?;
-        f.write_str(" A^2/Hz")
-    }
-}
+impl_noise_display!(VoltageNoiseDensity, "V/√Hz");
+impl_noise_display!(CurrentNoiseDensity, "A/√Hz");
+impl_noise_display!(VoltagePsd, "V^2/Hz");
+impl_noise_display!(CurrentPsd, "A^2/Hz");
 
 /// Parse the same spectral units for scalars and series. Whitespace around
 /// the slash is allowed, but `m A` is a product and `Pa` means pascal.
@@ -889,112 +864,100 @@ fn parse_psd(
     Ok(si)
 }
 
-impl FromStr for VoltageNoiseDensity {
-    type Err = ParseQuantityError;
+macro_rules! impl_noise_from_str {
+    ($ty:ident, $parser:ident, $symbol:literal, $label:literal) => {
+        impl FromStr for $ty {
+            type Err = ParseQuantityError;
 
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_spectral_density(text, "V/rtHz", "voltage noise density (V/rtHz)").map(Self)
-    }
-}
-
-impl FromStr for CurrentNoiseDensity {
-    type Err = ParseQuantityError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_spectral_density(text, "A/rtHz", "current noise density (A/rtHz)").map(Self)
-    }
-}
-
-impl FromStr for VoltagePsd {
-    type Err = ParseQuantityError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_psd(text, "V^2/Hz", "voltage power spectral density (V^2/Hz)").map(Self)
-    }
-}
-
-impl FromStr for CurrentPsd {
-    type Err = ParseQuantityError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_psd(text, "A^2/Hz", "current power spectral density (A^2/Hz)").map(Self)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for VoltageNoiseDensity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let formatted = self
-            .to_prefixed_string()
-            .map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&formatted)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for VoltageNoiseDensity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        thaum::serde_prefixed::deserialize_quantity(deserializer, "voltage noise density (V/rtHz)")
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for CurrentNoiseDensity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let formatted = self
-            .to_prefixed_string()
-            .map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&formatted)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for CurrentNoiseDensity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        thaum::serde_prefixed::deserialize_quantity(deserializer, "current noise density (A/rtHz)")
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for VoltagePsd {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.0.is_finite() {
-            return Err(serde::ser::Error::custom(
-                "cannot serialize a non-finite voltage PSD value",
-            ));
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                $parser(text, $symbol, $label).map(Self)
+            }
         }
-        serializer.collect_str(self)
-    }
+    };
 }
 
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for VoltagePsd {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        thaum::serde_prefixed::deserialize_quantity(
-            deserializer,
-            "voltage power spectral density (V^2/Hz)",
-        )
-    }
-}
+impl_noise_from_str!(
+    VoltageNoiseDensity,
+    parse_spectral_density,
+    "V/rtHz",
+    "voltage noise density (V/rtHz)"
+);
+impl_noise_from_str!(
+    CurrentNoiseDensity,
+    parse_spectral_density,
+    "A/rtHz",
+    "current noise density (A/rtHz)"
+);
+impl_noise_from_str!(
+    VoltagePsd,
+    parse_psd,
+    "V^2/Hz",
+    "voltage power spectral density (V^2/Hz)"
+);
+impl_noise_from_str!(
+    CurrentPsd,
+    parse_psd,
+    "A^2/Hz",
+    "current power spectral density (A^2/Hz)"
+);
 
 #[cfg(feature = "serde")]
-impl serde::Serialize for CurrentPsd {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.0.is_finite() {
-            return Err(serde::ser::Error::custom(
-                "cannot serialize a non-finite current PSD value",
-            ));
+macro_rules! impl_noise_density_serde {
+    ($ty:ident, $label:literal) => {
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let formatted = self
+                    .to_prefixed_string()
+                    .map_err(serde::ser::Error::custom)?;
+                serializer.serialize_str(&formatted)
+            }
         }
-        serializer.collect_str(self)
-    }
+
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                thaum::serde_prefixed::deserialize_quantity(deserializer, $label)
+            }
+        }
+    };
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for CurrentPsd {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        thaum::serde_prefixed::deserialize_quantity(
-            deserializer,
-            "current power spectral density (A^2/Hz)",
-        )
-    }
+macro_rules! impl_noise_psd_serde {
+    ($ty:ident, $err_label:literal, $label:literal) => {
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                if !self.0.is_finite() {
+                    return Err(serde::ser::Error::custom(concat!(
+                        "cannot serialize a non-finite ",
+                        $err_label,
+                        " value"
+                    )));
+                }
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                thaum::serde_prefixed::deserialize_quantity(deserializer, $label)
+            }
+        }
+    };
 }
+
+#[cfg(feature = "serde")]
+impl_noise_density_serde!(VoltageNoiseDensity, "voltage noise density (V/rtHz)");
+#[cfg(feature = "serde")]
+impl_noise_density_serde!(CurrentNoiseDensity, "current noise density (A/rtHz)");
+#[cfg(feature = "serde")]
+impl_noise_psd_serde!(
+    VoltagePsd,
+    "voltage PSD",
+    "voltage power spectral density (V^2/Hz)"
+);
+#[cfg(feature = "serde")]
+impl_noise_psd_serde!(
+    CurrentPsd,
+    "current PSD",
+    "current power spectral density (A^2/Hz)"
+);

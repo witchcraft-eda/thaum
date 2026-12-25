@@ -57,7 +57,7 @@ jobs:
           cargo +1.100.1 check -p thaum --all-features
 
   miri:
-    name: Miri unsafe audit (thaum-simd, thaum-interval)
+    name: Miri unsafe audit (thaum-core, thaum-interval, thaum-simd)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -68,8 +68,9 @@ jobs:
         with:
           broomstick-ref: ${{ vars.BROOMSTICK_REF }}
           gemmstone-ref: ${{ vars.GEMMSTONE_REF }}
-      - name: Run Miri on crates containing unsafe code
+      - name: Run Miri on crates and tests exercising unsafe code
         run: |
           rustup toolchain install nightly --profile minimal --component miri,rust-src
+          cargo +nightly miri test -p thaum --all-features --test scalar_storage
+          cargo +nightly miri test -p thaum-interval --lib batch::storage_miri_tests
           cargo +nightly miri test -p thaum-simd
-          cargo +nightly miri test -p thaum-interval --lib
