@@ -1,0 +1,33 @@
+[package]
+name = "thaum-linalg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "linear-algebra", "sparse", "solvers", "physics"]
+categories.workspace = true
+description = "Typed dense and sparse linear solvers, operators and residual reports"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["dense", "sparse"]
+dense = ["gemmstone/dense"]
+sparse = ["gemmstone/sparse"]
+scheduler = ["gemmstone/scheduler"]
+
+[dependencies]
+thiserror.workspace = true
+thaum-arrays = { workspace = true, features = ["linalg", "model"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["model"] }
+gemmstone = { workspace = true, features = ["matrix", "kernels", "iterative"] }
+gemmstone-core.workspace = true
+broomstick-sum.workspace = true
+
+[[example]]
+name = "mna_circuit"
+test = true
+required-features = ["sparse"]

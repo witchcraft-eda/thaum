@@ -1,0 +1,28 @@
+[package]
+name = "thaum-simd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "simd", "neon", "numerical", "physics"]
+categories.workspace = true
+description = "Bulk conversions, scans and compensated reductions for typed quantities"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["dot"]
+dot = ["thaum/linear"]
+views = ["dep:broomstick-views", "thaum/views"]
+
+[dependencies]
+broomstick-simd.workspace = true
+broomstick-sum.workspace = true
+broomstick-views = { workspace = true, optional = true }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
+
+[dev-dependencies]
+thaum-arrays.workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "thaum-autodiff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["units", "autodiff", "derivatives", "jacobian", "physics"]
+categories.workspace = true
+readme = "README.md"
+description = "Typed forward-mode differentiation and finite differences for physical models"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+broomstick-differentiation.workspace = true
+thiserror.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["autodiff"] }
+
+[[bench]]
+name = "reductions"
+harness = false
+
+[[example]]
+name = "chemical_reaction"
+path = "examples/chemical_reaction.rs"
+
+[[example]]
+name = "radar_tracking"
+path = "examples/radar_tracking.rs"
+
+[[example]]
+name = "robot_jacobian"
+path = "examples/robot_jacobian.rs"
+
+[[example]]
+name = "spring_equilibrium"
+path = "examples/spring_equilibrium.rs"
+
+[[example]]
+name = "wind_tunnel"
+path = "examples/wind_tunnel.rs"

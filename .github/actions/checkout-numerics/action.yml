@@ -1,0 +1,43 @@
+name: Check out numerical workspaces
+description: Place Broomstick and Gemmstone beside Thaum for Cargo path dependencies.
+inputs:
+  broomstick-ref:
+    description: Broomstick branch, tag or commit. Leave empty for the default branch.
+    required: false
+    default: ''
+  gemmstone-ref:
+    description: Gemmstone branch, tag or commit. Leave empty for the default branch.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - id: source
+      shell: sh
+      run: |
+        if grep -Fq 'path = "../broomstick/' Cargo.toml; then
+          echo "local=true" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.source.outputs.local == 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: witchcraft-eda/broomstick
+        ref: ${{ inputs.broomstick-ref }}
+        path: .broomstick-checkout
+        persist-credentials: false
+    - if: steps.source.outputs.local == 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: witchcraft-eda/gemmstone
+        ref: ${{ inputs.gemmstone-ref }}
+        path: .gemmstone-checkout
+        persist-credentials: false
+    # Checkout only accepts destinations inside GITHUB_WORKSPACE.
+    - if: steps.source.outputs.local == 'true'
+      shell: sh
+      run: |
+        parent="$(dirname "$GITHUB_WORKSPACE")"
+        for repo in broomstick gemmstone; do
+          test ! -e "$parent/$repo"
+          mv "$GITHUB_WORKSPACE/.$repo-checkout" "$parent/$repo"
+        done

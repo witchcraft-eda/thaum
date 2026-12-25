@@ -1,0 +1,151 @@
+[workspace]
+members = [
+    ".",
+    "crates/*",
+    "tests/renamed-dependency",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/witchcraft-eda/thaum"
+categories = ["science", "mathematics"]
+
+[workspace.dependencies]
+thaum-core = { path = "crates/thaum-core", version = "0.1.0", default-features = false }
+thaum-model = { path = "crates/thaum-model", version = "0.1.0" }
+thaum-macros = { path = "crates/thaum-macros", version = "0.1.0" }
+thaum-arrays = { path = "crates/thaum-arrays", version = "0.1.0" }
+thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.1.0" }
+thaum-interval = { path = "crates/thaum-interval", version = "0.1.0" }
+thaum-linalg = { path = "crates/thaum-linalg", version = "0.1.0", default-features = false }
+thaum-series = { path = "crates/thaum-series", version = "0.1.0" }
+thaum-signals = { path = "crates/thaum-signals", version = "0.1.0" }
+thaum-simd = { path = "crates/thaum-simd", version = "0.1.0" }
+thaum-tables = { path = "crates/thaum-tables", version = "0.1.0" }
+thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0" }
+broomstick-core = { path = "../broomstick/crates/broomstick-core", version = "0.2.0" }
+broomstick-sum = { path = "../broomstick/crates/broomstick-sum", version = "0.2.0" }
+broomstick-complex = { path = "../broomstick/crates/broomstick-complex", version = "0.2.0" }
+broomstick-views = { path = "../broomstick/crates/broomstick-views", version = "0.2.0" }
+broomstick-differentiation = { path = "../broomstick/crates/broomstick-differentiation", version = "0.2.0" }
+broomstick-interpolation = { path = "../broomstick/crates/broomstick-interpolation", version = "0.2.0" }
+broomstick-interval = { path = "../broomstick/crates/broomstick-interval", version = "0.2.0" }
+broomstick-quadrature = { path = "../broomstick/crates/broomstick-quadrature", version = "0.2.0" }
+broomstick-simd = { path = "../broomstick/crates/broomstick-simd", version = "0.2.0" }
+gemmstone = { path = "../gemmstone", version = "0.2.0", default-features = false }
+gemmstone-core = { path = "../gemmstone/crates/gemmstone-core", version = "0.2.0" }
+gemmstone-fixed = { path = "../gemmstone/crates/gemmstone-fixed", version = "0.2.0" }
+gemmstone-dense = { path = "../gemmstone/crates/gemmstone-dense", version = "0.2.0", default-features = false }
+gemmstone-kernels = { path = "../gemmstone/crates/gemmstone-kernels", version = "0.2.0", default-features = false }
+thiserror = "2"
+num-traits = "0.2"
+serde = "1"
+serde_json = "1"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full", "visit"] }
+
+[package]
+name = "thaum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Typed physical quantities with readable arithmetic and unit-aware input"
+autoexamples = false
+categories = ["science", "mathematics", "no-std"]
+keywords = ["units", "quantities", "si", "physics", "dimensions"]
+exclude = [
+    "/scripts",
+    "/.github",
+    "/tests/renamed-dependency",
+    "/tests/interval-backends",
+    "/tests/fixtures/generate_complex_reference.py",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+alloc = ["thaum-core/alloc"]
+std = ["alloc", "thaum-core/std"]
+linear = ["std", "thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex"]
+exact = ["thaum-core/exact"]
+num-traits = ["thaum-core/num-traits"]
+serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
+arrays = ["dep:thaum-arrays", "linear"]
+autodiff = ["dep:thaum-autodiff", "model", "thaum-core/autodiff", "thaum-tables?/autodiff"]
+interval = ["dep:thaum-interval", "exact", "linear"]
+linalg = ["linalg-dense", "linalg-sparse"]
+linalg-dense = ["dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense"]
+linalg-sparse = ["dep:thaum-linalg", "model", "arrays", "thaum-linalg/sparse"]
+model = ["dep:thaum-model", "linear", "thaum-core/model"]
+series = ["dep:thaum-series"]
+signals = ["dep:thaum-signals"]
+simd = ["dep:thaum-simd", "linear"]
+tables = ["dep:thaum-tables", "thaum-series?/tables"]
+uncertainty = ["dep:thaum-uncertainty", "model"]
+full = ["arrays", "autodiff", "interval", "linalg", "model", "series", "signals", "simd", "tables", "uncertainty"]
+
+[dependencies]
+thaum-core.workspace = true
+thaum-arrays = { workspace = true, optional = true }
+thaum-autodiff = { workspace = true, optional = true }
+thaum-interval = { workspace = true, optional = true }
+thaum-linalg = { workspace = true, optional = true }
+thaum-model = { workspace = true, optional = true }
+thaum-series = { workspace = true, optional = true }
+thaum-signals = { workspace = true, optional = true }
+thaum-simd = { workspace = true, optional = true }
+thaum-tables = { workspace = true, optional = true }
+thaum-uncertainty = { workspace = true, optional = true }
+
+[dev-dependencies]
+broomstick-views.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[[example]]
+name = "heated_tank"
+path = "examples/heated_tank.rs"
+
+[[example]]
+name = "heat_diffusion"
+path = "examples/heat_diffusion.rs"
+
+[[example]]
+name = "rlc_circuit"
+path = "examples/rlc_circuit.rs"
+required-features = ["model"]
+
+[[example]]
+name = "driven_pendulum"
+path = "examples/driven_pendulum.rs"
+required-features = ["model"]
+
+[[example]]
+name = "projectile_in_wind"
+path = "examples/projectile_in_wind.rs"
+required-features = ["linear"]
+
+[[example]]
+name = "satellite_orbit"
+path = "examples/satellite_orbit.rs"
+required-features = ["linear"]
+
+[[example]]
+name = "coupled_springs"
+path = "examples/coupled_springs.rs"
+required-features = ["linear"]
+
+[[example]]
+name = "ac_rlc_circuit"
+path = "examples/ac_rlc_circuit.rs"
+required-features = ["linear"]

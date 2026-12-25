@@ -1,0 +1,487 @@
+use super::{QuantityVectorViewExt, ShapeError, VectorView, VectorViewMut};
+use std::marker::PhantomData;
+use std::ops::{Add, Deref, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Range, Sub};
+use std::sync::Arc;
+use thaum::Vector;
+use thaum::Zero;
+
+/// An owned fixed-length runtime vector. The default buffer is `Box<[Q]>`;
+/// [`SharedVector`] uses `Arc<Box<[Q]>>`. Storage imposes no arithmetic bounds on `Q`.
+/// Traversal and numerical operations live on [`VectorView`] and [`VectorViewMut`].
+///
+/// Numerical methods borrow their input; products validate lengths before work.
+/// ```
+/// use thaum::assert_close;
+/// use thaum_arrays::f64::*;
+/// let displacement = DynamicVector::from_vec(vec![3.0 * meter, 4.0 * meter]);
+/// let force = DynamicVector::from_vec(vec![2.0 * newton, -1.0 * newton]);
+/// assert_eq!(displacement.view().norm(), 5.0 * meter);
+/// let work: Energy = displacement.view().dot_accurate(force.view())?;
+/// assert_eq!(work, 2.0 * joule);
+/// let tolerance = Tolerance::from_absolute(1.0 * millimeter)?;
+/// assert_close!(&displacement, &displacement, tolerance);
+/// let direction = displacement.view().try_normalized()?;
+/// assert!((direction.view().norm() - 1.0).abs() < 1e-14);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Tolerance units must match the components:
+/// ```compile_fail
+/// use thaum::assert_close;
+/// use thaum_arrays::f64::*;
+/// let lengths = DynamicVector::from_vec(vec![1.0 * meter]);
+/// let tolerance = Tolerance::from_absolute(1.0 * second).unwrap();
+/// assert_close!(&lengths, &lengths, tolerance);
+/// ```
+#[derive(PartialEq, Eq)]
+pub struct DynamicVector<Q, B = Box<[Q]>> {
+    data: B,
+    component: PhantomData<Q>,
+}
+
+/// A fixed-length vector with shared ownership. Cloning shares its allocation
+/// without cloning components. Numerical operations live on borrowed views.
+///
+/// Shared ownership retains Arc's thread-safety requirements:
+/// ```compile_fail
+/// use std::{cell::Cell, sync::Arc};
+/// use thaum_arrays::SharedVector;
+/// let shared = SharedVector::from_arc(Arc::new(vec![Cell::new(1)].into_boxed_slice()));
+/// std::thread::spawn(move || drop(shared));
+/// ```
+pub type SharedVector<Q> = DynamicVector<Q, Arc<Box<[Q]>>>;
+
+impl<Q, B: std::fmt::Debug> std::fmt::Debug for DynamicVector<Q, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamicVector")
+            .field("data", &self.data)
+            .finish()
+    }
+}
+
+impl<Q, B: Clone> Clone for DynamicVector<Q, B> {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+            component: PhantomData,
+        }
+    }
+}
+
+impl<Q> DynamicVector<Q> {
+    /// Construct components in index order. The closure selects the component
+    /// type; annotate bare floats when a precision is needed.
+    pub fn from_fn(len: usize, f: impl FnMut(usize) -> Q) -> Self {
+        Self::try_from_fn(len, f).expect("vector allocation failed")
+    }
+
+    /// Reserve storage before calling the initializer.
+    pub fn try_from_fn(len: usize, f: impl FnMut(usize) -> Q) -> Result<Self, thaum::ShapeError> {
+        let mut data = crate::reserved(len)?;
+        data.extend((0..len).map(f));
+        Ok(Self::from(data))
+    }
+
+    pub fn into_vec(self) -> Vec<Q> {
+        self.data.into_vec()
+    }
+
+    pub fn from_boxed_slice(data: Box<[Q]>) -> Self {
+        Self {
+            data,
+            component: PhantomData,
+        }
+    }
+
+    /// Transfer the fixed-length buffer without allocating or moving components.
+    pub fn into_boxed_slice(self) -> Box<[Q]> {
+        self.data
+    }
+
+    /// Share the buffer descriptor without moving or cloning components.
+    /// Only the Arc control allocation is new.
+    pub fn into_shared(self) -> SharedVector<Q> {
+        SharedVector::from_arc(Arc::new(self.data))
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [Q] {
+        &mut self.data
+    }
+
+    pub fn view_mut(&mut self) -> VectorViewMut<'_, Q> {
+        VectorViewMut::from_slice(&mut self.data)
+    }
+
+    /// Borrow a mutable contiguous sub-range of this vector.
+    pub fn slice_mut(&mut self, range: Range<usize>) -> Result<VectorViewMut<'_, Q>, ShapeError> {
+        self.view_mut().into_slice(range)
+    }
+
+    /// Add `rhs` elementwise into `self`. Rejects length mismatches before mutating.
+    pub fn try_add_assign<R, C>(&mut self, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
+    where
+        Q: Copy + Add<R, Output = Q>,
+        R: Copy,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        if self.len() != rhs.len() {
+            return Err(ShapeError::LengthMismatch {
+                expected: self.len(),
+                actual: rhs.len(),
+            });
+        }
+        for (dst, &src) in self.data.iter_mut().zip(rhs.as_slice()) {
+            *dst = *dst + src;
+        }
+        Ok(())
+    }
+
+    /// Subtract `rhs` elementwise from `self`. Rejects length mismatches before mutating.
+    pub fn try_sub_assign<R, C>(&mut self, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
+    where
+        Q: Copy + Sub<R, Output = Q>,
+        R: Copy,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        if self.len() != rhs.len() {
+            return Err(ShapeError::LengthMismatch {
+                expected: self.len(),
+                actual: rhs.len(),
+            });
+        }
+        for (dst, &src) in self.data.iter_mut().zip(rhs.as_slice()) {
+            *dst = *dst - src;
+        }
+        Ok(())
+    }
+
+    /// Compute `self += alpha * rhs` in place. Rejects length mismatches before mutating.
+    pub fn axpy<S, R, C>(&mut self, alpha: S, rhs: &DynamicVector<R, C>) -> Result<(), ShapeError>
+    where
+        S: Copy + Mul<R>,
+        R: Copy,
+        Q: Copy + Add<S::Output, Output = Q>,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        if self.len() != rhs.len() {
+            return Err(ShapeError::LengthMismatch {
+                expected: self.len(),
+                actual: rhs.len(),
+            });
+        }
+        for (dst, &src) in self.data.iter_mut().zip(rhs.as_slice()) {
+            *dst = *dst + alpha * src;
+        }
+        Ok(())
+    }
+
+    /// Scale every element of `self` in place by `factor`.
+    pub fn scale<S>(&mut self, factor: S)
+    where
+        S: Copy,
+        Q: Copy + Mul<S, Output = Q>,
+    {
+        for dst in &mut self.data {
+            *dst = *dst * factor;
+        }
+    }
+
+    pub fn map<T>(self, f: impl FnMut(Q) -> T) -> DynamicVector<T> {
+        DynamicVector::from(self.data.into_iter().map(f).collect::<Vec<_>>())
+    }
+}
+
+impl<Q: Zero + Clone> DynamicVector<Q> {
+    pub fn zeros(len: usize) -> Self {
+        Self::try_zeros(len).expect("vector allocation failed")
+    }
+
+    /// Allocate a zero vector, reporting capacity and reservation failures.
+    pub fn try_zeros(len: usize) -> Result<Self, thaum::ShapeError> {
+        let mut data = crate::reserved(len)?;
+        data.resize(len, Q::zero());
+        Ok(Self::from(data))
+    }
+}
+
+impl<Q: Copy, B: Deref> DynamicVector<Q, B>
+where
+    B::Target: AsRef<[Q]>,
+{
+    pub fn try_to_fixed<const N: usize>(&self) -> Result<Vector<Q, N>, ShapeError> {
+        self.view().try_to_fixed()
+    }
+}
+
+impl<Q, const N: usize> From<Vector<Q, N>> for DynamicVector<Q> {
+    fn from(value: Vector<Q, N>) -> Self {
+        Self::from(Vec::from(value.into_array()))
+    }
+}
+
+impl<Q: Copy, B: Deref, const N: usize> TryFrom<&DynamicVector<Q, B>> for Vector<Q, N>
+where
+    B::Target: AsRef<[Q]>,
+{
+    type Error = ShapeError;
+
+    fn try_from(value: &DynamicVector<Q, B>) -> Result<Self, ShapeError> {
+        value.try_to_fixed()
+    }
+}
+
+impl<Q, B: Deref> Index<usize> for DynamicVector<Q, B>
+where
+    B::Target: AsRef<[Q]>,
+{
+    type Output = Q;
+
+    fn index(&self, index: usize) -> &Q {
+        &self.as_slice()[index]
+    }
+}
+
+impl<Q> IndexMut<usize> for DynamicVector<Q> {
+    fn index_mut(&mut self, index: usize) -> &mut Q {
+        &mut self.data[index]
+    }
+}
+
+impl<Q> From<Vec<Q>> for DynamicVector<Q> {
+    fn from(data: Vec<Q>) -> Self {
+        Self::from_boxed_slice(data.into_boxed_slice())
+    }
+}
+
+impl<Q> FromIterator<Q> for DynamicVector<Q> {
+    fn from_iter<I: IntoIterator<Item = Q>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl<Q, B: Deref> DynamicVector<Q, B>
+where
+    B::Target: AsRef<[Q]>,
+{
+    pub fn as_slice(&self) -> &[Q] {
+        self.data.deref().as_ref()
+    }
+
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    pub fn view(&self) -> VectorView<'_, Q> {
+        VectorView::from_slice(self.as_slice())
+    }
+
+    /// Borrow a contiguous sub-range of this vector.
+    pub fn slice(&self, range: Range<usize>) -> Result<VectorView<'_, Q>, ShapeError> {
+        self.view().slice(range)
+    }
+
+    /// Elementwise sum `self + rhs`, validating lengths before allocating.
+    pub fn try_add<R, C>(
+        &self,
+        rhs: &DynamicVector<R, C>,
+    ) -> Result<DynamicVector<Q::Output>, ShapeError>
+    where
+        Q: Copy + Add<R>,
+        R: Copy,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        let left = self.as_slice();
+        let right = rhs.as_slice();
+        if left.len() != right.len() {
+            return Err(ShapeError::LengthMismatch {
+                expected: left.len(),
+                actual: right.len(),
+            });
+        }
+        let mut out = crate::reserved(left.len())?;
+        out.extend(left.iter().zip(right).map(|(&a, &b)| a + b));
+        Ok(DynamicVector::from(out))
+    }
+
+    /// Elementwise difference `self - rhs`, validating lengths before allocating.
+    pub fn try_sub<R, C>(
+        &self,
+        rhs: &DynamicVector<R, C>,
+    ) -> Result<DynamicVector<Q::Output>, ShapeError>
+    where
+        Q: Copy + Sub<R>,
+        R: Copy,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        let left = self.as_slice();
+        let right = rhs.as_slice();
+        if left.len() != right.len() {
+            return Err(ShapeError::LengthMismatch {
+                expected: left.len(),
+                actual: right.len(),
+            });
+        }
+        let mut out = crate::reserved(left.len())?;
+        out.extend(left.iter().zip(right).map(|(&a, &b)| a - b));
+        Ok(DynamicVector::from(out))
+    }
+}
+
+impl<Q: Neg> Neg for DynamicVector<Q> {
+    type Output = DynamicVector<Q::Output>;
+
+    fn neg(self) -> Self::Output {
+        self.map(Neg::neg)
+    }
+}
+
+impl<Q: Copy + Neg, B: Deref> Neg for &DynamicVector<Q, B>
+where
+    B::Target: AsRef<[Q]>,
+{
+    type Output = DynamicVector<Q::Output>;
+
+    fn neg(self) -> Self::Output {
+        DynamicVector::from(self.as_slice().iter().map(|&q| -q).collect::<Vec<_>>())
+    }
+}
+
+macro_rules! vector_scalar_ops {
+    ($scalar:ty) => {
+        impl<Q: Mul<$scalar>> Mul<$scalar> for DynamicVector<Q> {
+            type Output = DynamicVector<Q::Output>;
+
+            fn mul(self, rhs: $scalar) -> Self::Output {
+                self.map(|q| q * rhs)
+            }
+        }
+
+        impl<Q: Copy + Mul<$scalar>, B: Deref> Mul<$scalar> for &DynamicVector<Q, B>
+        where
+            B::Target: AsRef<[Q]>,
+        {
+            type Output = DynamicVector<Q::Output>;
+
+            fn mul(self, rhs: $scalar) -> Self::Output {
+                DynamicVector::from(self.as_slice().iter().map(|&q| q * rhs).collect::<Vec<_>>())
+            }
+        }
+
+        impl<Q> Mul<DynamicVector<Q>> for $scalar
+        where
+            $scalar: Mul<Q>,
+        {
+            type Output = DynamicVector<<$scalar as Mul<Q>>::Output>;
+
+            fn mul(self, rhs: DynamicVector<Q>) -> Self::Output {
+                rhs.map(|q| self * q)
+            }
+        }
+
+        impl<Q: Copy, B: Deref> Mul<&DynamicVector<Q, B>> for $scalar
+        where
+            $scalar: Mul<Q>,
+            B::Target: AsRef<[Q]>,
+        {
+            type Output = DynamicVector<<$scalar as Mul<Q>>::Output>;
+
+            fn mul(self, rhs: &DynamicVector<Q, B>) -> Self::Output {
+                DynamicVector::from(rhs.as_slice().iter().map(|&q| self * q).collect::<Vec<_>>())
+            }
+        }
+
+        impl<Q: Div<$scalar>> Div<$scalar> for DynamicVector<Q> {
+            type Output = DynamicVector<Q::Output>;
+
+            fn div(self, rhs: $scalar) -> Self::Output {
+                self.map(|q| q / rhs)
+            }
+        }
+
+        impl<Q: Copy + Div<$scalar>, B: Deref> Div<$scalar> for &DynamicVector<Q, B>
+        where
+            B::Target: AsRef<[Q]>,
+        {
+            type Output = DynamicVector<Q::Output>;
+
+            fn div(self, rhs: $scalar) -> Self::Output {
+                DynamicVector::from(self.as_slice().iter().map(|&q| q / rhs).collect::<Vec<_>>())
+            }
+        }
+
+        impl<Q: Copy + Mul<$scalar, Output = Q>> MulAssign<$scalar> for DynamicVector<Q> {
+            fn mul_assign(&mut self, rhs: $scalar) {
+                self.scale(rhs);
+            }
+        }
+
+        impl<Q: Copy + Div<$scalar, Output = Q>> DivAssign<$scalar> for DynamicVector<Q> {
+            fn div_assign(&mut self, rhs: $scalar) {
+                for dst in &mut self.data {
+                    *dst = *dst / rhs;
+                }
+            }
+        }
+    };
+}
+vector_scalar_ops!(f32);
+vector_scalar_ops!(f64);
+
+impl<Q> SharedVector<Q> {
+    pub fn from_arc(data: Arc<Box<[Q]>>) -> Self {
+        Self {
+            data,
+            component: PhantomData,
+        }
+    }
+
+    pub fn into_arc(self) -> Arc<Box<[Q]>> {
+        self.data
+    }
+
+    /// Recover exclusive ownership without moving elements. Other strong
+    /// owners return the original shared handle; weak handles do not prevent it.
+    pub fn try_into_owned(self) -> Result<DynamicVector<Q>, Self> {
+        match Arc::try_unwrap(self.data) {
+            Ok(data) => Ok(DynamicVector::from_boxed_slice(data)),
+            Err(data) => Err(Self::from_arc(data)),
+        }
+    }
+
+    /// Borrow mutably only when no other strong or weak handle exists.
+    /// Never copies or allocates.
+    pub fn try_view_mut(&mut self) -> Option<VectorViewMut<'_, Q>> {
+        Arc::get_mut(&mut self.data).map(|buffer| VectorViewMut::from_slice(buffer))
+    }
+
+    /// Explicit copy-on-write. Shared components are cloned into a new buffer;
+    /// weak-only references may be dissociated without cloning components.
+    pub fn make_view_mut(&mut self) -> VectorViewMut<'_, Q>
+    where
+        Q: Clone,
+    {
+        let buffer = Arc::make_mut(&mut self.data);
+        VectorViewMut::from_slice(buffer)
+    }
+}
+
+impl<Q> From<Box<[Q]>> for DynamicVector<Q> {
+    fn from(data: Box<[Q]>) -> Self {
+        Self::from_boxed_slice(data)
+    }
+}
+
+impl<Q> From<Arc<Box<[Q]>>> for SharedVector<Q> {
+    fn from(data: Arc<Box<[Q]>>) -> Self {
+        Self::from_arc(data)
+    }
+}

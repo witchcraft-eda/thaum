@@ -1,0 +1,20 @@
+[package]
+name = "thaum-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["units", "quantities", "linear-algebra", "spaces", "physics"]
+categories.workspace = true
+readme = "README.md"
+description = "Coordinate spaces, state increments, rates and checked linear maps"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+thiserror.workspace = true
+broomstick-core.workspace = true
+broomstick-sum.workspace = true
+gemmstone-fixed.workspace = true

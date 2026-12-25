@@ -1,0 +1,27 @@
+[package]
+name = "thaum-uncertainty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "uncertainty", "metrology", "gum", "statistics"]
+categories.workspace = true
+description = "Correlated measurement uncertainty and variance budgets for physical quantities"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+serde = ["dep:serde", "thaum/serde"]
+
+[dependencies]
+thiserror.workspace = true
+thaum-arrays = { workspace = true, features = ["model"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["model"] }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

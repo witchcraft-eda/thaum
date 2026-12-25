@@ -1,0 +1,595 @@
+//! Four-lane SIMD bulk quantity slice kernels (`aarch64` NEON with portable 4-lane
+//! fallback on all other targets) and [`BlockedNeumaier`](thaum::BlockedNeumaier)
+//! compensated reductions.
+//!
+//! All bulk kernels preserve `thaum` exact numeric and physical contracts:
+//! - Linear unit conversions (`to_unit_slice`, `from_unit_slice`) use `Unit`'s exact
+//!   `inv_scale` power-of-ten denominators where available and widen `f32` quantities
+//!   through `f64` scaling so bulk conversions match scalar `q.in_unit(unit)` and
+//!   `v * unit` bit-for-bit.
+//! - Affine thermodynamic conversions (`kelvin_to_celsius_slice`,
+//!   `celsius_to_kelvin_slice`, `temperatures_to_celsius_slice`,
+//!   `temperatures_from_celsius_slice`) preserve the `273.15 K` origin offset without
+//!   exposing linear addition on [`Temperature`](thaum::f64::Temperature) points.
+//! - Bulk `all_finite` and `min_max` scans follow [`FloatClassification`] and quantity
+//!   `min` / `max` rules: empty slices are finite and have `None` min/max; a single
+//!   NaN operand is ignored in `min_max`; an all-NaN non-empty slice produces `(NaN, NaN)`;
+//!   and signed zeros order `-0.0 < +0.0`.
+//! - `sum_blocked_neumaier` and `dot_blocked_neumaier` match 4-lane
+//!   [`BlockedNeumaier`](thaum::BlockedNeumaier) bit-for-bit and agree with sequential
+//!   [`Neumaier`](thaum::Neumaier) within `<= 2 ULP` on compensated sums.
+//!
+//! ```
+//! use thaum::f64::*;
+//! use thaum_simd as simd;
+//!
+//! let trace = [1.5 * millimeter, 2.5 * millimeter, 4.0 * millimeter, 8.0 * millimeter];
+//! let mut in_mm = [0.0; 4];
+//! simd::to_unit_slice(&trace, millimeter, &mut in_mm)?;
+//! assert_eq!(in_mm, [1.5, 2.5, 4.0, 8.0]);
+//!
+//! assert!(simd::all_finite(&trace));
+//! assert_eq!(simd::min_max(&trace), Some((1.5 * millimeter, 8.0 * millimeter)));
+//!
+//! let temps = [celsius.at(0.0), celsius.at(25.0), celsius.at(100.0)];
+//! let mut kelvin_out = [0.0; 3];
+//! simd::temperatures_to_kelvin_slice(&temps, &mut kelvin_out)?;
+//! assert!((kelvin_out[1] - 298.15).abs() < 1e-12);
+//!
+//! let forces = [1e16 * newton, 1.0 * newton, -1e16 * newton, 2.0 * newton];
+//! assert_eq!(simd::sum_blocked_neumaier(&forces), 3.0 * newton);
+//! # Ok::<(), thaum::ShapeError>(())
+//! ```
+//!
+//! Affine temperature points still cannot be summed through SIMD reductions:
+//! ```compile_fail,E0277
+//! use thaum::f64::*;
+//! let temps = [celsius.at(20.0), celsius.at(30.0)];
+//! let _ = thaum_simd::sum_blocked_neumaier(&temps);
+//! ```
+#![forbid(unsafe_code)]
+
+#[cfg(feature = "views")]
+use thaum::Float;
+use thaum::conversion::LinearScale;
+use thaum::{
+    Coordinate, FloatClassification, Magnitude, Number, ShapeError, TemperatureUnit, Unit,
+};
+
+#[cfg(feature = "dot")]
+use thaum::DotProduct;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for f32 {}
+impl sealed::Sealed for f64 {}
+pub use broomstick_simd::SimdScalar;
+const KELVIN_CELSIUS_OFFSET: f64 = 273.15;
+
+/// Real scalar storage supported by the bulk conversion kernels.
+pub trait SimdElement:
+    thaum::ScalarStorage<Self::Scalar> + sealed::Sealed + FloatClassification
+{
+    /// Backing floating-point scalar (`f32` or `f64`).
+    type Scalar: SimdScalar;
+
+    #[doc(hidden)]
+    fn from_raw_scalar(raw: Self::Scalar) -> Self;
+
+    #[doc(hidden)]
+    #[inline(always)]
+    fn as_scalar_slice(slice: &[Self]) -> &[Self::Scalar] {
+        Self::scalars(slice)
+    }
+
+    #[doc(hidden)]
+    #[inline(always)]
+    fn as_scalar_slice_mut(slice: &mut [Self]) -> &mut [Self::Scalar] {
+        Self::scalars_mut(slice)
+    }
+}
+
+impl SimdElement for f32 {
+    type Scalar = f32;
+    #[inline(always)]
+    fn from_raw_scalar(raw: f32) -> Self {
+        raw
+    }
+}
+
+impl SimdElement for f64 {
+    type Scalar = f64;
+    #[inline(always)]
+    fn from_raw_scalar(raw: f64) -> Self {
+        raw
+    }
+}
+
+impl sealed::Sealed for Number<f32> {}
+impl SimdElement for Number<f32> {
+    type Scalar = f32;
+    #[inline(always)]
+    fn from_raw_scalar(raw: f32) -> Self {
+        Self::from_inner(raw)
+    }
+}
+
+impl sealed::Sealed for Number<f64> {}
+impl SimdElement for Number<f64> {
+    type Scalar = f64;
+    #[inline(always)]
+    fn from_raw_scalar(raw: f64) -> Self {
+        Self::from_inner(raw)
+    }
+}
+
+macro_rules! impl_simd_linear_quantity {
+    ($ty:ty, $scalar:ty) => {
+        impl sealed::Sealed for $ty {}
+        impl SimdElement for $ty {
+            type Scalar = $scalar;
+            #[inline(always)]
+            fn from_raw_scalar(raw: $scalar) -> Self {
+                <$ty as Coordinate>::from_si(raw)
+            }
+        }
+    };
+}
+thaum::__thaum_linear_kinds!(f32, impl_simd_linear_quantity);
+thaum::__thaum_linear_kinds!(f64, impl_simd_linear_quantity);
+
+/// Sealed trait marking `f32::Temperature` and `f64::Temperature` for bulk affine
+/// Kelvin <-> Celsius conversions.
+pub trait SimdTemperature: SimdElement {}
+
+macro_rules! impl_simd_temperature {
+    ($prec:ident, $scalar:ty) => {
+        impl sealed::Sealed for thaum::$prec::Temperature {}
+        impl SimdElement for thaum::$prec::Temperature {
+            type Scalar = $scalar;
+            #[inline(always)]
+            fn from_raw_scalar(raw: $scalar) -> Self {
+                // `kelvin` has scale=1.0, offset=0.0; reinterpreting raw Kelvin bits preserves NaNs/signed zero.
+                Self::from_kelvin(raw)
+            }
+        }
+        impl SimdTemperature for thaum::$prec::Temperature {}
+    };
+}
+impl_simd_temperature!(f32, f32);
+impl_simd_temperature!(f64, f64);
+
+#[inline]
+fn check_lengths(expected: usize, actual: usize) -> Result<(), ShapeError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(ShapeError::LengthMismatch { expected, actual })
+    }
+}
+
+fn mismatch(e: broomstick_simd::LengthMismatch) -> ShapeError {
+    ShapeError::LengthMismatch {
+        expected: e.expected,
+        actual: e.actual,
+    }
+}
+
+/// Apply a shared unit conversion to a slice, widening single-precision
+/// inputs to f64 for scaling. Reject length mismatches before writing.
+pub fn convert_slice<T: SimdScalar>(
+    values: &[T],
+    scale: LinearScale,
+    out: &mut [T],
+) -> Result<(), ShapeError> {
+    match scale {
+        LinearScale::Multiply(1.0) => {
+            check_lengths(values.len(), out.len())?;
+            out.copy_from_slice(values);
+            Ok(())
+        }
+        LinearScale::Multiply(mul) => {
+            broomstick_simd::scale_into(values, out, mul).map_err(mismatch)
+        }
+        LinearScale::Divide(div) => {
+            broomstick_simd::divide_into(values, out, div).map_err(mismatch)
+        }
+    }
+}
+
+/// Convert a slice of linear quantities `values` into scalar readings in `unit`, writing
+/// into `out` with zero heap allocations and exact bit parity with `q.in_unit(unit)`.
+pub fn to_unit_slice<Q>(
+    values: &[Q],
+    unit: Unit<Q, impl thaum::UnitSpec>,
+    out: &mut [<Q as Coordinate>::Scalar],
+) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    convert_slice(Q::as_scalar_slice(values), unit.conversion().inverse(), out)
+}
+
+/// Convert a slice of scalar readings in `unit` into canonical SI quantities `out`
+/// with zero heap allocations and exact bit parity with `v * unit`.
+pub fn from_unit_slice<Q>(
+    raw: &[<Q as Coordinate>::Scalar],
+    unit: Unit<Q, impl thaum::UnitSpec>,
+    out: &mut [Q],
+) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    convert_slice(raw, unit.conversion(), Q::as_scalar_slice_mut(out))
+}
+
+/// Allocate a `Vec` of scalar readings in `unit` from a slice of typed quantities.
+pub fn to_unit_vec<Q>(
+    values: &[Q],
+    unit: Unit<Q, impl thaum::UnitSpec>,
+) -> Vec<<Q as Coordinate>::Scalar>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    let mut out = vec![<<Q as Coordinate>::Scalar as thaum::Zero>::zero(); values.len()];
+    to_unit_slice(values, unit, &mut out).expect("matching slice length");
+    out
+}
+
+/// Allocate a `Vec` of typed quantities from scalar readings in `unit`.
+pub fn from_unit_vec<Q>(
+    raw: &[<Q as Coordinate>::Scalar],
+    unit: Unit<Q, impl thaum::UnitSpec>,
+) -> Vec<Q>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    let zero_q = Q::from_raw_scalar(<<Q as Coordinate>::Scalar as thaum::Zero>::zero());
+    let mut out = vec![zero_q; raw.len()];
+    from_unit_slice(raw, unit, &mut out).expect("matching slice length");
+    out
+}
+
+/// Bulk affine conversion of numeric Kelvin readings into Celsius readings (`K - 273.15`).
+pub fn kelvin_to_celsius_slice<S: SimdScalar>(
+    kelvin_readings: &[S],
+    celsius_out: &mut [S],
+) -> Result<(), ShapeError> {
+    broomstick_simd::inverse_affine_into(kelvin_readings, celsius_out, 1., KELVIN_CELSIUS_OFFSET)
+        .map_err(mismatch)
+}
+
+/// Bulk affine conversion of numeric Celsius readings into Kelvin readings (`°C + 273.15`).
+pub fn celsius_to_kelvin_slice<S: SimdScalar>(
+    celsius_readings: &[S],
+    kelvin_out: &mut [S],
+) -> Result<(), ShapeError> {
+    broomstick_simd::affine_into(celsius_readings, kelvin_out, 1., KELVIN_CELSIUS_OFFSET)
+        .map_err(mismatch)
+}
+
+/// Extract Celsius readings from a slice of typed [`Temperature`](thaum::f64::Temperature) points.
+pub fn temperatures_to_celsius_slice<T: SimdTemperature>(
+    temps: &[T],
+    celsius_out: &mut [T::Scalar],
+) -> Result<(), ShapeError> {
+    kelvin_to_celsius_slice(T::as_scalar_slice(temps), celsius_out)
+}
+
+/// Construct typed [`Temperature`](thaum::f64::Temperature) points from a slice of Celsius readings.
+pub fn temperatures_from_celsius_slice<T: SimdTemperature>(
+    celsius_readings: &[T::Scalar],
+    temps_out: &mut [T],
+) -> Result<(), ShapeError> {
+    celsius_to_kelvin_slice(celsius_readings, T::as_scalar_slice_mut(temps_out))
+}
+
+/// Extract Kelvin readings from a slice of typed [`Temperature`](thaum::f64::Temperature) points.
+pub fn temperatures_to_kelvin_slice<T: SimdTemperature>(
+    temps: &[T],
+    kelvin_out: &mut [T::Scalar],
+) -> Result<(), ShapeError> {
+    check_lengths(temps.len(), kelvin_out.len())?;
+    kelvin_out.copy_from_slice(T::as_scalar_slice(temps));
+    Ok(())
+}
+
+/// Construct typed [`Temperature`](thaum::f64::Temperature) points from a slice of Kelvin readings.
+pub fn temperatures_from_kelvin_slice<T: SimdTemperature>(
+    kelvin_readings: &[T::Scalar],
+    temps_out: &mut [T],
+) -> Result<(), ShapeError> {
+    check_lengths(kelvin_readings.len(), temps_out.len())?;
+    T::as_scalar_slice_mut(temps_out).copy_from_slice(kelvin_readings);
+    Ok(())
+}
+
+/// Extract readings in an arbitrary [`TemperatureUnit`] from typed temperature points,
+/// matching `t.in_unit(unit)` bit-for-bit.
+pub fn temperatures_to_unit_slice<T: SimdTemperature>(
+    temps: &[T],
+    unit: TemperatureUnit<T, impl Copy>,
+    out: &mut [T::Scalar],
+) -> Result<(), ShapeError> {
+    temperature_slice(T::as_scalar_slice(temps), out, unit.conversion(), true)
+}
+
+/// Construct typed temperature points from readings in an arbitrary [`TemperatureUnit`],
+/// matching `unit.at(v)` bit-for-bit.
+pub fn temperatures_from_unit_slice<T: SimdTemperature>(
+    readings: &[T::Scalar],
+    unit: TemperatureUnit<T, impl Copy>,
+    out: &mut [T],
+) -> Result<(), ShapeError> {
+    temperature_slice(
+        readings,
+        T::as_scalar_slice_mut(out),
+        unit.conversion(),
+        false,
+    )
+}
+
+fn temperature_slice<F: SimdScalar>(
+    values: &[F],
+    output: &mut [F],
+    scale: thaum::conversion::AffineScale,
+    inverse: bool,
+) -> Result<(), ShapeError> {
+    if scale.offset == 0.0 {
+        let factor = if inverse {
+            scale.linear.inverse()
+        } else {
+            scale.linear
+        };
+        return convert_slice(values, factor, output);
+    }
+
+    if let LinearScale::Multiply(mul) = scale.linear {
+        return if inverse {
+            broomstick_simd::inverse_affine_into(values, output, mul, scale.offset)
+        } else {
+            broomstick_simd::affine_into(values, output, mul, scale.offset)
+        }
+        .map_err(mismatch);
+    }
+
+    // Submultiples of Celsius need an explicit decimal divisor. Keep the
+    // intermediate in f64 until the offset has also been applied.
+    check_lengths(values.len(), output.len())?;
+    for (&input, out) in values.iter().zip(output) {
+        let raw = input.to_f64();
+        *out = F::from_f64(if inverse {
+            scale.from_si(raw)
+        } else {
+            scale.to_si(raw)
+        });
+    }
+    Ok(())
+}
+
+/// Bulk SIMD finiteness check matching `values.iter().all(FloatClassification::is_finite)`.
+/// Empty slices return `true`.
+#[inline]
+pub fn all_finite<Q: SimdElement>(values: &[Q]) -> bool {
+    broomstick_simd::all_finite(Q::as_scalar_slice(values))
+}
+
+/// Bulk SIMD `(min, max)` scan preserving `thaum` exact quantity `min` / `max` rules:
+/// - Empty slices return `None`.
+/// - Single NaN elements are ignored when at least one non-NaN value is present.
+/// - Non-empty slices containing only NaNs return `Some((NaN, NaN))`.
+/// - Signed zeros order `-0.0 < +0.0`.
+#[inline]
+pub fn min_max<Q: SimdElement>(values: &[Q]) -> Option<(Q, Q)> {
+    broomstick_simd::min_max(Q::as_scalar_slice(values))
+        .map(|(lo, hi)| (Q::from_raw_scalar(lo), Q::from_raw_scalar(hi)))
+}
+
+/// Four-lane [`BlockedNeumaier`](thaum::BlockedNeumaier) compensated sum over a contiguous
+/// slice of linear quantities or scalars.
+#[inline]
+pub fn sum_blocked_neumaier<Q>(values: &[Q]) -> Q
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    let raw = broomstick_simd::sum_blocked_neumaier(Q::as_scalar_slice(values));
+    Q::from_si(raw)
+}
+
+/// Four-lane [`BlockedNeumaier`](thaum::BlockedNeumaier) compensated dot product over two
+/// contiguous slices using their registered [`DotProduct`] physical output kind.
+#[inline]
+#[cfg(feature = "dot")]
+pub fn dot_blocked_neumaier<Q, R>(
+    left: &[Q],
+    right: &[R],
+) -> Result<<Q as DotProduct<R>>::Output, ShapeError>
+where
+    Q: Coordinate + DotProduct<R> + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    R: Coordinate<Scalar = <Q as Coordinate>::Scalar>
+        + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as DotProduct<R>>::Output: Coordinate<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    let raw =
+        broomstick_simd::dot_blocked_neumaier(Q::as_scalar_slice(left), R::as_scalar_slice(right))
+            .map_err(mismatch)?;
+    Ok(<Q as DotProduct<R>>::Output::from_si(raw))
+}
+
+/// Elementwise slice addition `out[i] = a[i] + b[i]` for linear quantities.
+/// Rejects length mismatches before modifying `out`.
+pub fn add_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
+        .iter()
+        .zip(Q::as_scalar_slice(b))
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = lhs + rhs;
+    }
+    Ok(())
+}
+
+/// Elementwise slice subtraction `out[i] = a[i] - b[i]` for linear quantities.
+/// Rejects length mismatches before modifying `out`.
+pub fn sub_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
+        .iter()
+        .zip(Q::as_scalar_slice(b))
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = lhs - rhs;
+    }
+    Ok(())
+}
+
+/// Bulk SIMD scaling `out[i] = values[i] * factor` using `f64` intermediate scaling.
+/// Rejects length mismatches before modifying `out`.
+pub fn scale_slice<Q>(values: &[Q], factor: f64, out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    broomstick_simd::scale_into(
+        Q::as_scalar_slice(values),
+        Q::as_scalar_slice_mut(out),
+        factor,
+    )
+    .map_err(mismatch)
+}
+
+/// In-place slice AXPY `y[i] += alpha * x[i]` for linear quantities.
+/// Rejects length mismatches before modifying `y`.
+pub fn axpy_slice<Q>(
+    alpha: <Q as Coordinate>::Scalar,
+    x: &[Q],
+    y: &mut [Q],
+) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(x.len(), y.len())?;
+    for (&xv, yv) in Q::as_scalar_slice(x).iter().zip(Q::as_scalar_slice_mut(y)) {
+        *yv = alpha * xv + *yv;
+    }
+    Ok(())
+}
+
+/// Elementwise absolute value `out[i] = |values[i]|` for linear quantities.
+/// Rejects length mismatches before modifying `out`.
+pub fn abs_slice<Q>(values: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(values.len(), out.len())?;
+    for (&src, dst) in Q::as_scalar_slice(values)
+        .iter()
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = src.abs();
+    }
+    Ok(())
+}
+
+/// Overflow-safe compensated Euclidean 2-norm over a contiguous slice of linear quantities.
+#[inline]
+pub fn norm2<Q>(values: &[Q]) -> Q
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    let raw = broomstick_sum::norm2(
+        || Q::as_scalar_slice(values).iter().copied(),
+        broomstick_sum::Accuracy::Compensated,
+    );
+    Q::from_si(raw)
+}
+
+/// Overflow-safe compensated root-mean-square over a slice of linear quantities.
+/// Returns `None` for an empty slice.
+#[inline]
+pub fn rms<Q>(values: &[Q]) -> Option<Q>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    broomstick_sum::rms(Q::as_scalar_slice(values).iter().copied()).map(Q::from_si)
+}
+
+/// Strided view overloads enabled with the `views` feature.
+#[cfg(feature = "views")]
+pub fn to_unit_view<Q>(
+    values: broomstick_views::VectorView<'_, Q>,
+    unit: Unit<Q, impl thaum::UnitSpec>,
+    mut out: broomstick_views::VectorViewMut<'_, <Q as Coordinate>::Scalar>,
+) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(values.len(), out.len())?;
+    if let (Some(src), Some(dst)) = (values.as_slice(), out.as_mut_slice()) {
+        return to_unit_slice(src, unit, dst);
+    }
+    let inv = unit.conversion().inverse();
+    for (&q, dst) in values.iter().zip(out.iter_mut()) {
+        *dst = <Q as Coordinate>::Scalar::from_f64(inv.apply(q.into_si().to_f64()));
+    }
+    Ok(())
+}
+
+/// Strided view overload of [`from_unit_slice`] enabled with the `views` feature.
+#[cfg(feature = "views")]
+pub fn from_unit_view<Q>(
+    raw: broomstick_views::VectorView<'_, <Q as Coordinate>::Scalar>,
+    unit: Unit<Q, impl thaum::UnitSpec>,
+    mut out: broomstick_views::VectorViewMut<'_, Q>,
+) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(raw.len(), out.len())?;
+    if let (Some(src), Some(dst)) = (raw.as_slice(), out.as_mut_slice()) {
+        return from_unit_slice(src, unit, dst);
+    }
+    let scale = unit.conversion();
+    for (&v, dst) in raw.iter().zip(out.iter_mut()) {
+        *dst = Q::from_si(<Q as Coordinate>::Scalar::from_f64(scale.apply(v.to_f64())));
+    }
+    Ok(())
+}
+
+/// Strided view overload of [`all_finite`] enabled with the `views` feature.
+#[cfg(feature = "views")]
+pub fn all_finite_view<Q: SimdElement>(values: broomstick_views::VectorView<'_, Q>) -> bool {
+    if let Some(slice) = values.as_slice() {
+        return all_finite(slice);
+    }
+    values.iter().all(FloatClassification::is_finite)
+}
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

@@ -1,0 +1,148 @@
+// Shared by fixed-unit adapters in units and thaum-signals.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __thaum_serde_collections {
+    ($ty:ty) => {
+        struct Field<T>(T);
+
+        impl<'de> serde::Deserialize<'de> for Field<$ty> {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                self::deserialize(deserializer).map(Self)
+            }
+        }
+
+        impl serde::Serialize for Field<&$ty> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self::serialize(self.0, serializer)
+            }
+        }
+
+        /// Apply the scalar adapter to an optional field.
+        pub mod option {
+            use super::*;
+            use serde::Deserialize;
+
+            pub fn serialize<S: Serializer>(
+                value: &Option<$ty>,
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                match value {
+                    Some(v) => serializer.serialize_some(&Field(v)),
+                    None => serializer.serialize_none(),
+                }
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Option<$ty>, D::Error> {
+                Option::<Field<$ty>>::deserialize(deserializer).map(|opt| opt.map(|w| w.0))
+            }
+        }
+
+        /// Apply the scalar adapter to a vector.
+        pub mod vec {
+            extern crate alloc;
+            use super::*;
+            use alloc::vec::Vec;
+            use serde::{Deserialize, ser::SerializeSeq};
+
+            pub fn serialize<S: Serializer>(
+                values: &[$ty],
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                let mut seq = serializer.serialize_seq(Some(values.len()))?;
+                for v in values {
+                    seq.serialize_element(&Field(v))?;
+                }
+                seq.end()
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Vec<$ty>, D::Error> {
+                Vec::<Field<$ty>>::deserialize(deserializer)
+                    .map(|v| v.into_iter().map(|w| w.0).collect())
+            }
+        }
+
+        /// Apply the scalar adapter to an optional vector.
+        pub mod option_vec {
+            extern crate alloc;
+            use super::*;
+            use alloc::vec::Vec;
+            use serde::{Deserialize, Serialize};
+
+            pub fn serialize<S: Serializer>(
+                values: &Option<Vec<$ty>>,
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                struct Slice<'a>(&'a [$ty]);
+                impl Serialize for Slice<'_> {
+                    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        vec::serialize(self.0, serializer)
+                    }
+                }
+                match values {
+                    Some(v) => serializer.serialize_some(&Slice(v)),
+                    None => serializer.serialize_none(),
+                }
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Option<Vec<$ty>>, D::Error> {
+                Option::<Vec<Field<$ty>>>::deserialize(deserializer)
+                    .map(|opt| opt.map(|v| v.into_iter().map(|w| w.0).collect()))
+            }
+        }
+
+        /// Apply the scalar adapter to a two-element array.
+        pub mod pair {
+            use super::*;
+            use serde::{Deserialize, Serialize};
+
+            pub fn serialize<S: Serializer>(
+                values: &[$ty; 2],
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                [Field(&values[0]), Field(&values[1])].serialize(serializer)
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<[$ty; 2], D::Error> {
+                let [a, b] = <[Field<$ty>; 2]>::deserialize(deserializer)?;
+                Ok([a.0, b.0])
+            }
+        }
+
+        /// Apply the scalar adapter to the values of a `BTreeMap`.
+        pub mod btree_map {
+            extern crate alloc;
+            use super::*;
+            use alloc::collections::BTreeMap;
+            use serde::{Deserialize, Serialize, ser::SerializeMap};
+
+            pub fn serialize<K, S>(map: &BTreeMap<K, $ty>, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                K: Ord + Serialize,
+                S: Serializer,
+            {
+                let mut ser = serializer.serialize_map(Some(map.len()))?;
+                for (k, v) in map {
+                    ser.serialize_entry(k, &Field(v))?;
+                }
+                ser.end()
+            }
+
+            pub fn deserialize<'de, K, D>(deserializer: D) -> Result<BTreeMap<K, $ty>, D::Error>
+            where
+                K: Ord + Deserialize<'de>,
+                D: Deserializer<'de>,
+            {
+                BTreeMap::<K, Field<$ty>>::deserialize(deserializer)
+                    .map(|m| m.into_iter().map(|(k, w)| (k, w.0)).collect())
+            }
+        }
+    };
+}

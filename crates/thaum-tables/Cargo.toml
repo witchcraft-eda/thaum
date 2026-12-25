@@ -1,0 +1,31 @@
+[package]
+name = "thaum-tables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "interpolation", "lookup-table", "curves", "physics"]
+categories.workspace = true
+description = "Unit-aware curves and rectilinear maps with derivatives"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+broomstick-complex = { workspace = true, optional = true }
+broomstick-core.workspace = true
+broomstick-differentiation.workspace = true
+broomstick-interpolation.workspace = true
+broomstick-sum.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[features]
+autodiff = ["thaum/autodiff"]
+complex = ["thaum/linear", "broomstick-interpolation/complex", "dep:broomstick-complex"]
+serde = ["dep:serde", "thaum/serde", "broomstick-interpolation/serde"]
+
+[dev-dependencies]
+serde_json.workspace = true

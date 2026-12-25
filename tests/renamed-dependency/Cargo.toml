@@ -1,0 +1,10 @@
+[package]
+name = "thaum-renamed-dependency-tests"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dev-dependencies]
+arrays = { package = "thaum-arrays", path = "../../crates/thaum-arrays", features = ["model"] }
+autodiff = { package = "thaum-autodiff", path = "../../crates/thaum-autodiff" }
+measure = { package = "thaum", path = "../.." }

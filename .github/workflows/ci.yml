@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: Feature powerset, tests, clippy, and rustdoc
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-numerics
+        with:
+          broomstick-ref: ${{ vars.BROOMSTICK_REF }}
+          gemmstone-ref: ${{ vars.GEMMSTONE_REF }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Run thaum verification suite
+        run: |
+          python3 -B -m unittest discover -s scripts
+          python3 -B scripts/check.py
+          cargo test -p thaum-renamed-dependency-tests
+
+  msrv:
+    name: MSRV check (1.100.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-numerics
+        with:
+          broomstick-ref: ${{ vars.BROOMSTICK_REF }}
+          gemmstone-ref: ${{ vars.GEMMSTONE_REF }}
+      - name: Check workspace MSRV on thaum-core and thaum
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 check -p thaum-core --no-default-features
+          cargo +1.100.1 check -p thaum-core --no-default-features --features alloc
+          cargo +1.100.1 check -p thaum --all-features
+
+  miri:
+    name: Miri unsafe audit (thaum-simd, thaum-interval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-numerics
+        with:
+          broomstick-ref: ${{ vars.BROOMSTICK_REF }}
+          gemmstone-ref: ${{ vars.GEMMSTONE_REF }}
+      - name: Run Miri on crates containing unsafe code
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri,rust-src
+          cargo +nightly miri test -p thaum-simd
+          cargo +nightly miri test -p thaum-interval --lib

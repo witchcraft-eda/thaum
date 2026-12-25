@@ -1,0 +1,16 @@
+# name,symbol,code symbol,quantity,dimension,scale,prefixable,offset,name aliases,symbol aliases
+inch,in,in,Length,LENGTH,0.0254,false,-,inches,
+foot,ft,ft,Length,LENGTH,0.3048,false,-,feet,
+mil,mil,mil,Length,LENGTH,25.4e-6,false,-,mils;thou,
+mile,mi,mi,Length,LENGTH,1609.344,false,-,,
+mile_per_hour,mph,mph,Velocity,VELOCITY,0.44704,false,-,mph,
+pound,lb,lb,Mass,MASS,0.45359237,false,-,,
+pound_force,lbf,lbf,Force,FORCE,4.4482216152605,false,-,,
+pound_force_per_square_inch,psi,psi,Pressure,PRESSURE,8896443230521/1290320000,false,-,psi,
+foot_pound_force,ft*lbf,ft_lbf,Torque,ENERGY,3389544870828501/2500000000000000,false,-,foot_pound,
+horsepower,hp,hp,Power,POWER,37284993579113511/50000000000000,false,-,mechanical_horsepower,
+metric_horsepower,hp_metric,hp_metric,Power,POWER,735.49875,false,-,,
+us_gallon,galUS,gal_us,Volume,VOLUME,0.003785411784,false,-,,
+imperial_gallon,galImp,gal_imp,Volume,VOLUME,0.00454609,false,-,,
+british_thermal_unit_it,BtuIT,Btu_IT,Energy,ENERGY,1055.05585262,false,-,btu_it,BTU
+degree_fahrenheit,°F,degF,Temperature,TEMPERATURE,5/9,false,45967/180,fahrenheit;degree_Fahrenheit,℉

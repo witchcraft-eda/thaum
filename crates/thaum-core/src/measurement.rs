@@ -1,0 +1,105 @@
+//! A measurement and the linear difference used to describe its uncertainty.
+use crate::{Arithmetic, ConstantMetadata, Coordinate, RealScalar};
+
+/// Scalar point and the linear difference used by differentiation, tables,
+/// uncertainty and local state updates. Reconstruction may leave the domain.
+pub trait LocalValue: Copy {
+    type Scalar: RealScalar;
+    type Difference: Coordinate<Scalar = Self::Scalar>;
+    fn nominal_si_f64(self) -> f64;
+    fn try_from_nominal_si_f64(si: f64) -> Option<Self>;
+}
+
+/// Measurements which can represent every floating-point nominal coordinate.
+pub trait UncertainValue: LocalValue {
+    fn from_nominal_si_f64(si: f64) -> Self;
+}
+
+impl<Q: Coordinate> LocalValue for Q {
+    type Scalar = Q::Scalar;
+    type Difference = Self;
+    fn nominal_si_f64(self) -> f64 {
+        self.into_si().to_f64()
+    }
+    fn try_from_nominal_si_f64(si: f64) -> Option<Self> {
+        let value = Q::Scalar::from_f64(si);
+        value.is_finite().then(|| Self::from_si(value))
+    }
+}
+impl<Q: Coordinate> UncertainValue for Q {
+    fn from_nominal_si_f64(si: f64) -> Self {
+        Self::from_si(Q::Scalar::from_f64(si))
+    }
+}
+
+impl<F: RealScalar> LocalValue for crate::Temperature<F> {
+    type Scalar = F;
+    type Difference = crate::Quantity<crate::kinds::TemperatureDifference, F>;
+
+    fn nominal_si_f64(self) -> f64 {
+        self.as_kelvin().to_f64()
+    }
+
+    fn try_from_nominal_si_f64(si: f64) -> Option<Self> {
+        let v = F::from_f64(si);
+        v.is_finite().then(|| Self::from_kelvin(v))
+    }
+}
+
+impl<F: RealScalar> UncertainValue for crate::Temperature<F> {
+    fn from_nominal_si_f64(si: f64) -> Self {
+        Self::from_kelvin(F::from_f64(si))
+    }
+}
+
+impl<F: RealScalar> LocalValue for crate::GaugePressure<F> {
+    type Scalar = F;
+    type Difference = crate::Quantity<crate::kinds::PressureDifference, F>;
+
+    fn nominal_si_f64(self) -> f64 {
+        self.pressure().into_si().to_f64()
+    }
+
+    fn try_from_nominal_si_f64(si: f64) -> Option<Self> {
+        crate::Quantity::<crate::kinds::Pressure, F>::from_si(F::from_f64(si))
+            .gauge()
+            .ok()
+    }
+}
+
+impl<F: RealScalar> UncertainValue for crate::GaugePressure<F> {
+    fn from_nominal_si_f64(si: f64) -> Self {
+        crate::GaugePressure(crate::Quantity::from_si(F::from_f64(si)))
+    }
+}
+
+impl<F: RealScalar> LocalValue for crate::AbsolutePressure<F> {
+    type Scalar = F;
+    type Difference = crate::Quantity<crate::kinds::PressureDifference, F>;
+
+    fn nominal_si_f64(self) -> f64 {
+        self.pressure().into_si().to_f64()
+    }
+
+    fn try_from_nominal_si_f64(si: f64) -> Option<Self> {
+        crate::Quantity::<crate::kinds::Pressure, F>::from_si(F::from_f64(si))
+            .absolute()
+            .ok()
+    }
+}
+
+impl ConstantMetadata {
+    /// Whether this metadata was generated for this exact kind and precision.
+    pub fn describes<Q: 'static>(&self) -> bool {
+        self.quantity == core::any::TypeId::of::<Q>()
+    }
+
+    /// Return the standard uncertainty only for the corresponding constant kind.
+    pub fn standard_uncertainty<Q: UncertainValue + 'static>(&self) -> Option<Q::Difference> {
+        self.describes::<Q>().then(|| {
+            Q::Difference::from_si(<Q::Scalar as RealScalar>::from_f64(
+                self.standard_uncertainty_si,
+            ))
+        })
+    }
+}

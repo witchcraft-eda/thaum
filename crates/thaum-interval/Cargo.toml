@@ -1,0 +1,41 @@
+[package]
+name = "thaum-interval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["units", "interval", "enclosure", "verified", "numerical"]
+categories.workspace = true
+description = "Outward-rounded intervals and certified bounds for physical quantities"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+linalg = ["thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-kernels", "dep:gemmstone-core"]
+
+[dependencies]
+thiserror.workspace = true
+broomstick-interval.workspace = true
+thaum-arrays.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["exact", "linear"] }
+num-traits.workspace = true
+num-rational = { version = "0.4", default-features = false }
+serde = { workspace = true, optional = true }
+gemmstone-core = { workspace = true, optional = true }
+gemmstone-dense = { workspace = true, optional = true }
+gemmstone-kernels = { workspace = true, optional = true }
+
+[dev-dependencies]
+num-bigint = { version = "0.4", default-features = false }
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint"] }
+serde_json.workspace = true
+
+[[example]]
+name = "krawczyk_circuit_bounds"
+required-features = ["linalg"]
+test = true

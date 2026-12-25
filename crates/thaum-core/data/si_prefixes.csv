@@ -1,0 +1,25 @@
+# SI Brochure Table 7: name,symbol,decimal exponent,Rust/ASCII symbol
+quetta,Q,30,Q
+ronna,R,27,R
+yotta,Y,24,Y
+zetta,Z,21,Z
+exa,E,18,E
+peta,P,15,P
+tera,T,12,T
+giga,G,9,G
+mega,M,6,M
+kilo,k,3,k
+hecto,h,2,h
+deca,da,1,da
+deci,d,-1,d
+centi,c,-2,c
+milli,m,-3,m
+micro,µ,-6,u
+nano,n,-9,n
+pico,p,-12,p
+femto,f,-15,f
+atto,a,-18,a
+zepto,z,-21,z
+yocto,y,-24,y
+ronto,r,-27,r
+quecto,q,-30,q

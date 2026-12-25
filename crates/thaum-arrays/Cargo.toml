@@ -1,0 +1,46 @@
+[package]
+name = "thaum-arrays"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["units", "quantities", "arrays", "matrices", "linear-algebra"]
+categories.workspace = true
+description = "Runtime vectors, matrices and strided views for typed physical quantities"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+model = ["thaum/model"]
+linalg = ["dep:gemmstone-core", "dep:gemmstone-kernels"]
+serde = ["thaum/serde", "dep:serde"]
+
+[dependencies]
+broomstick-views.workspace = true
+broomstick-sum.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["linear"] }
+serde = { workspace = true, optional = true, features = ["derive"] }
+gemmstone-core = { workspace = true, optional = true }
+gemmstone-kernels = { workspace = true, optional = true, default-features = true }
+
+[dev-dependencies]
+thaum-autodiff.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[[bench]]
+name = "runtime_shapes"
+harness = false
+
+[[bench]]
+name = "gemm"
+harness = false
+
+[[example]]
+name = "runtime_spring_chain"
+path = "examples/runtime_spring_chain.rs"
+test = true

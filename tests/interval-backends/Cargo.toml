@@ -1,0 +1,17 @@
+[package]
+name = "interval-backend-comparison"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Isolated comparison only. External interval libraries are not dependencies of
+# the workspace or the thaum-interval crate.
+[workspace]
+
+[dependencies]
+thaum-arrays = { path = "../../crates/thaum-arrays" }
+thaum = { path = "../.." }
+thaum-interval = { path = "../../crates/thaum-interval" }
+inari = { version = "=2.0.0", default-features = false }
+num-bigint = "=0.4.8"
+num-rational = "=0.4.2"

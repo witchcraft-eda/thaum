@@ -1,0 +1,58 @@
+//! State update conventions and errors shared by geometry and integration.
+/// A rotation could not be constructed or applied during a state update.
+/// Downstream geometry crates can also re-export this error for direct rotation operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationError {
+    ZeroAxis,
+    ZeroQuaternion,
+    NonFinite,
+    InvalidFraction,
+}
+
+impl std::fmt::Display for RotationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ZeroAxis => "rotation axis must be nonzero",
+            Self::ZeroQuaternion => "rotation quaternion must be nonzero",
+            Self::NonFinite => "rotation inputs must be finite and representable",
+            Self::InvalidFraction => "interpolation fraction must be finite and in [0, 1]",
+        })
+    }
+}
+
+impl std::error::Error for RotationError {}
+
+/// Additive coordinates, including length displacements of spatial points.
+#[derive(Debug)]
+pub struct Linear;
+/// Right rotational perturbations, expressed in the source frame.
+#[derive(Debug)]
+pub struct BodyUpdate;
+/// Left rotational perturbations, expressed in the destination frame.
+#[derive(Debug)]
+pub struct WorldUpdate;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateError {
+    /// The endpoints do not determine the signed path between them.
+    AmbiguousHistory,
+    OutsideDomain,
+    NonFinite,
+    Rotation(RotationError),
+}
+impl From<RotationError> for StateError {
+    fn from(e: RotationError) -> Self {
+        Self::Rotation(e)
+    }
+}
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AmbiguousHistory => f.write_str("ambiguous state history"),
+            Self::NonFinite => f.write_str("non-finite state or increment"),
+            Self::OutsideDomain => f.write_str("increment outside physical domain"),
+            Self::Rotation(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for StateError {}

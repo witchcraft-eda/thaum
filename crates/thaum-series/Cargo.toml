@@ -1,0 +1,41 @@
+[package]
+name = "thaum-series"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["units", "timeseries", "waveforms", "series", "measurements"]
+categories.workspace = true
+description = "Typed and runtime measurement series with shared unit headers"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+tables = ["dep:thaum-tables"]
+serde = ["dep:serde", "thaum/serde", "thaum-signals/serde"]
+
+[dependencies]
+broomstick-core.workspace = true
+broomstick-differentiation.workspace = true
+thiserror.workspace = true
+broomstick-interpolation.workspace = true
+broomstick-quadrature.workspace = true
+thaum-tables = { workspace = true, optional = true }
+broomstick-sum.workspace = true
+broomstick-simd.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["views"] }
+thaum-signals.workspace = true
+thaum-simd = { path = "../thaum-simd", version = "0.1.0", default-features = false }
+serde = { workspace = true, optional = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[example]]
+name = "si_quantities_and_wire_serde"
+path = "examples/si_quantities_and_wire_serde.rs"
+required-features = ["serde"]

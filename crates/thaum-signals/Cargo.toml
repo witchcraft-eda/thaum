@@ -1,0 +1,28 @@
+[package]
+name = "thaum-signals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["units", "decibel", "rf", "noise", "signals"]
+categories.workspace = true
+description = "Logarithmic levels, noise densities and temperature coefficients for thaum"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+linear = ["thaum/linear"]
+serde = ["dep:serde", "thaum/serde"]
+
+[dependencies]
+broomstick-core.workspace = true
+thiserror.workspace = true
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0" }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
