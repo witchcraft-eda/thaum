@@ -27,7 +27,7 @@ linalg = ["std", "thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-ke
 thiserror = { workspace = true, default-features = false }
 broomstick-interval = { workspace = true, default-features = false, features = ["exact"] }
 thaum-arrays = { workspace = true, default-features = false, features = ["alloc"] }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "exact", "linear"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["alloc", "exact", "linear"] }
 num-traits = { workspace = true, default-features = false }
 num-rational = { version = "0.4", default-features = false }
 serde = { workspace = true, default-features = false, optional = true, features = ["alloc"] }

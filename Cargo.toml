@@ -8,7 +8,7 @@ exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "AGPL-3.0-or-later"
@@ -16,22 +16,22 @@ repository = "https://github.com/witchcraft-eda/thaum"
 categories = ["science", "mathematics"]
 
 [workspace.dependencies]
-thaum-core = { path = "crates/thaum-core", version = "0.1.0", default-features = false }
-thaum-model = { path = "crates/thaum-model", version = "0.1.0", default-features = false }
-thaum-macros = { path = "crates/thaum-macros", version = "0.1.0" }
-thaum-arrays = { path = "crates/thaum-arrays", version = "0.1.0", default-features = false }
-thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.1.0", default-features = false }
-thaum-expr = { path = "crates/thaum-expr", version = "0.1.0", default-features = false }
-thaum-geometry = { path = "crates/thaum-geometry", version = "0.1.0", default-features = false }
-thaum-interval = { path = "crates/thaum-interval", version = "0.1.0", default-features = false }
-thaum-linalg = { path = "crates/thaum-linalg", version = "0.1.0", default-features = false }
-thaum-materials = { path = "crates/thaum-materials", version = "0.1.0", default-features = false }
-thaum-mesh = { path = "crates/thaum-mesh", version = "0.1.0", default-features = false }
-thaum-series = { path = "crates/thaum-series", version = "0.1.0", default-features = false }
-thaum-signals = { path = "crates/thaum-signals", version = "0.1.0", default-features = false }
-thaum-simd = { path = "crates/thaum-simd", version = "0.1.0", default-features = false }
-thaum-tables = { path = "crates/thaum-tables", version = "0.1.0", default-features = false }
-thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0", default-features = false }
+thaum-core = { path = "crates/thaum-core", version = "0.2.0", default-features = false }
+thaum-model = { path = "crates/thaum-model", version = "0.2.0", default-features = false }
+thaum-macros = { path = "crates/thaum-macros", version = "0.2.0" }
+thaum-arrays = { path = "crates/thaum-arrays", version = "0.2.0", default-features = false }
+thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.2.0", default-features = false }
+thaum-expr = { path = "crates/thaum-expr", version = "0.2.0", default-features = false }
+thaum-geometry = { path = "crates/thaum-geometry", version = "0.2.0", default-features = false }
+thaum-interval = { path = "crates/thaum-interval", version = "0.2.0", default-features = false }
+thaum-linalg = { path = "crates/thaum-linalg", version = "0.2.0", default-features = false }
+thaum-materials = { path = "crates/thaum-materials", version = "0.2.0", default-features = false }
+thaum-mesh = { path = "crates/thaum-mesh", version = "0.2.0", default-features = false }
+thaum-series = { path = "crates/thaum-series", version = "0.2.0", default-features = false }
+thaum-signals = { path = "crates/thaum-signals", version = "0.2.0", default-features = false }
+thaum-simd = { path = "crates/thaum-simd", version = "0.2.0", default-features = false }
+thaum-tables = { path = "crates/thaum-tables", version = "0.2.0", default-features = false }
+thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.2.0", default-features = false }
 broomstick-core = { version = "0.3.0", default-features = false }
 broomstick-sum = { version = "0.3.0", default-features = false }
 broomstick-complex = { version = "0.3.0", default-features = false }
@@ -62,6 +62,7 @@ quote = "1"
 syn = { version = "3", features = ["full", "visit"] }
 
 [workspace.lints.rust]
+missing_docs = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
@@ -156,7 +157,27 @@ simd = ["dep:thaum-simd", "linear"]
 spectral = ["std", "linear", "series", "signals", "thaum-series/spectral"]
 tables = ["dep:thaum-tables", "alloc", "thaum-series?/tables"]
 uncertainty = ["std", "dep:thaum-uncertainty", "model"]
-full = ["arrays", "autodiff", "expr", "geometry", "interval", "linalg", "materials", "mesh", "model", "series", "signals", "simd", "tables", "uncertainty"]
+full = [
+    "arrays",
+    "arrow",
+    "autodiff",
+    "d-si",
+    "exact",
+    "expr",
+    "geometry",
+    "interval",
+    "linalg",
+    "materials",
+    "mesh",
+    "model",
+    "parquet",
+    "series",
+    "signals",
+    "simd",
+    "spectral",
+    "tables",
+    "uncertainty",
+]
 
 [dependencies]
 thaum-core.workspace = true

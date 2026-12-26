@@ -48,9 +48,9 @@ broomstick-quadrature = { workspace = true, default-features = false }
 thaum-tables = { workspace = true, default-features = false, optional = true }
 broomstick-sum = { workspace = true, default-features = false }
 broomstick-simd = { workspace = true, default-features = false }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "views"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["alloc", "views"] }
 thaum-signals = { workspace = true, default-features = false }
-thaum-simd = { path = "../thaum-simd", version = "0.1.0", default-features = false }
+thaum-simd = { path = "../thaum-simd", version = "0.2.0", default-features = false }
 furrier = { workspace = true, optional = true }
 serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 arrow-schema = { workspace = true, optional = true }

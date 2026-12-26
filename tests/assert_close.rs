@@ -1,3 +1,5 @@
+//! Integration tests for assert close.
+
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(feature = "model")]

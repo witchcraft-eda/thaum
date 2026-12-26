@@ -1,3 +1,5 @@
+//! Integration tests for named input.
+
 use thaum::{ParseQuantityError, f64::*};
 
 #[test]

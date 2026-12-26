@@ -1,3 +1,5 @@
+//! Integration tests for derivative range.
+
 use thaum_autodiff::{Dual, RealFunctions};
 
 #[test]

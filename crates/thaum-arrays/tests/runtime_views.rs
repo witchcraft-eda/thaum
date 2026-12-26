@@ -1,3 +1,5 @@
+//! Integration tests for runtime views.
+
 use thaum::ShapeError;
 use thaum_arrays::{
     DynamicMatrix, DynamicVector, MatrixView, MatrixViewMut, QuantityMatrixViewExt,

@@ -1,3 +1,5 @@
+//! Integration tests for serde prefixed.
+
 #![cfg(feature = "serde")]
 
 use serde::{Deserialize, Serialize};

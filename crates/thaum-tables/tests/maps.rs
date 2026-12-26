@@ -1,3 +1,5 @@
+//! Integration tests for maps.
+
 use Boundary::*;
 use Interpolation::MonotoneCubic;
 #[cfg(feature = "autodiff")]

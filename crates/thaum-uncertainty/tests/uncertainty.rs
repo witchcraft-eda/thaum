@@ -1,3 +1,5 @@
+//! Integration tests for uncertainty.
+
 use thaum::f64::*;
 use thaum_uncertainty::{
     PhysicalConstant, Uncertain, UncertainOutput, UncertaintyError, UncertaintyModel,

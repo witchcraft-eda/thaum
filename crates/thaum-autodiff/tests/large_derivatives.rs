@@ -1,3 +1,5 @@
+//! Integration tests for large derivatives.
+
 use thaum_autodiff::{Dual, finite_difference};
 
 #[test]

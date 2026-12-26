@@ -1,3 +1,5 @@
+//! Integration tests for accuracy.
+
 use thaum::f64::*;
 
 #[test]

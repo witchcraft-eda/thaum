@@ -1,3 +1,5 @@
+//! Example demonstrating `radar_tracking`.
+
 use std::error::Error;
 use thaum::f64::*;
 use thaum::prelude::*;

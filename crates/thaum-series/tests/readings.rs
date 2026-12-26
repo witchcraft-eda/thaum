@@ -1,3 +1,5 @@
+//! Integration tests for readings.
+
 use thaum::f32::*;
 use thaum_series::{PrefixedSeries, UnitSeries};
 

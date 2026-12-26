@@ -1,4 +1,7 @@
+//! Integration tests for capacity.
+
 #![cfg(all(feature = "linalg", target_pointer_width = "64"))]
+
 use thaum::f64::*;
 use thaum_arrays::{MatrixView, VectorView};
 use thaum_interval::{Enclosure, EnclosureSolveError, krawczyk_solve};

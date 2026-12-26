@@ -1,3 +1,5 @@
+//! Integration tests for macro regressions.
+
 #![cfg(feature = "model")]
 
 use thaum::f64::*;

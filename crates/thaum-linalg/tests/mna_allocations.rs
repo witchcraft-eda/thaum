@@ -1,8 +1,9 @@
-#![cfg(feature = "sparse")]
-
 //! Dedicated single-test process verifying **zero heap allocations** inside the
 //! typed MNA Newton-Raphson inner loop (`TypedStampSlot::stamp` + `TypedSparseLuWorkspace::factor`
 //! + `TypedSparseLuRef::solve_into` + zero-copy `PartitionedVector::block_mut`).
+
+#![cfg(feature = "sparse")]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use thaum::f64::*;

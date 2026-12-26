@@ -1,3 +1,5 @@
+//! Integration tests for checked.
+
 use thaum::f64::*;
 use thaum_signals::{CurrentNoiseDensity, NoiseError, VoltageNoiseDensity};
 

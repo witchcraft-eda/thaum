@@ -182,6 +182,116 @@ pub struct WaveformPyramid<X, Y> {
     fanout: usize,
 }
 
+/// Scan a contiguous level-0 value chunk with 4-way unrolled branchless min/max lanes (enabling
+/// NEON `fmin`/`fmax` and AVX-512 `vminpd`/`vmaxpd` auto-vectorization without touching `axis`),
+/// then locate the exact earliest index achieving each extremum in L1 cache.
+#[inline]
+fn chunk_extrema_indices<Y: SampleValue>(chunk: &[Y]) -> (usize, usize) {
+    let len = chunk.len();
+    let v0 = chunk[0].sample_value();
+
+    if len == 1 {
+        return (0, 0);
+    }
+
+    let mut min0 = v0;
+    let mut min1 = v0;
+    let mut min2 = v0;
+    let mut min3 = v0;
+
+    let mut max0 = v0;
+    let mut max1 = v0;
+    let mut max2 = v0;
+    let mut max3 = v0;
+
+    let (chunks4, rem) = chunk.as_chunks::<4>();
+
+    for quad in chunks4 {
+        let a = quad[0].sample_value();
+        let b = quad[1].sample_value();
+        let c = quad[2].sample_value();
+        let d = quad[3].sample_value();
+
+        if a < min0 {
+            min0 = a;
+        }
+        if b < min1 {
+            min1 = b;
+        }
+        if c < min2 {
+            min2 = c;
+        }
+        if d < min3 {
+            min3 = d;
+        }
+
+        if a > max0 {
+            max0 = a;
+        }
+        if b > max1 {
+            max1 = b;
+        }
+        if c > max2 {
+            max2 = c;
+        }
+        if d > max3 {
+            max3 = d;
+        }
+    }
+
+    let mut min_v = if min0 < min1 { min0 } else { min1 };
+    let min23 = if min2 < min3 { min2 } else { min3 };
+    if min23 < min_v {
+        min_v = min23;
+    }
+
+    let mut max_v = if max0 > max1 { max0 } else { max1 };
+    let max23 = if max2 > max3 { max2 } else { max3 };
+    if max23 > max_v {
+        max_v = max23;
+    }
+
+    for item in rem {
+        let v = item.sample_value();
+
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+    }
+
+    let mut min_rel = 0_usize;
+    let mut max_rel = 0_usize;
+    let mut found_min = false;
+    let mut found_max = false;
+
+    for (idx, item) in chunk.iter().enumerate() {
+        let v = item.sample_value();
+
+        if !found_min && v == min_v {
+            min_rel = idx;
+            found_min = true;
+
+            if found_max {
+                break;
+            }
+        }
+
+        if !found_max && v == max_v {
+            max_rel = idx;
+            found_max = true;
+
+            if found_min {
+                break;
+            }
+        }
+    }
+
+    (min_rel, max_rel)
+}
+
 fn build_levels<X: SampleValue, Y: SampleValue>(
     axis: &[X],
     values: &[Y],
@@ -190,7 +300,8 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
     let n = axis.len();
     let mut levels: Vec<Vec<PyramidBucket<X, Y>>> = Vec::new();
 
-    // Level 1: group consecutive raw samples in chunks of `fanout`.
+    // Level 1: group consecutive raw samples in chunks of `fanout` using 4-way unrolled
+    // values-only SIMD min/max scanning (zero `axis` loads in the inner loop).
     let level1_count = n.div_ceil(fanout);
     let mut level1 = Vec::with_capacity(level1_count);
 
@@ -198,19 +309,17 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
         let start = chunk_idx * fanout;
         let end = (start + fanout).min(n);
 
-        let mut ext = Extrema::from_sample(axis[start], values[start]);
-
-        for idx in (start + 1)..end {
-            ext.merge_sample(axis[idx], values[idx]);
-        }
+        let (min_rel, max_rel) = chunk_extrema_indices(&values[start..end]);
+        let min_idx = start + min_rel;
+        let max_idx = start + max_rel;
 
         level1.push(PyramidBucket {
             x_start: axis[start],
             y_first: values[start],
-            x_min: ext.x_min,
-            y_min: ext.y_min,
-            x_max: ext.x_max,
-            y_max: ext.y_max,
+            x_min: axis[min_idx],
+            y_min: values[min_idx],
+            x_max: axis[max_idx],
+            y_max: values[max_idx],
             x_end: axis[end - 1],
             y_last: values[end - 1],
             start_index: start,

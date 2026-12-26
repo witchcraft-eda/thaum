@@ -1,3 +1,5 @@
+//! Integration tests for layer stack extrusion.
+
 use thaum::{Accumulator, Coordinate};
 use thaum_geometry::f64::*;
 use thaum_mesh::{

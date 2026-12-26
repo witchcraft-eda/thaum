@@ -1,3 +1,5 @@
+//! Integration tests for jacobian and checks.
+
 use thaum::f64::*;
 use thaum::{StateError, StateSpace, assert_close, state::Linear};
 use thaum_autodiff::{

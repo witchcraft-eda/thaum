@@ -1,3 +1,5 @@
+//! Integration tests for interval bounds.
+
 use thaum::f64::*;
 use thaum_interval::{Enclosure, EnclosureError, Interval, Split};
 

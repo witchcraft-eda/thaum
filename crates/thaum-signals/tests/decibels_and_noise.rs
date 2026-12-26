@@ -1,3 +1,5 @@
+//! Integration tests for decibels and noise.
+
 use thaum::f64::*;
 use thaum::{Ppm, assert_close};
 use thaum_signals::*;

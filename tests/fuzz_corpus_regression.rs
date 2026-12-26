@@ -1,8 +1,8 @@
-#![forbid(unsafe_code)]
-#![cfg(feature = "alloc")]
-
 //! Deterministic adversarial fuzz-corpus regression suite covering the same zero-panic
 //! and round-trip invariants as the standalone `cargo-fuzz` targets under normal `cargo test`.
+
+#![forbid(unsafe_code)]
+#![cfg(feature = "alloc")]
 
 use core::f64::consts::PI;
 

@@ -1,3 +1,5 @@
+//! Example demonstrating `chemical_reaction`.
+
 use std::error::Error;
 use thaum::accumulation::Accumulator;
 use thaum::f64::*;

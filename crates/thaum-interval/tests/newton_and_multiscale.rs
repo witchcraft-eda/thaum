@@ -1,3 +1,5 @@
+//! Integration tests for newton and multiscale.
+
 use thaum::Number;
 use thaum::f32 as q32;
 use thaum::f64 as q64;

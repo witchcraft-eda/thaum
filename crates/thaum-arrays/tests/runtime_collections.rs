@@ -1,3 +1,5 @@
+//! Integration tests for runtime collections.
+
 use std::iter::{ExactSizeIterator, FusedIterator};
 use thaum::ShapeError;
 use thaum_arrays::{

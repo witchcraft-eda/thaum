@@ -1,3 +1,5 @@
+//! Integration tests for frames.
+
 use thaum_geometry::f64::*;
 
 // Deliberately no derives. Frame labels must not impose bounds on the payload.

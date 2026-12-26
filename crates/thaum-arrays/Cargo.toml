@@ -27,7 +27,7 @@ serde = ["alloc", "thaum/serde", "dep:serde"]
 [dependencies]
 broomstick-views.workspace = true
 broomstick-sum = { workspace = true, default-features = false }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "linear"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["alloc", "linear"] }
 serde = { version = "1", default-features = false, optional = true, features = ["derive", "alloc"] }
 gemmstone-core = { workspace = true, optional = true }
 gemmstone-kernels = { workspace = true, optional = true }

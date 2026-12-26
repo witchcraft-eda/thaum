@@ -1,3 +1,5 @@
+//! Integration tests for pendulum.
+
 #![cfg(feature = "model")]
 
 use thaum::QuantitySpace;

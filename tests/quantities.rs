@@ -1,3 +1,5 @@
+//! Integration tests for quantities.
+
 use thaum::f64::*;
 
 fn close(actual: f64, expected: f64) {

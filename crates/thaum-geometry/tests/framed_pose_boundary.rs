@@ -1,3 +1,5 @@
+//! Integration tests for framed pose boundary.
+
 use serde::{Deserialize, Serialize};
 use thaum::assert_close;
 use thaum_geometry::f64::*;

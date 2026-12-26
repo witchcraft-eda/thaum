@@ -1,3 +1,5 @@
+//! Integration tests for comprehensive.
+
 use std::str::FromStr;
 
 use thaum::f64::{

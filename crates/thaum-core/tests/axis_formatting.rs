@@ -1,3 +1,5 @@
+//! Integration tests for axis formatting.
+
 #![cfg(feature = "alloc")]
 
 use core::f64::consts::PI;

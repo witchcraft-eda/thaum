@@ -1,3 +1,5 @@
+//! Example demonstrating `spring_equilibrium`.
+
 use std::error::Error;
 use thaum::f32::*;
 use thaum::family::f32::Perturbations;

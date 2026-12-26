@@ -1,3 +1,5 @@
+//! Integration tests for constants.
+
 macro_rules! suite {
     ($module:ident, $scalar:ty) => {
         mod $module {

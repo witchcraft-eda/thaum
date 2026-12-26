@@ -1,3 +1,5 @@
+//! Integration tests for enclosure reference.
+
 use thaum_interval::{Enclosure, EnclosureValue};
 
 macro_rules! reference {

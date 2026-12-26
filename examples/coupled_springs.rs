@@ -1,3 +1,5 @@
+//! Example demonstrating `coupled_springs`.
+
 use thaum::f64::*;
 
 fn main() {

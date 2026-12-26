@@ -52,6 +52,11 @@ fn hot_paths_do_not_allocate() {
 
     #[cfg(feature = "linalg-dense")]
     check_linalg_allocations();
+
+    #[cfg(feature = "materials")]
+    check_materials_allocations();
+
+    check_dbu_allocations();
 }
 
 fn check_core_allocations() {
@@ -86,7 +91,10 @@ fn check_core_allocations() {
 
 #[cfg(feature = "series")]
 fn check_series_allocations() {
-    use thaum::series::{PrefixedSeries, Trace};
+    use thaum::series::{
+        DigitalTrack, DigitalTransition, EnvelopeColumn, LogicBit, LogicValue, PrefixedSeries,
+        Trace, WaveformPyramid,
+    };
 
     let readings = PrefixedSeries::<Voltage>::from_parts("m", "V", vec![125.; 8192]).unwrap();
     let mut converted = vec![0.; readings.len()];
@@ -132,6 +140,89 @@ fn check_series_allocations() {
     assert_eq!(count, 0, "Trace::decimate_minmax_lod_into allocated");
     assert!(written > 0 && written <= 2 * buckets);
     assert!(out_x[..written].windows(2).all(|w| w[0] < w[1]));
+
+    // 4-tuple WaveformPyramid & DigitalTrack zero-allocation hot queries.
+    let pyramid = WaveformPyramid::from_trace(&trace, 16).unwrap();
+    let mut cols = vec![EnvelopeColumn::single(Time::ZERO, Voltage::ZERO); 32];
+    let mut poly_x = vec![Time::ZERO; 128];
+    let mut poly_y = vec![Voltage::ZERO; 128];
+
+    let start = ALLOCATIONS.load(Relaxed);
+    let col_count = pyramid
+        .query_columns_into(
+            black_box(10.0 * millisecond),
+            black_box(900.0 * millisecond),
+            32,
+            &mut cols,
+        )
+        .unwrap();
+    let poly_count = pyramid
+        .query_polyline_4tuple_into(
+            black_box(10.0 * millisecond),
+            black_box(900.0 * millisecond),
+            32,
+            &mut poly_x,
+            &mut poly_y,
+        )
+        .unwrap();
+    let vp_count = pyramid
+        .query_viewport_into(
+            black_box(10.0 * millisecond),
+            black_box(900.0 * millisecond),
+            32,
+            &mut poly_x,
+            &mut poly_y,
+        )
+        .unwrap();
+    let count = ALLOCATIONS.load(Relaxed) - start;
+
+    assert_eq!(count, 0, "WaveformPyramid hot queries allocated");
+    assert!(col_count > 0 && col_count <= 32);
+    assert!(poly_count > 0 && poly_count <= 128);
+    assert!(vp_count > 0 && vp_count <= 128);
+
+    let transitions = vec![
+        DigitalTransition::new(
+            0.0 * nanosecond,
+            LogicValue::from_bits(vec![LogicBit::Zero; 4]).unwrap(),
+        ),
+        DigitalTransition::new(
+            5.0 * nanosecond,
+            LogicValue::from_bits(vec![
+                LogicBit::One,
+                LogicBit::Zero,
+                LogicBit::One,
+                LogicBit::Zero,
+            ])
+            .unwrap(),
+        ),
+        DigitalTransition::new(
+            12.0 * nanosecond,
+            LogicValue::from_bits(vec![LogicBit::One; 4]).unwrap(),
+        ),
+        DigitalTransition::new(
+            20.0 * nanosecond,
+            LogicValue::from_bits(vec![LogicBit::Zero; 4]).unwrap(),
+        ),
+    ];
+    let track = DigitalTrack::new("bus", 4, transitions, 30.0 * nanosecond).unwrap();
+    let placeholder = &track.transitions()[0].value;
+    let mut segs = [(Time::ZERO, Time::ZERO, placeholder); 8];
+
+    let start = ALLOCATIONS.load(Relaxed);
+    let val = track.value_at(black_box(7.5 * nanosecond));
+    let n_segs = track
+        .query_segments_into(
+            black_box(2.0 * nanosecond),
+            black_box(25.0 * nanosecond),
+            &mut segs,
+        )
+        .unwrap();
+    let count = ALLOCATIONS.load(Relaxed) - start;
+
+    assert_eq!(count, 0, "DigitalTrack hot queries allocated");
+    assert!(val.is_some());
+    assert_eq!(n_segs, 4);
 }
 
 #[cfg(feature = "arrays")]
@@ -491,4 +582,65 @@ fn check_linalg_allocations() {
         - 1.0 * newton;
 
     assert!(residual.abs() < 1e-12 * newton);
+}
+
+#[cfg(feature = "materials")]
+fn check_materials_allocations() {
+    use thaum::Coordinate;
+    use thaum::materials::{
+        ConductorModel, DjordjevicSarkarDielectric, SemiconductorMaterial, SurfaceRoughnessModel,
+    };
+
+    let cu = ConductorModel::copper();
+    let huray = SurfaceRoughnessModel::huray_snowball(0.25 * micrometer, 1.8).unwrap();
+    let fr4 = DjordjevicSarkarDielectric::fr4();
+    let si = SemiconductorMaterial::silicon();
+
+    let start = ALLOCATIONS.load(Relaxed);
+    let delta = cu
+        .skin_depth(black_box(10.0 * gigahertz), black_box(kelvin.at(300.0)))
+        .unwrap();
+    let zs = huray
+        .surface_impedance(
+            &cu,
+            black_box(10.0 * gigahertz),
+            black_box(kelvin.at(300.0)),
+        )
+        .unwrap();
+    let eps = fr4
+        .relative_permittivity(black_box(10.0 * gigahertz))
+        .unwrap();
+    let kappa = si
+        .thermal_conductivity(black_box(kelvin.at(350.0)))
+        .unwrap();
+    let eg = si.bandgap(black_box(kelvin.at(350.0))).unwrap();
+    let count = ALLOCATIONS.load(Relaxed) - start;
+
+    assert_eq!(count, 0, "thaum-materials hot laws allocated");
+    assert!(delta.into_si() > 0.0);
+    assert!(zs.resistance.into_si() > 0.0);
+    assert!(eps.real > 1.0 && eps.imag >= 0.0);
+    assert!(kappa.into_si() > 0.0);
+    assert!(eg.into_si() > 0.0);
+}
+
+fn check_dbu_allocations() {
+    use thaum::Rounding;
+    use thaum::dbu::{DbuCoord, DbuLength, DbuScale};
+
+    let scale = DbuScale::PICOMETER;
+    let a = DbuCoord::new(0, 0, scale);
+    let b = DbuCoord::new(1_000_000_000_000_000, 1_000_000_000_000_001, scale);
+    let c = DbuCoord::new(1_000_000_000_000_001, 1_000_000_000_000_002, scale);
+
+    let start = ALLOCATIONS.load(Relaxed);
+    let len = DbuLength::new(black_box(42_500_000), scale);
+    let phys = len.to_length();
+    let rt = DbuLength::from_length_rounded(phys, scale, Rounding::Nearest).unwrap();
+    let ori = DbuCoord::orient2d_exact(a, b, c).unwrap();
+    let count = ALLOCATIONS.load(Relaxed) - start;
+
+    assert_eq!(count, 0, "thaum-core::dbu hot operations allocated");
+    assert_eq!(rt, len);
+    assert_eq!(ori, -1);
 }

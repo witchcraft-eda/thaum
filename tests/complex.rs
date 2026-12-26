@@ -1,3 +1,5 @@
+//! Integration tests for complex.
+
 #![cfg(feature = "linear")]
 
 macro_rules! suite {

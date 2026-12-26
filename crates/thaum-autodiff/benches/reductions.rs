@@ -1,3 +1,5 @@
+//! Benchmarks for reductions.
+
 use std::hint::black_box;
 use std::mem::size_of;
 use std::time::Instant;

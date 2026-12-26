@@ -1,3 +1,5 @@
+//! Example demonstrating `wind_tunnel`.
+
 use std::error::Error;
 use thaum::f64::*;
 use thaum::{QuantitySpace, assert_close};

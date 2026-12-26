@@ -1,3 +1,5 @@
+//! Integration tests for differentiation.
+
 use thaum::f64 as types;
 use thaum::family::QuantityFamily;
 use thaum::{DifferentiationError as Error, quantity_space};

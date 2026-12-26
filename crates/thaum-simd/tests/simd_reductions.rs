@@ -1,3 +1,5 @@
+//! Integration tests for simd reductions.
+
 use thaum::ShapeError;
 use thaum::accumulation::{BlockedNeumaier, Neumaier, SumExt};
 use thaum::f64::imperial::{degree_fahrenheit, inch};

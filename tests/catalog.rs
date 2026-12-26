@@ -1,3 +1,5 @@
+//! Integration tests for catalog.
+
 use thaum::f64::*;
 use thaum::{CatalogError, UnitScale};
 

@@ -1,3 +1,5 @@
+//! Integration tests for si parsing and custom units.
+
 #![cfg(feature = "alloc")]
 
 use thaum_core::f64::*;

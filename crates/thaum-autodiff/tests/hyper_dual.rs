@@ -1,3 +1,5 @@
+//! Integration tests for hyper dual.
+
 use core::cell::Cell;
 
 use thaum::f64::*;

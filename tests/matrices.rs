@@ -1,3 +1,5 @@
+//! Integration tests for matrices.
+
 #![cfg(feature = "linear")]
 
 use thaum::SolveError;

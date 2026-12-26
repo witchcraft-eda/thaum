@@ -1,3 +1,5 @@
+//! Integration tests for stamp dimensions.
+
 #![cfg(feature = "sparse")]
 
 use thaum::f64::*;

@@ -1,3 +1,5 @@
+//! Integration tests for sparse regressions.
+
 #![cfg(feature = "sparse")]
 
 use gemmstone::{Executor::Seq, MemBuffer, MemStack, sparse::LuOptions};

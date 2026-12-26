@@ -1,3 +1,5 @@
+//! Integration tests for gum extended.
+
 use std::f64::consts::{FRAC_PI_2, LN_10, PI};
 
 use thaum::f64::*;

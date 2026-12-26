@@ -1,3 +1,5 @@
+//! Example demonstrating `rigid_body_rotation`.
+
 use std::error::Error;
 use thaum_geometry::f64::*;
 

@@ -1,3 +1,5 @@
+//! Integration tests for vectors.
+
 #![cfg(feature = "linear")]
 
 use thaum::NormalizeError;

@@ -1,3 +1,5 @@
+//! Integration tests for workspace.
+
 #![cfg(feature = "sparse")]
 
 use thaum::f64::*;

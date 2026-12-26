@@ -25,7 +25,7 @@ scheduler = ["cauldrun/scheduler"]
 [dependencies]
 thiserror = { workspace = true, features = ["std"] }
 thaum-arrays = { workspace = true, features = ["std", "linalg", "model"] }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["std", "model"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", features = ["std", "model"] }
 cauldrun = { workspace = true, features = ["std"] }
 gemmstone = { workspace = true, features = ["std", "matrix", "kernels", "iterative"] }
 gemmstone-core = { workspace = true, features = ["std"] }

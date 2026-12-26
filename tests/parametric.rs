@@ -1,3 +1,5 @@
+//! Integration tests for parametric.
+
 use thaum::{Quantity, define_quantity, f64::*, kinds};
 
 define_quantity!(Pixel, "pixel", "px");

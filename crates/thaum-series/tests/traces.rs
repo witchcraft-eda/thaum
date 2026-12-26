@@ -1,3 +1,5 @@
+//! Integration tests for traces.
+
 use thaum::f64::*;
 use thaum_series::Trace;
 

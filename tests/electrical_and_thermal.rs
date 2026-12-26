@@ -1,3 +1,5 @@
+//! Integration tests for electrical and thermal.
+
 use thaum::f64::*;
 
 #[test]

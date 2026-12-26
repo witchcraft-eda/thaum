@@ -1,3 +1,5 @@
+//! Integration tests for solvers and operators.
+
 #![cfg(all(feature = "dense", feature = "sparse"))]
 
 use thaum::assert_close;

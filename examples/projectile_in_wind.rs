@@ -1,3 +1,5 @@
+//! Example demonstrating `projectile_in_wind`.
+
 use std::error::Error;
 use thaum::f64::imperial::foot;
 use thaum::f64::*;

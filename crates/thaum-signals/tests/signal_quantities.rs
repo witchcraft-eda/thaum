@@ -1,3 +1,5 @@
+//! Integration tests for signal quantities.
+
 use thaum::SiPrefix;
 use thaum::f64::*;
 use thaum_signals::{

@@ -1,3 +1,5 @@
+//! Integration tests for dbu bridge.
+
 use thaum_core::dbu::{
     DbuArea, DbuBox, DbuCoord, DbuError, DbuLength, DbuScale, polygon_area_exact,
     polygon_signed_double_area_exact,

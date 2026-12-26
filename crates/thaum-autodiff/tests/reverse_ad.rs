@@ -1,3 +1,5 @@
+//! Integration tests for reverse ad.
+
 use thaum::f64::*;
 #[cfg(feature = "alloc")]
 use thaum::{QuantityFamily, QuantitySpace, quantity_space};

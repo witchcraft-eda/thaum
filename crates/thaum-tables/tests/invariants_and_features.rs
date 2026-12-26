@@ -1,3 +1,5 @@
+//! Integration tests for invariants and features.
+
 use thaum::f32 as q32;
 use thaum::f64::*;
 use thaum_tables::{

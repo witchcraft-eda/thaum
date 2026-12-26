@@ -1,3 +1,5 @@
+//! Integration tests for machines.
+
 use thaum::Coordinate;
 use thaum::f64::*;
 

@@ -1,3 +1,5 @@
+//! Example demonstrating `ac_rlc_circuit`.
+
 use std::f64::consts::TAU;
 use thaum::f64::*;
 

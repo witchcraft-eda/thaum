@@ -1,3 +1,5 @@
+//! Integration tests for enclosure krawczyk.
+
 #![cfg(feature = "linalg")]
 
 use thaum_arrays::f64::*;

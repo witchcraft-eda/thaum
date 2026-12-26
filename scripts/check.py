@@ -82,7 +82,7 @@ NO_STD_CHECKS = [
         [
             "--no-default-features",
             "--features",
-            "alloc,signals,simd,geometry,materials,mesh,expr,arrays,tables,series,autodiff,interval",
+            "alloc,d-si,exact,signals,simd,geometry,materials,mesh,expr,arrays,tables,series,autodiff,interval",
         ],
     ),
     ("thaum", ["--no-default-features", "--features", "std"]),

@@ -1,3 +1,5 @@
+//! Integration tests for dynamic.
+
 #![cfg(feature = "dense")]
 
 use thaum_linalg::{DynamicSolve, Executor, MemBuffer, MemStack, SolveError};

@@ -1,3 +1,5 @@
+//! Integration tests for family units.
+
 use thaum::f64 as types;
 use thaum::prelude::*;
 use thaum_autodiff::{Dual, directional_derivative, linearize};

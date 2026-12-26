@@ -1,3 +1,5 @@
+//! Integration tests for enclosure shapes.
+
 use thaum::{Matrix, Vector, Zero};
 use thaum_arrays::{VectorView, VectorViewMut};
 use thaum_interval::Enclosure;

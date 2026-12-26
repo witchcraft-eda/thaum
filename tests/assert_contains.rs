@@ -1,3 +1,5 @@
+//! Integration tests for assert contains.
+
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use thaum::prelude::*;

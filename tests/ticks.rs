@@ -1,3 +1,5 @@
+//! Integration tests for ticks.
+
 use thaum::{Grid, GridError, Rounding, f64::*};
 
 #[test]

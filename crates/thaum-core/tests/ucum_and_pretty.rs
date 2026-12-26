@@ -1,3 +1,5 @@
+//! Integration tests for ucum and pretty.
+
 #![cfg(feature = "alloc")]
 
 use thaum_core::f64::*;

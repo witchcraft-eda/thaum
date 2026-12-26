@@ -1,3 +1,5 @@
+//! Integration tests for nonlinear and custom.
+
 use thaum::f32 as q32;
 use thaum::f64::*;
 use thaum::{Quantity, SqrtKind, define_quantity};

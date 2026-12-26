@@ -1,3 +1,5 @@
+//! Integration tests for grids.
+
 use thaum::f64::*;
 
 #[test]

@@ -1,3 +1,5 @@
+//! Integration tests for capacity.
+
 use thaum::{ShapeError, f64::Length};
 use thaum_arrays::{DynamicMatrix, DynamicVector};
 

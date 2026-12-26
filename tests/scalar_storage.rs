@@ -1,3 +1,5 @@
+//! Integration tests for scalar storage.
+
 use thaum::{
     Number, ScalarStorage, f32 as q32,
     f64::{Length, Temperature, kelvin, meter},

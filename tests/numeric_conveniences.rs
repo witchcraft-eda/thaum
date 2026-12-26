@@ -1,3 +1,5 @@
+//! Integration tests for numeric conveniences.
+
 macro_rules! numeric_suite {
     ($module:ident, $precision:ident, $scalar:ty) => {
         mod $module {

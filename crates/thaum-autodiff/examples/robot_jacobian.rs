@@ -1,3 +1,5 @@
+//! Example demonstrating `robot_jacobian`.
+
 use std::error::Error;
 use thaum::f64::*;
 use thaum::{QuantityFamily, quantity_space};

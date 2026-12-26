@@ -1,5 +1,7 @@
-#![cfg(feature = "autodiff")]
 //! A separate single-test process keeps the allocation counter out of other tests.
+
+#![cfg(feature = "autodiff")]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};

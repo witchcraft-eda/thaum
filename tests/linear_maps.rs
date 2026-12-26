@@ -1,3 +1,5 @@
+//! Integration tests for linear maps.
+
 #![cfg(feature = "model")]
 
 use thaum::f64::*;

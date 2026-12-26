@@ -1,3 +1,5 @@
+//! Integration tests for mesh and operators.
+
 use thaum_geometry::f64::*;
 use thaum_mesh::{
     BoundaryFace, BoundaryTag, Cell, CellKind, CellScalarField, Mesh, MeshError, NodalScalarField,

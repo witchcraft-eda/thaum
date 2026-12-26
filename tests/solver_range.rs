@@ -1,3 +1,5 @@
+//! Integration tests for solver range.
+
 #![cfg(feature = "linear")]
 
 macro_rules! suite {

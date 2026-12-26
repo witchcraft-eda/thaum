@@ -1,3 +1,5 @@
+//! Integration tests for series access.
+
 use thaum::f64::{Angle, Voltage, volt};
 use thaum_series::{PrefixedSeries, UnitSeries};
 

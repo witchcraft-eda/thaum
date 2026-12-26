@@ -1,10 +1,11 @@
-#![cfg(all(feature = "dense", feature = "sparse"))]
-
 //! M2/M3 integration tests:
 //! - General R×C matrix blocks in `LinearMapBuilder::block`
 //! - `Operator<Domain, Codomain>` for `LinearMap`, `DynamicMatrix`, `TypedCompressedMat`, and matrix-free PDE stencils
 //! - Display-unit invariance (`kOhm`/`mV`/`uA` vs `Ohm`/`V`/`A`)
 //! - `ScaleDescriptor` + `SolveReport` + `NormalizedDynamicLinOp` + Krylov (`Cg` / `Gmres`) + non-convergence diagnostics
+
+#![cfg(all(feature = "dense", feature = "sparse"))]
+
 use gemmstone::iterative::{Cg, Gmres, IterativeOptions, TerminationReason};
 use gemmstone::sparse::{IdentityPreconditioner, LuOptions};
 use thaum::{LinearMap, QuantitySpace};

@@ -1,3 +1,5 @@
+//! Integration tests for rotations.
+
 macro_rules! suite {
     ($module:ident, $scalar:ty, $tolerance:expr) => {
         mod $module {

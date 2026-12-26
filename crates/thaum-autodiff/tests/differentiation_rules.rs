@@ -1,3 +1,5 @@
+//! Integration tests for differentiation rules.
+
 use thaum::f64 as types;
 use thaum::{DifferentiationError as Error, QuantityFamily, quantity_space};
 use thaum_autodiff::{AbsoluteTemperature, CheckedBranch, Dual, RealFunctions, SquareRoot, Trig};

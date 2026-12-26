@@ -1,3 +1,5 @@
+//! Example demonstrating `heat_diffusion`.
+
 use std::error::Error;
 use thaum::assert_contains;
 use thaum::f64::*;

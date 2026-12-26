@@ -1,3 +1,5 @@
+//! Integration tests for f32 and scheduler.
+
 #![cfg(all(feature = "dense", feature = "sparse"))]
 
 use thaum_linalg::f32::*;

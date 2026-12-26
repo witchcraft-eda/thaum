@@ -1,3 +1,5 @@
+//! Integration tests for se3 kinematics and frame tree.
+
 use thaum::{Coordinate, Zero};
 use thaum_geometry::RotationError;
 use thaum_geometry::f64::*;

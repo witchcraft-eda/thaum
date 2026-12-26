@@ -1,3 +1,5 @@
+//! Example demonstrating `rlc_circuit`.
+
 use std::error::Error;
 use thaum::f64::*;
 use thaum::{linear_map, quantity_space};

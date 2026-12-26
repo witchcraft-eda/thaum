@@ -1,3 +1,5 @@
+//! Integration tests for core ergonomics.
+
 #![cfg(all(feature = "model", feature = "autodiff", feature = "serde"))]
 
 use thaum::differentiation::{AbsoluteTemperature, Dual, RealFunctions};

@@ -1,3 +1,5 @@
+//! Integration tests for norms.
+
 use thaum_arrays::f64::*;
 
 #[test]

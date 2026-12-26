@@ -1,3 +1,5 @@
+//! Example demonstrating `heated_tank`.
+
 use std::error::Error;
 use thaum::f64::*;
 

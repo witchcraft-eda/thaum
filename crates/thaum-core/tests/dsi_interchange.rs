@@ -1,3 +1,5 @@
+//! Integration tests for dsi interchange.
+
 #![cfg(feature = "d-si")]
 
 use thaum_core::dsi::{

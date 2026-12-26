@@ -1,3 +1,5 @@
+//! Integration tests for model primitives.
+
 use std::error::Error;
 
 use thaum_model::evaluation::{EvaluationError, NewtonOptions, StepError, Trial};

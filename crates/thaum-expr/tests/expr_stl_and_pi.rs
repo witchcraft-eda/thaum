@@ -1,3 +1,5 @@
+//! Integration tests for expr stl and pi.
+
 use std::collections::BTreeMap;
 
 use thaum::f64::*;

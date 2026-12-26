@@ -1,3 +1,5 @@
+//! Integration tests for rf semiconductor.
+
 use core::f64::consts::{SQRT_2, TAU};
 use thaum::f64::{
     Power, Voltage, ampere, farad, farad_per_width, femtofarad, femtofarad_per_micrometer,

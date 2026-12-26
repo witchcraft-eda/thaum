@@ -1,3 +1,5 @@
+//! Integration tests for roundtrip invariants.
+
 use thaum::f32 as q32;
 use thaum::f64::*;
 

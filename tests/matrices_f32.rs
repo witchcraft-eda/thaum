@@ -1,3 +1,5 @@
+//! Integration tests for matrices f32.
+
 #![cfg(feature = "linear")]
 
 use thaum::f32::*;

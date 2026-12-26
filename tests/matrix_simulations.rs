@@ -1,3 +1,5 @@
+//! Integration tests for matrix simulations.
+
 #![cfg(feature = "linear")]
 
 use thaum::f64::*;

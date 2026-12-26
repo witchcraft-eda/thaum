@@ -1,3 +1,5 @@
+//! Example demonstrating `satellite_orbit`.
+
 use std::error::Error;
 use thaum::f64::*;
 

@@ -1,3 +1,5 @@
+//! Integration tests for readings.
+
 use std::mem::{align_of, size_of, size_of_val};
 
 use thaum::{

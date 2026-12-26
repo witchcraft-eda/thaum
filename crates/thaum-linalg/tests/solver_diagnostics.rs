@@ -1,6 +1,7 @@
+//! Regression coverage for physical diagnostics and typed solver failures.
+
 #![cfg(all(feature = "dense", feature = "sparse"))]
 
-//! Regression coverage for physical diagnostics and typed solver failures.
 use gemmstone::iterative::{IterativeOptions, TerminationReason};
 use gemmstone::{Executor::Seq, sparse::*};
 use thaum::LinearMap;

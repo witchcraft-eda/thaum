@@ -23,8 +23,8 @@ std = ["alloc", "thaum/std", "thaum-geometry/std", "thiserror/std"]
 serde = ["alloc", "dep:serde", "thaum/serde", "thaum-geometry/serde"]
 
 [dependencies]
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "linear"] }
-thaum-geometry = { path = "../thaum-geometry", version = "0.1.0", default-features = false, features = ["alloc"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["alloc", "linear"] }
+thaum-geometry = { path = "../thaum-geometry", version = "0.2.0", default-features = false, features = ["alloc"] }
 thiserror = { workspace = true, default-features = false }
 serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 

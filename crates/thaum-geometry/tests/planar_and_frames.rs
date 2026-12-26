@@ -1,3 +1,5 @@
+//! Integration tests for planar and frames.
+
 use std::f64::consts::PI;
 
 use thaum::f64::*;

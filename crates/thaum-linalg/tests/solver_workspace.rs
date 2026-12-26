@@ -1,3 +1,5 @@
+//! Integration tests for solver workspace.
+
 #![cfg(feature = "sparse")]
 
 use gemmstone::iterative::IterativeOptions;

@@ -6,7 +6,7 @@ Values are stored in canonical SI units in `f64` or `f32` with compile-time dime
 
 ```toml
 [dependencies]
-thaum = "0.1"
+thaum = "0.2"
 ```
 
 ```rust
@@ -23,7 +23,7 @@ assert_eq!(format!("{:.2}", heat.display_si()), "4.95 mW");
 
 ## Features
 
-Only `std` is enabled by default to keep the dependency footprint small. Disable default features for `#![no_std]` support (adding `alloc` when needed), enable `full` for the core companion suite, or pick individual modules. Optional external-ecosystem and interchange bridges (`spectral` via `furrier`, `d-si`, `arrow`, `parquet`, `euclid`, `nalgebra`, and `serde`) are opt-in and not enabled by `full`.
+Only `std` is enabled by default to keep the dependency footprint small. Disable default features for `#![no_std]` support (adding `alloc` when needed), enable `full` for the complete first-party and interchange companion suite (including `d-si`, `arrow`, `parquet`, `spectral`, and `exact`), or pick individual modules. Optional external geometry/serialization adapters (`euclid`, `nalgebra`, `num-traits`, and `serde`) remain opt-in and are not enabled by `full`.
 
 | Feature | What it provides |
 | :--- | :--- |
@@ -48,7 +48,7 @@ Only `std` is enabled by default to keep the dependency footprint small. Disable
 | `simd` | Bulk unit and temperature conversions, scans, typed `axpy_into`, prefix sums, and compensated reductions/norms |
 | `tables` | Unit-aware curves (`Linear`, PCHIP, `Makima`, cubic splines, `ChebyshevCurve`) and rectilinear lookup maps with derivatives |
 | `uncertainty` | JCGM 100:2008 GUM correlated propagation, Welch–Satterthwaite confidence intervals, second-order curvature, and JCGM 101/102 GUM Supplement 1/2 adaptive & multivariate Monte Carlo (`std`) |
-| `full` | Core companion suite (`arrays`, `autodiff`, `expr`, `geometry`, `interval`, `linalg`, `materials`, `mesh`, `model`, `series`, `signals`, `simd`, `tables`, `uncertainty`) |
+| `full` | Complete companion and interchange suite (`arrays`, `arrow`, `autodiff`, `d-si`, `exact`, `expr`, `geometry`, `interval`, `linalg`, `materials`, `mesh`, `model`, `parquet`, `series`, `signals`, `simd`, `spectral`, `tables`, `uncertainty`) |
 | `d-si` | *(opt-in)* PTB/BIPM Digital SI (`D-SI` v2.2) JSON and XML interchange carrying value, unit, and GUM uncertainty (`no_std` + `alloc`) |
 | `arrow` | *(opt-in)* Typed Apache Arrow `RecordBatch` export/import with explicit unit metadata and LOD pyramid batches (`std`) |
 | `parquet` | *(opt-in)* Typed Apache Parquet dataset read/write with embedded LOD zoom pyramid metadata (`std`) |

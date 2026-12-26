@@ -1,3 +1,5 @@
+//! Integration tests for dataset and resampling.
+
 use thaum::f64::*;
 use thaum_series::{Dataset, EdgeDirection, PrefixedSeries, Trace, UnitSeries};
 use thaum_signals::{Dbm, Decibel, VoltageNoiseDensity, VoltagePsd};

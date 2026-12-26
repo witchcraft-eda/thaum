@@ -22,7 +22,7 @@ broomstick-core = { workspace = true, default-features = false }
 broomstick-differentiation = { workspace = true, default-features = false }
 broomstick-interpolation = { workspace = true, default-features = false }
 broomstick-sum = { workspace = true, default-features = false }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["alloc"] }
 serde = { workspace = true, default-features = false, features = ["derive", "alloc"], optional = true }
 
 [features]

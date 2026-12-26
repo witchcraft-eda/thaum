@@ -1,3 +1,5 @@
+//! Integration tests for tolerances.
+
 #[cfg(feature = "linear")]
 use thaum::assert_close;
 #[cfg(feature = "linear")]

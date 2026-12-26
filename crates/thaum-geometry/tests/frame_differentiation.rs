@@ -1,4 +1,7 @@
+//! Integration tests for frame differentiation.
+
 #![cfg(feature = "autodiff")]
+
 use thaum::{QuantityFamily, StateSpace, family, quantity_space};
 use thaum_autodiff::{Dual, SeededState};
 use thaum_autodiff::{finite_difference, linearize_state, try_linearize_state};

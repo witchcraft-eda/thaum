@@ -1,3 +1,5 @@
+//! Integration tests for runtime.
+
 use thaum::{RuntimeUnit, f64::*};
 
 #[test]

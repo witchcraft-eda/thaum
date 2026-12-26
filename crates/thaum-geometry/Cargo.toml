@@ -26,7 +26,7 @@ euclid = ["std", "dep:euclid"]
 nalgebra = ["std", "dep:nalgebra", "thaum/num-traits"]
 
 [dependencies]
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["model"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false, features = ["model"] }
 serde = { version = "1", default-features = false, optional = true, features = ["derive"] }
 euclid = { version = "0.22", optional = true, default-features = false }
 nalgebra = { version = "0.35", optional = true, default-features = false }

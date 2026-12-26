@@ -1,3 +1,5 @@
+//! Integration tests for lie group ad.
+
 #![cfg(feature = "autodiff")]
 
 use thaum::{

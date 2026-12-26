@@ -1,3 +1,5 @@
+//! Integration tests for coordinates.
+
 use thaum_model::{CoordinateCountError, SpaceValue};
 
 #[test]

@@ -1,3 +1,5 @@
+//! Integration tests for number serde.
+
 #[cfg(feature = "serde")]
 #[test]
 fn numbers_serialize_as_numbers_without_silently_encoding_nonfinite_values() {

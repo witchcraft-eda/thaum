@@ -1,3 +1,5 @@
+//! Integration tests for codata si audit.
+
 use thaum::{ConstantKind, ConstantMetadata, Coordinate, LocalValue, UncertainValue};
 
 const SI_2019_SOURCE: &str = "https://www.bipm.org/en/measurement-units";

@@ -1,3 +1,5 @@
+//! Integration tests for source kinds.
+
 use thaum::f64::*;
 use thaum_uncertainty::{UncertaintyError, UncertaintyModel};
 

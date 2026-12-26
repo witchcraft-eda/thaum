@@ -1,3 +1,5 @@
+//! Integration tests for makima chebyshev batch.
+
 use core::f64::consts::TAU;
 
 #[cfg(feature = "autodiff")]

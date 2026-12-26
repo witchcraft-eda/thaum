@@ -1,3 +1,5 @@
+//! Integration tests for arithmetic.
+
 macro_rules! arithmetic_suite {
     ($module:ident, $precision:ident, $scalar:ty) => {
         mod $module {

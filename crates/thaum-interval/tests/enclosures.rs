@@ -1,3 +1,5 @@
+//! Integration tests for enclosures.
+
 use thaum_interval::{BoundsCheck, CertifiedUnit, Enclosure, EnclosureError};
 
 macro_rules! precision_tests {

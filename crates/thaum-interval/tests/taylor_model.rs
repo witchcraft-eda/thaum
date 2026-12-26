@@ -1,3 +1,5 @@
+//! Integration tests for taylor model.
+
 use thaum::f64::*;
 use thaum_interval::{
     Enclosure, EnclosureError, Interval, MultiTaylorDomain, MultiTaylorModel, TypedTaylorModel,

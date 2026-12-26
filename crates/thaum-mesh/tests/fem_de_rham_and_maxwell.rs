@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+//! Integration tests for fem de rham and maxwell.
+
 use core::f64::consts::PI;
 
 use thaum::f64::*;

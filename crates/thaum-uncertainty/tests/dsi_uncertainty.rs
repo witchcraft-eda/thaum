@@ -1,3 +1,5 @@
+//! Integration tests for dsi uncertainty.
+
 #![cfg(feature = "d-si")]
 
 use thaum::f64::{Resistance, Voltage, ampere, kiloohm, ohm, volt};

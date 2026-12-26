@@ -1,3 +1,5 @@
+//! Integration tests for norms and scans.
+
 use thaum::ShapeError;
 use thaum_simd::{axpy_into, clamp_into, max_abs, norm_l2, prefix_sum_into, sum_abs};
 

@@ -1,3 +1,5 @@
+//! Integration tests for typed aggregates.
+
 use thaum::f64::*;
 use thaum_series::{PrefixedSeries, SeriesError};
 

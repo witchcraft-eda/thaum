@@ -1,5 +1,7 @@
-#![cfg(feature = "autodiff")]
 //! Fixed operands and differentiated operands share the same geometry API.
+
+#![cfg(feature = "autodiff")]
+
 use thaum::QuantityFamily;
 use thaum_geometry::f64::*;
 

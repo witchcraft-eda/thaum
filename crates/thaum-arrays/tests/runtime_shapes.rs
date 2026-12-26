@@ -1,3 +1,5 @@
+//! Integration tests for runtime shapes.
+
 use thaum::LayoutError;
 use thaum::ShapeError;
 use thaum_arrays::{

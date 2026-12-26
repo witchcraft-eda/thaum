@@ -1,3 +1,5 @@
+//! Integration tests for enclosure batches.
+
 use thaum::ShapeError;
 use thaum::Zero;
 use thaum_arrays::{MatrixView, MatrixViewMut, QuantityMatrixViewExt, VectorView, VectorViewMut};

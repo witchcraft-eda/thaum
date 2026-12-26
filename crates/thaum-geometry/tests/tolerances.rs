@@ -1,3 +1,5 @@
+//! Integration tests for tolerances.
+
 macro_rules! frame_tolerances {
     ($precision:ident) => {
         mod $precision {

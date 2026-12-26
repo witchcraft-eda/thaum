@@ -1,3 +1,5 @@
+//! Integration tests for uncertainty propagation.
+
 use thaum::f64::*;
 use thaum_uncertainty::{Uncertain, UncertaintyError, UncertaintyModel};
 

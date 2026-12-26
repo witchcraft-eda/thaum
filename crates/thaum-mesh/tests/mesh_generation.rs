@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+//! Integration tests for mesh generation.
+
 use thaum::f64::*;
 use thaum::{Coordinate, Vector};
 use thaum_geometry::f64::*;

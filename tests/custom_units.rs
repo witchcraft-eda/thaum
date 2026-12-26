@@ -1,6 +1,9 @@
+//! Integration tests for user-defined custom units via `define_unit!`.
+
 use thaum::{Catalog, define_unit, f64::*};
 
 define_unit! {
+    /// One full crankshaft revolution (`360°`).
     pub crank_revolution as CrankRevolution: Angle {
         symbol: "rev_crank",
         scale: 360.0 * degree,

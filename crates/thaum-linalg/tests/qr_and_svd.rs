@@ -1,3 +1,5 @@
+//! Integration tests for qr and svd.
+
 #![cfg(feature = "dense")]
 
 use thaum_linalg::{DynamicLeastSquares, DynamicQr, DynamicSvd, SolveError};

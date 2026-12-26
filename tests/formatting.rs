@@ -1,3 +1,5 @@
+//! Integration tests for formatting.
+
 use thaum::f64::*;
 use thaum::format::{display_si, try_roundtrip_value};
 use thaum::{format_ascii_prefixed, format_si};

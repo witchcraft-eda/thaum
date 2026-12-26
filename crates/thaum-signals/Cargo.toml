@@ -26,7 +26,7 @@ serde = ["alloc", "dep:serde", "thaum/serde"]
 [dependencies]
 broomstick-core = { workspace = true, default-features = false }
 thiserror = { workspace = true, default-features = false }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.0", default-features = false }
 serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
 
 [dev-dependencies]

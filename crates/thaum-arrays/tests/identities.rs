@@ -1,3 +1,5 @@
+//! Integration tests for identities.
+
 use thaum::{Coordinate, One, QuantityFamily, RealScalar, Zero};
 use thaum_autodiff::Dual;
 

@@ -1,3 +1,5 @@
+//! Integration tests for gum supplements.
+
 use std::f64::consts::SQRT_2;
 
 use thaum::f64::*;

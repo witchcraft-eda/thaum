@@ -1,3 +1,5 @@
+//! Integration tests for numbers.
+
 use thaum::f64 as types;
 use thaum::{DifferentiationError, QuantityFamily, quantity_space};
 use thaum_autodiff::{CheckedBranch, Dual, RealFunctions, Trig, linearize};

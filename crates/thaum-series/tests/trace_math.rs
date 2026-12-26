@@ -1,3 +1,5 @@
+//! Integration tests for trace math.
+
 use thaum::f64::*;
 use thaum_series::{SeriesError, Trace};
 

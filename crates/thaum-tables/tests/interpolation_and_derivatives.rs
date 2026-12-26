@@ -1,3 +1,5 @@
+//! Integration tests for interpolation and derivatives.
+
 use thaum::f64::*;
 use thaum_tables::*;
 

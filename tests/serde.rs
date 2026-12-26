@@ -1,3 +1,5 @@
+//! Integration tests for serde.
+
 #![cfg(feature = "serde")]
 
 #[test]

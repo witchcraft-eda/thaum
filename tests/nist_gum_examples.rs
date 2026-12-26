@@ -1,4 +1,3 @@
-#![cfg(feature = "uncertainty")]
 //! Official NIST / JCGM 100:2008 (GUM) Annex H conformance suite.
 //!
 //! Reproduces all four canonical worked examples from JCGM 100:2008 Annex H using
@@ -18,6 +17,8 @@
 //!    background subtraction, exponential decay correction `exp(λt)`, Type-A / Poisson
 //!    variance propagation, Welch–Satterthwaite `ν_eff`, variance budget attribution,
 //!    and nominal `Activity` vs. `Frequency` kind preservation).
+
+#![cfg(feature = "uncertainty")]
 
 use std::any::TypeId;
 use std::f64::consts::{LN_2, SQRT_2};

@@ -1,3 +1,5 @@
+//! Integration tests for complex and ops.
+
 use thaum::assert_close;
 use thaum::f64::*;
 use thaum_arrays::f64::{

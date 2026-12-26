@@ -1,3 +1,5 @@
+//! Integration tests for spatial simulations.
+
 #![cfg(feature = "linear")]
 
 use thaum::f64::imperial::foot;

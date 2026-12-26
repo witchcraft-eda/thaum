@@ -1,3 +1,5 @@
+//! Example demonstrating `driven_pendulum`.
+
 use std::error::Error;
 use thaum::f64::imperial::inch;
 use thaum::f64::*;

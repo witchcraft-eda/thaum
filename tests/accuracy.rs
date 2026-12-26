@@ -1,3 +1,5 @@
+//! Integration tests for accuracy.
+
 use thaum::accumulation::*;
 use thaum::f64::*;
 #[cfg(feature = "model")]

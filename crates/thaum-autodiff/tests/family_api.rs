@@ -1,3 +1,5 @@
+//! Integration tests for family api.
+
 use thaum_autodiff::{
     DifferentiationError, Dual, LinearizationError, PerSecond, SeededSpace, directional_derivative,
     finite_difference, linearize, time_derivative, try_linearize,

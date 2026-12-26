@@ -1,3 +1,5 @@
+//! Integration tests for spectral and lod.
+
 use thaum::f64::*;
 use thaum_series::{Trace, TraceError, align_traces};
 
