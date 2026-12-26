@@ -49,3 +49,7 @@ pub use thaum_tables as tables;
 #[cfg(feature = "uncertainty")]
 #[doc(inline)]
 pub use thaum_uncertainty as uncertainty;
+
+#[cfg(all(doctest, feature = "full", feature = "spectral"))]
+#[doc = include_str!("../tests/compile_fail/safety_matrix.md")]
+mod compile_fail_matrix {}
