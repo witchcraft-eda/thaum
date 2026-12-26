@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification matrix for the 15-crate `thaum` ecosystem.
+"""Verification matrix for the 17-crate `thaum` ecosystem.
 
 Checks:
   0. Workspace-scoped `cargo fmt --check` (never touches sibling path deps).
@@ -30,9 +30,11 @@ ALL_THAUM_CRATES = [
     "thaum-macros",
     "thaum-arrays",
     "thaum-autodiff",
+    "thaum-expr",
     "thaum-geometry",
     "thaum-interval",
     "thaum-linalg",
+    "thaum-materials",
     "thaum-mesh",
     "thaum-tables",
     "thaum-series",
@@ -61,8 +63,12 @@ NO_STD_CHECKS = [
     ("thaum-simd", ["--no-default-features", "--features", "alloc,dot,views"]),
     ("thaum-arrays", ["--no-default-features", "--features", "alloc"]),
     ("thaum-autodiff", ["--no-default-features", "--features", "alloc"]),
+    ("thaum-expr", ["--no-default-features"]),
+    ("thaum-expr", ["--no-default-features", "--features", "alloc,serde"]),
     ("thaum-geometry", ["--no-default-features"]),
     ("thaum-geometry", ["--no-default-features", "--features", "alloc,autodiff,serde"]),
+    ("thaum-materials", ["--no-default-features"]),
+    ("thaum-materials", ["--no-default-features", "--features", "alloc,serde"]),
     ("thaum-mesh", ["--no-default-features", "--features", "alloc"]),
     ("thaum-mesh", ["--no-default-features", "--features", "alloc,serde"]),
     ("thaum-series", ["--no-default-features", "--features", "alloc"]),
@@ -70,13 +76,13 @@ NO_STD_CHECKS = [
     ("thaum-interval", ["--no-default-features", "--features", "alloc"]),
     ("thaum", ["--no-default-features"]),
     ("thaum", ["--no-default-features", "--features", "alloc"]),
-    ("thaum", ["--no-default-features", "--features", "signals,simd,geometry"]),
+    ("thaum", ["--no-default-features", "--features", "signals,simd,geometry,materials"]),
     (
         "thaum",
         [
             "--no-default-features",
             "--features",
-            "alloc,signals,simd,geometry,mesh,arrays,tables,series,autodiff,interval",
+            "alloc,signals,simd,geometry,materials,mesh,expr,arrays,tables,series,autodiff,interval",
         ],
     ),
     ("thaum", ["--no-default-features", "--features", "std"]),
@@ -91,6 +97,7 @@ UMBRELLA_FEATURES = [
     "num-traits",
     "arrays",
     "autodiff",
+    "expr",
     "geometry",
     "euclid",
     "nalgebra",
@@ -98,6 +105,7 @@ UMBRELLA_FEATURES = [
     "linalg-dense",
     "linalg-sparse",
     "linalg",
+    "materials",
     "mesh",
     "tables",
     "series",
@@ -111,8 +119,8 @@ UMBRELLA_FEATURES = [
 ]
 
 INTERNAL_CRATE_RE = re.compile(
-    r"\b(?:use|extern\s+crate)\s+thaum_(?:core|model|macros|arrays|autodiff|"
-    r"geometry|interval|linalg|mesh|tables|series|signals|simd|uncertainty)\b"
+    r"\b(?:use|extern\s+crate)\s+thaum_(?:core|model|macros|arrays|autodiff|expr|"
+    r"geometry|interval|linalg|materials|mesh|tables|series|signals|simd|uncertainty)\b"
 )
 
 

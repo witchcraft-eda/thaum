@@ -1,0 +1,31 @@
+[package]
+name = "thaum-materials"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Typed temperature- and frequency-dependent foundry conductor, causal dielectric, and semiconductor material laws"
+categories = ["science", "mathematics", "no-std"]
+keywords = ["materials", "physics", "rf", "semiconductor", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "thiserror/std"]
+serde = ["alloc", "dep:serde", "thaum/serde"]
+
+[dependencies]
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["linear"] }
+thiserror = { workspace = true, default-features = false }
+serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,32 @@
+[package]
+name = "thaum-expr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Compiled dimensional expressions, symbolic differentiation, Signal Temporal Logic robustness, and Buckingham Pi analysis"
+categories = ["science", "mathematics", "no-std"]
+keywords = ["expressions", "units", "symbolic", "stl", "buckingham-pi"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+alloc = ["thaum/alloc"]
+std = ["alloc", "thaum/std", "thiserror/std"]
+serde = ["alloc", "dep:serde", "thaum/serde"]
+
+[dependencies]
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc"] }
+thiserror = { workspace = true, default-features = false }
+serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+thaum-autodiff = { path = "../thaum-autodiff", version = "0.1.0", default-features = false, features = ["alloc"] }
+serde_json.workspace = true

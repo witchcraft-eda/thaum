@@ -14,6 +14,10 @@ pub use thaum_arrays as arrays;
 #[doc(inline)]
 pub use thaum_autodiff as autodiff;
 
+#[cfg(feature = "expr")]
+#[doc(inline)]
+pub use thaum_expr as expr;
+
 #[cfg(feature = "geometry")]
 #[doc(inline)]
 pub use thaum_geometry as geometry;
@@ -25,6 +29,10 @@ pub use thaum_interval as interval;
 #[cfg(any(feature = "linalg-dense", feature = "linalg-sparse"))]
 #[doc(inline)]
 pub use thaum_linalg as linalg;
+
+#[cfg(feature = "materials")]
+#[doc(inline)]
+pub use thaum_materials as materials;
 
 #[cfg(feature = "mesh")]
 #[doc(inline)]
