@@ -1301,8 +1301,23 @@ fn select_nice_step(min: f64, max: f64, target_major_ticks: usize) -> DecimalSte
     const MANTISSAS: &[(u8, u8)] = &[(1, 5), (2, 2), (5, 5)];
 
     let span = max - min;
-    let raw_step = span / (target_major_ticks.saturating_sub(1).max(1) as f64);
-    let base_exp = Float::floor(Elementary::log10(raw_step)) as i32;
+    let raw_step = if span.is_finite() && span > 0.0 {
+        span / (target_major_ticks.saturating_sub(1).max(1) as f64)
+    } else {
+        let half_span = 0.5 * max - 0.5 * min;
+        let denom = target_major_ticks.saturating_sub(1).max(1) as f64;
+        (half_span / denom) * 2.0
+    };
+    let log_step = if raw_step.is_finite() && raw_step > 0.0 {
+        Elementary::log10(raw_step)
+    } else {
+        0.0
+    };
+    let base_exp = if log_step.is_finite() {
+        (Float::floor(log_step) as i32).clamp(-308, 308)
+    } else {
+        0
+    };
 
     let mut best: Option<((usize, bool, u8, usize), DecimalStep)> = None;
 

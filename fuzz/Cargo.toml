@@ -1,0 +1,42 @@
+[workspace]
+
+[package]
+name = "thaum-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+thaum = { path = "..", features = ["full", "d-si", "serde"] }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "spice_dialect"
+path = "fuzz_targets/spice_dialect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ucum_parser"
+path = "fuzz_targets/ucum_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dsi_parser"
+path = "fuzz_targets/dsi_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbu_parser"
+path = "fuzz_targets/dbu_parser.rs"
+test = false
+doc = false
+bench = false

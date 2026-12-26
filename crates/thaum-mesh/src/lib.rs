@@ -19,6 +19,10 @@
 //! - **3D staggered Yee-grid operators** (`grad_staggered`, `curl_staggered`, `div_staggered` on
 //!   [`StructuredGrid3D`]) operating on [`NodalScalarField`], [`StaggeredEdgeField`],
 //!   [`StaggeredFaceField`], and [`CellScalarField`].
+//! - **2.5D-to-3D layer-stack extrusion** ([`extrude`], [`Polygon2D`],
+//!   [`extrude_polygon_to_tetrahedra`], [`extrude_rectilinear_stack`], and
+//!   [`check_watertight_surface`]) building watertight, conforming, positively oriented 3D
+//!   tetrahedral meshes from polygonal mask layers and multi-layer PDK stacks.
 //!
 //! # Quick start
 //!
@@ -203,9 +207,15 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod extrude;
 mod mesh;
 mod operators;
 
+pub use extrude::{
+    BoundaryTopologyReport, LayerExtrusionSpec, Polygon2D, RectMaskBox, StackLayerSpec,
+    check_watertight_surface, extrude_polygon_to_tetrahedra, extrude_rectilinear_stack,
+    triangulate_polygon_2d,
+};
 pub use mesh::{
     BoundaryFace, BoundaryTag, BoundaryVertices, Cell, CellKind, CellVertices, Mesh, MeshError,
     RegionId, StructuredGrid1D, StructuredGrid2D, StructuredGrid3D,

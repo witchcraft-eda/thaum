@@ -226,6 +226,7 @@ mod catalog;
 #[cfg(feature = "linear")]
 mod complex;
 mod constants;
+pub mod dbu;
 #[cfg(feature = "model")]
 pub mod differentiation;
 mod dimension;
@@ -320,6 +321,10 @@ pub use axis::{
     split_wrapped_phase_segments, unwrap_phase_deg, unwrap_phase_rad,
 };
 pub use constants::{ConstantKind, ConstantMetadata};
+pub use dbu::{
+    DbuArea, DbuBox, DbuCoord, DbuError, DbuLength, polygon_area_exact,
+    polygon_signed_double_area_exact,
+};
 #[cfg(feature = "d-si")]
 pub use dsi::{
     DsiCoverageInterval, DsiDistribution, DsiError, DsiExpandedUncertainty, DsiReal, DsiRealDyn,

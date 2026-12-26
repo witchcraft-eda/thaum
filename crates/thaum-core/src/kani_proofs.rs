@@ -5,13 +5,14 @@
 
 #[cfg(feature = "alloc")]
 use crate::DynQuantity;
+use crate::dbu::{DbuBox, DbuCoord, DbuError, DbuLength, DbuScale};
 #[cfg(feature = "alloc")]
 use crate::dimension::Dimension;
 use crate::f64::{
     AbsolutePressure, Pressure, PressureDifference, Temperature, TemperatureDifference,
 };
 use crate::unit::pow10_exact;
-use crate::{Coordinate, Magnitude, SiPrefix};
+use crate::{Coordinate, Magnitude, Rounding, SiPrefix};
 
 #[cfg(feature = "alloc")]
 fn symbolic_bounded_dimension() -> Dimension {
@@ -240,5 +241,150 @@ fn dyn_quantity_dimension_safety() {
         assert_eq!(sum.si(), lhs_si + rhs_si);
     } else {
         assert!(sum_result.is_err());
+    }
+}
+
+/// Prove zero-drift `DbuLength <-> f64::Length` round-trips, exact `NANOMETER <-> PICOMETER`
+/// rescaling identity, and non-wrapping checked integer arithmetic across the full `i64` domain
+/// (including `i64::MIN` and `i64::MAX` boundaries).
+#[kani::proof]
+fn dbu_length_roundtrip_and_checked_arithmetic() {
+    let scale = DbuScale::NANOMETER;
+
+    let ticks: i64 = kani::any();
+
+    kani::assume((-1_000_000_000..=1_000_000_000).contains(&ticks));
+
+    let len = DbuLength::new(ticks, scale);
+
+    assert_eq!(
+        DbuLength::from_length_rounded(len.to_length(), scale, Rounding::Nearest),
+        Ok(len)
+    );
+
+    let in_pm = len
+        .rescale_exact(DbuScale::PICOMETER)
+        .expect("bounded nm ticks must rescale losslessly to pm");
+
+    assert_eq!(in_pm.ticks(), ticks * 1_000);
+    assert_eq!(in_pm.rescale_exact(DbuScale::NANOMETER), Ok(len));
+
+    let a_ticks: i64 = kani::any();
+    let b_ticks: i64 = kani::any();
+
+    let a = DbuLength::new(a_ticks, scale);
+    let b = DbuLength::new(b_ticks, scale);
+
+    let exact_sum = i128::from(a_ticks) + i128::from(b_ticks);
+
+    match a.checked_add(b) {
+        Ok(sum) => assert_eq!(i128::from(sum.ticks()), exact_sum),
+        Err(DbuError::Overflow) => assert!(i64::try_from(exact_sum).is_err()),
+        Err(_) => panic!("same-scale checked_add can only fail with Overflow"),
+    }
+
+    let exact_diff = i128::from(a_ticks) - i128::from(b_ticks);
+
+    match a.checked_sub(b) {
+        Ok(diff) => assert_eq!(i128::from(diff.ticks()), exact_diff),
+        Err(DbuError::Overflow) => assert!(i64::try_from(exact_diff).is_err()),
+        Err(_) => panic!("same-scale checked_sub can only fail with Overflow"),
+    }
+
+    let exact_neg = -i128::from(a_ticks);
+
+    match a.checked_neg() {
+        Ok(neg) => assert_eq!(i128::from(neg.ticks()), exact_neg),
+        Err(DbuError::Overflow) => assert_eq!(a_ticks, i64::MIN),
+        Err(_) => panic!("checked_neg can only fail with Overflow"),
+    }
+
+    let min_len = DbuLength::new(i64::MIN, scale);
+    let max_len = DbuLength::new(i64::MAX, scale);
+    let one = DbuLength::new(1, scale);
+
+    assert_eq!(max_len.checked_add(one), Err(DbuError::Overflow));
+    assert_eq!(min_len.checked_sub(one), Err(DbuError::Overflow));
+    assert_eq!(min_len.checked_neg(), Err(DbuError::Overflow));
+    assert_eq!(min_len.checked_abs(), Err(DbuError::Overflow));
+    assert_eq!(
+        max_len.rescale_exact(DbuScale::PICOMETER),
+        Err(DbuError::Overflow)
+    );
+
+    let max_area = max_len
+        .checked_area(max_len)
+        .expect("i64::MAX * i64::MAX must fit in i128 DbuArea");
+
+    assert_eq!(
+        max_area.ticks_sq(),
+        i128::from(i64::MAX) * i128::from(i64::MAX)
+    );
+}
+
+/// Prove exact `i128` `orient2d_exact` antisymmetry and degeneracy for bounded `DbuCoord` triples,
+/// plus `DbuBox` corner containment, non-negative dimensions, and `DbuArea` consistency.
+#[kani::proof]
+fn dbu_orient2d_antisymmetry_and_box_invariants() {
+    const BOUND: i64 = 1_000_000_000_000;
+
+    let scale = DbuScale::NANOMETER;
+
+    let ax: i64 = kani::any();
+    let ay: i64 = kani::any();
+    let bx: i64 = kani::any();
+    let by: i64 = kani::any();
+    let cx: i64 = kani::any();
+    let cy: i64 = kani::any();
+
+    kani::assume((-BOUND..=BOUND).contains(&ax));
+    kani::assume((-BOUND..=BOUND).contains(&ay));
+    kani::assume((-BOUND..=BOUND).contains(&bx));
+    kani::assume((-BOUND..=BOUND).contains(&by));
+    kani::assume((-BOUND..=BOUND).contains(&cx));
+    kani::assume((-BOUND..=BOUND).contains(&cy));
+
+    let a = DbuCoord::new(ax, ay, scale);
+    let b = DbuCoord::new(bx, by, scale);
+    let c = DbuCoord::new(cx, cy, scale);
+
+    let o_abc = DbuCoord::orient2d_exact(a, b, c)
+        .expect("bounded coordinates cannot overflow i128 orient2d");
+    let o_acb = DbuCoord::orient2d_exact(a, c, b)
+        .expect("bounded coordinates cannot overflow i128 orient2d");
+    let o_abb = DbuCoord::orient2d_exact(a, b, b).expect("degenerate orient2d cannot overflow");
+
+    assert_eq!(o_abc, -o_acb);
+    assert_eq!(o_abb, 0);
+
+    let min_x = ax.min(bx);
+    let max_x = ax.max(bx);
+    let min_y = ay.min(by);
+    let max_y = ay.max(by);
+
+    let min_pt = DbuCoord::new(min_x, min_y, scale);
+    let max_pt = DbuCoord::new(max_x, max_y, scale);
+
+    let bbox = DbuBox::new(min_pt, max_pt).expect("ordered corners form a valid DbuBox");
+
+    assert_eq!(bbox.contains(min_pt), Ok(true));
+    assert_eq!(bbox.contains(max_pt), Ok(true));
+    assert_eq!(bbox.contains(a), Ok(true));
+    assert_eq!(bbox.contains(b), Ok(true));
+
+    let w = bbox.width().expect("bounded box width fits in i64");
+    let h = bbox.height().expect("bounded box height fits in i64");
+    let area = bbox.area().expect("bounded box area fits in i128");
+
+    assert!(w.ticks() >= 0);
+    assert!(h.ticks() >= 0);
+    assert_eq!(w.checked_area(h), Ok(area));
+    assert!(area.ticks_sq() >= 0);
+
+    if min_x < max_x {
+        assert_eq!(
+            DbuBox::from_coords(max_x, min_y, min_x, max_y, scale),
+            Err(DbuError::InvalidBounds)
+        );
     }
 }
