@@ -182,126 +182,230 @@ pub struct WaveformPyramid<X, Y> {
     fanout: usize,
 }
 
-/// Scan a contiguous level-0 value chunk with 4-way unrolled branchless min/max lanes (enabling
-/// NEON `fmin`/`fmax` and AVX-512 `vminpd`/`vmaxpd` auto-vectorization without touching `axis`),
-/// then locate the exact earliest index achieving each extremum in L1 cache.
+/// Returns `+0.0` for every finite `f64` and `NaN` for `±Inf` or `NaN` using a single FP
+/// `fsub` instruction so finiteness checks stay in SIMD vector registers without branches.
+#[inline(always)]
+#[allow(clippy::eq_op)]
+fn finite_zero(x: f64) -> f64 {
+    x - x
+}
+
+/// Pinpoint the earliest index inside `slice` whose `sample_value()` equals `target`.
 #[inline]
-fn chunk_extrema_indices<Y: SampleValue>(chunk: &[Y]) -> (usize, usize) {
+fn find_first_equal<Y: SampleValue>(slice: &[Y], target: f64) -> usize {
+    for (idx, item) in slice.iter().enumerate() {
+        if item.sample_value() == target {
+            return idx;
+        }
+    }
+
+    0
+}
+
+/// Scan a contiguous level-0 value chunk with 4-way NEON-vectorizable `fminnm`/`fmaxnm`
+/// over 16-sample (128-byte cache-line) tiles, tracking only the earliest winning tile for
+/// `min` and `max` and pinpointing exact earliest indices inside a single 16-sample tile.
+///
+/// When `CHECK_FINITE` is `true`, simultaneously checks every element for `NaN`/`±Inf` in the
+/// same pass (zero extra memory pass over `values`), returning `None` if any sample is non-finite.
+#[inline]
+fn chunk_extrema_indices<Y: SampleValue, const CHECK_FINITE: bool>(
+    chunk: &[Y],
+) -> Option<(usize, usize)> {
     let len = chunk.len();
     let v0 = chunk[0].sample_value();
 
     if len == 1 {
-        return (0, 0);
+        if CHECK_FINITE && !v0.is_finite() {
+            return None;
+        }
+
+        return Some((0, 0));
     }
 
-    let mut min0 = v0;
-    let mut min1 = v0;
-    let mut min2 = v0;
-    let mut min3 = v0;
+    if len < 16 {
+        let mut min_v = v0;
+        let mut max_v = v0;
+        let mut min_rel = 0_usize;
+        let mut max_rel = 0_usize;
+        let mut all_finite = !CHECK_FINITE || v0.is_finite();
 
-    let mut max0 = v0;
-    let mut max1 = v0;
-    let mut max2 = v0;
-    let mut max3 = v0;
+        for (idx, item) in chunk.iter().enumerate().skip(1) {
+            let v = item.sample_value();
 
-    let (chunks4, rem) = chunk.as_chunks::<4>();
+            if CHECK_FINITE {
+                all_finite &= v.is_finite();
+            }
 
-    for quad in chunks4 {
-        let a = quad[0].sample_value();
-        let b = quad[1].sample_value();
-        let c = quad[2].sample_value();
-        let d = quad[3].sample_value();
+            if v < min_v {
+                min_v = v;
+                min_rel = idx;
+            }
 
-        if a < min0 {
-            min0 = a;
-        }
-        if b < min1 {
-            min1 = b;
-        }
-        if c < min2 {
-            min2 = c;
-        }
-        if d < min3 {
-            min3 = d;
+            if v > max_v {
+                max_v = v;
+                max_rel = idx;
+            }
         }
 
-        if a > max0 {
-            max0 = a;
+        if CHECK_FINITE && !all_finite {
+            return None;
         }
-        if b > max1 {
-            max1 = b;
+
+        return Some((min_rel, max_rel));
+    }
+
+    let mut best_min = f64::INFINITY;
+    let mut best_max = f64::NEG_INFINITY;
+    let mut min_tile = 0_usize;
+    let mut max_tile = 0_usize;
+    let mut finite_acc = [0.0_f64; 4];
+
+    let (tiles, rem) = chunk.as_chunks::<16>();
+
+    for (tile_idx, tile) in tiles.iter().enumerate() {
+        let mut lo = [
+            tile[0].sample_value(),
+            tile[1].sample_value(),
+            tile[2].sample_value(),
+            tile[3].sample_value(),
+        ];
+        let mut hi = lo;
+
+        if CHECK_FINITE {
+            for k in 0..4 {
+                finite_acc[k] += finite_zero(lo[k]);
+            }
         }
-        if c > max2 {
-            max2 = c;
+
+        for row in 1..4 {
+            let base = row * 4;
+            let v = [
+                tile[base].sample_value(),
+                tile[base + 1].sample_value(),
+                tile[base + 2].sample_value(),
+                tile[base + 3].sample_value(),
+            ];
+
+            for k in 0..4 {
+                lo[k] = lo[k].min(v[k]);
+                hi[k] = hi[k].max(v[k]);
+            }
+
+            if CHECK_FINITE {
+                for k in 0..4 {
+                    finite_acc[k] += finite_zero(v[k]);
+                }
+            }
         }
-        if d > max3 {
-            max3 = d;
+
+        let tile_min = lo[0].min(lo[1]).min(lo[2].min(lo[3]));
+        let tile_max = hi[0].max(hi[1]).max(hi[2].max(hi[3]));
+        let tile_start = tile_idx * 16;
+
+        if tile_min < best_min {
+            best_min = tile_min;
+            min_tile = tile_start;
+        }
+
+        if tile_max > best_max {
+            best_max = tile_max;
+            max_tile = tile_start;
         }
     }
 
-    let mut min_v = if min0 < min1 { min0 } else { min1 };
-    let min23 = if min2 < min3 { min2 } else { min3 };
-    if min23 < min_v {
-        min_v = min23;
+    if CHECK_FINITE && (finite_acc[0] + finite_acc[1] + finite_acc[2] + finite_acc[3]) != 0.0 {
+        return None;
     }
 
-    let mut max_v = if max0 > max1 { max0 } else { max1 };
-    let max23 = if max2 > max3 { max2 } else { max3 };
-    if max23 > max_v {
-        max_v = max23;
+    let mut min_rel = min_tile + find_first_equal(&chunk[min_tile..min_tile + 16], best_min);
+    let mut max_rel = max_tile + find_first_equal(&chunk[max_tile..max_tile + 16], best_max);
+
+    if !rem.is_empty() {
+        let rem_base = tiles.len() * 16;
+
+        for (j, item) in rem.iter().enumerate() {
+            let v = item.sample_value();
+
+            if CHECK_FINITE && !v.is_finite() {
+                return None;
+            }
+
+            if v < best_min {
+                best_min = v;
+                min_rel = rem_base + j;
+            }
+
+            if v > best_max {
+                best_max = v;
+                max_rel = rem_base + j;
+            }
+        }
+    }
+
+    Some((min_rel, max_rel))
+}
+
+/// Fast branchless SIMD-vectorizable validation of `axis` (len >= 2, matching lengths, finite
+/// endpoints and span, strictly increasing everywhere). On any failure, callers fall back to
+/// [`Trace::from_slices`] so the exact [`TraceError`] variant and index are preserved verbatim.
+#[inline]
+fn fast_axis_valid<X: SampleValue, Y: SampleValue>(axis: &[X], values: &[Y]) -> bool {
+    let n = axis.len();
+    if n < 2 || n != values.len() {
+        return false;
+    }
+
+    let first = axis[0].sample_value();
+    let last = axis[n - 1].sample_value();
+    if !first.is_finite() || !last.is_finite() || !(last - first).is_finite() {
+        return false;
+    }
+
+    let mut ok = true;
+    let mut prev = first;
+    let (blocks, rem) = axis[1..].as_chunks::<8>();
+
+    for b in blocks {
+        let a0 = b[0].sample_value();
+        let a1 = b[1].sample_value();
+        let a2 = b[2].sample_value();
+        let a3 = b[3].sample_value();
+        let a4 = b[4].sample_value();
+        let a5 = b[5].sample_value();
+        let a6 = b[6].sample_value();
+        let a7 = b[7].sample_value();
+
+        ok &= (prev < a0)
+            & (a0 < a1)
+            & (a1 < a2)
+            & (a2 < a3)
+            & (a3 < a4)
+            & (a4 < a5)
+            & (a5 < a6)
+            & (a6 < a7);
+        prev = a7;
     }
 
     for item in rem {
         let v = item.sample_value();
-
-        if v < min_v {
-            min_v = v;
-        }
-        if v > max_v {
-            max_v = v;
-        }
+        ok &= prev < v;
+        prev = v;
     }
 
-    let mut min_rel = 0_usize;
-    let mut max_rel = 0_usize;
-    let mut found_min = false;
-    let mut found_max = false;
-
-    for (idx, item) in chunk.iter().enumerate() {
-        let v = item.sample_value();
-
-        if !found_min && v == min_v {
-            min_rel = idx;
-            found_min = true;
-
-            if found_max {
-                break;
-            }
-        }
-
-        if !found_max && v == max_v {
-            max_rel = idx;
-            found_max = true;
-
-            if found_min {
-                break;
-            }
-        }
-    }
-
-    (min_rel, max_rel)
+    ok
 }
 
-fn build_levels<X: SampleValue, Y: SampleValue>(
+fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
     axis: &[X],
     values: &[Y],
     fanout: usize,
-) -> Vec<Vec<PyramidBucket<X, Y>>> {
+) -> Option<Vec<Vec<PyramidBucket<X, Y>>>> {
     let n = axis.len();
     let mut levels: Vec<Vec<PyramidBucket<X, Y>>> = Vec::new();
 
-    // Level 1: group consecutive raw samples in chunks of `fanout` using 4-way unrolled
-    // values-only SIMD min/max scanning (zero `axis` loads in the inner loop).
+    // Level 1: group consecutive raw samples in chunks of `fanout` using 4-way NEON-vectorizable
+    // `fminnm`/`fmaxnm` over 128-byte tiles (zero `axis` loads in the inner loop).
     let level1_count = n.div_ceil(fanout);
     let mut level1 = Vec::with_capacity(level1_count);
 
@@ -309,7 +413,7 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
         let start = chunk_idx * fanout;
         let end = (start + fanout).min(n);
 
-        let (min_rel, max_rel) = chunk_extrema_indices(&values[start..end]);
+        let (min_rel, max_rel) = chunk_extrema_indices::<Y, CHECK_FINITE>(&values[start..end])?;
         let min_idx = start + min_rel;
         let max_idx = start + max_rel;
 
@@ -367,7 +471,7 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
         levels.push(next);
     }
 
-    levels
+    Some(levels)
 }
 
 impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
@@ -387,7 +491,8 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
 
         let axis: Arc<[X]> = Arc::from(trace.axis());
         let values: Arc<[Y]> = Arc::from(trace.values());
-        let levels = build_levels(&axis, &values, fanout);
+        let levels = build_levels::<X, Y, false>(&axis, &values, fanout)
+            .expect("Trace values are already validated finite");
 
         Ok(Self {
             axis,
@@ -408,9 +513,24 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
             return Err(TraceError::Shape);
         }
 
-        let trace = Trace::from_slices(axis, values)?;
+        if !fast_axis_valid(axis, values) {
+            Trace::from_slices(axis, values)?;
+        }
 
-        Self::from_trace(&trace, fanout)
+        let Some(levels) = build_levels::<X, Y, true>(axis, values, fanout) else {
+            Trace::from_slices(axis, values)?;
+            unreachable!("Trace::from_slices rejects non-finite values");
+        };
+
+        let axis: Arc<[X]> = Arc::from(axis);
+        let values: Arc<[Y]> = Arc::from(values);
+
+        Ok(Self {
+            axis,
+            values,
+            levels,
+            fanout,
+        })
     }
 
     /// Build a zoom pyramid from owned `axis` and `values` vectors after validating them.
@@ -424,11 +544,17 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
             return Err(TraceError::Shape);
         }
 
-        Trace::from_slices(&axis, &values)?;
+        if !fast_axis_valid(&axis, &values) {
+            Trace::from_slices(&axis, &values)?;
+        }
+
+        let Some(levels) = build_levels::<X, Y, true>(&axis, &values, fanout) else {
+            Trace::from_slices(&axis, &values)?;
+            unreachable!("Trace::from_slices rejects non-finite values");
+        };
 
         let axis: Arc<[X]> = Arc::from(axis);
         let values: Arc<[Y]> = Arc::from(values);
-        let levels = build_levels(&axis, &values, fanout);
 
         Ok(Self {
             axis,
@@ -453,9 +579,14 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
             return Err(TraceError::Shape);
         }
 
-        Trace::from_slices(&axis, &values)?;
+        if !fast_axis_valid(&axis, &values) {
+            Trace::from_slices(&axis, &values)?;
+        }
 
-        let levels = build_levels(&axis, &values, fanout);
+        let Some(levels) = build_levels::<X, Y, true>(&axis, &values, fanout) else {
+            Trace::from_slices(&axis, &values)?;
+            unreachable!("Trace::from_slices rejects non-finite values");
+        };
 
         Ok(Self {
             axis,
@@ -1113,13 +1244,19 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
 
         // Level 0 (raw samples).
         if r - l <= threshold || self.levels.is_empty() {
-            let mut ext = Extrema::from_sample(self.axis[l], self.values[l]);
+            let (min_rel, max_rel) = chunk_extrema_indices::<Y, false>(&self.values[l..r])
+                .expect("non-empty validated slice always yields extrema");
+            let min_idx = l + min_rel;
+            let max_idx = l + max_rel;
 
-            for idx in (l + 1)..r {
-                ext.merge_sample(self.axis[idx], self.values[idx]);
-            }
-
-            return ext;
+            return Extrema {
+                x_min: self.axis[min_idx],
+                y_min: self.values[min_idx],
+                min_v: self.values[min_idx].sample_value(),
+                x_max: self.axis[max_idx],
+                y_max: self.values[max_idx],
+                max_v: self.values[max_idx].sample_value(),
+            };
         }
 
         let next_l = l.div_ceil(k) * k;
@@ -1183,5 +1320,94 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
         }
 
         acc.expect("non-empty index interval always produces extrema")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use thaum::f64::*;
+
+    use super::*;
+
+    #[test]
+    fn simd_pyramid_matches_naive_extrema_and_exact_errors() {
+        let n = 531usize;
+        let xs: Vec<Time> = (0..n).map(|i| (i as f64) * nanosecond).collect();
+        let mut ys: Vec<Voltage> = (0..n)
+            .map(|i| ((i as f64 * 0.13).sin() + 0.25 * (i as f64 * 0.37).cos()) * volt)
+            .collect();
+
+        // Inject exact duplicate extrema and a signed-zero tie to verify earliest-index rules.
+        ys[19] = -4.5 * volt;
+        ys[31] = -4.5 * volt;
+        ys[140] = 6.25 * volt;
+        ys[155] = 6.25 * volt;
+
+        let shared_x: Arc<[Time]> = Arc::from(xs.as_slice());
+        let shared_y: Arc<[Voltage]> = Arc::from(ys.as_slice());
+
+        for &fanout in &[2usize, 7, 16, 17, 64, 256] {
+            let pyr_shared =
+                WaveformPyramid::from_shared(Arc::clone(&shared_x), Arc::clone(&shared_y), fanout)
+                    .unwrap();
+            let pyr_slices = WaveformPyramid::from_slices(&xs, &ys, fanout).unwrap();
+            assert_eq!(pyr_shared, pyr_slices);
+
+            let lvl1 = pyr_shared.level_buckets(1).unwrap();
+            for b in lvl1 {
+                let mut ref_ext = Extrema::from_sample(xs[b.start_index], ys[b.start_index]);
+                for idx in (b.start_index + 1)..b.end_index {
+                    ref_ext.merge_sample(xs[idx], ys[idx]);
+                }
+
+                assert_eq!(b.x_min, ref_ext.x_min);
+                assert_eq!(b.y_min, ref_ext.y_min);
+                assert_eq!(b.x_max, ref_ext.x_max);
+                assert_eq!(b.y_max, ref_ext.y_max);
+                assert_eq!(b.y_first, ys[b.start_index]);
+                assert_eq!(b.y_last, ys[b.end_index - 1]);
+            }
+        }
+
+        // Verify exact TraceError parity on invalid inputs across tile and remainder positions.
+        for bad_idx in [0usize, 15, 16, 37, n - 1] {
+            for bad_val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut bad_ys = ys.clone();
+                bad_ys[bad_idx] = bad_val * volt;
+
+                let expected = Trace::from_slices(&xs, &bad_ys).unwrap_err();
+                let got = WaveformPyramid::from_slices(&xs, &bad_ys, 64).unwrap_err();
+                assert_eq!(got, expected);
+            }
+        }
+
+        let mut bad_xs = xs.clone();
+        bad_xs[42] = bad_xs[41];
+        assert_eq!(
+            WaveformPyramid::from_slices(&bad_xs, &ys, 64).unwrap_err(),
+            Trace::from_slices(&bad_xs, &ys).unwrap_err()
+        );
+
+        let mut nan_xs = xs.clone();
+        nan_xs[33] = f64::NAN * nanosecond;
+        assert_eq!(
+            WaveformPyramid::from_slices(&nan_xs, &ys, 64).unwrap_err(),
+            Trace::from_slices(&nan_xs, &ys).unwrap_err()
+        );
+
+        // Flat trace with -0.0 / +0.0 preserves earliest index 0.
+        let flat_y = vec![0.0 * volt, -0.0 * volt, 0.0 * volt];
+        let mut flat_long = vec![0.0 * volt; 35];
+        flat_long[17] = -0.0 * volt;
+        let pyr_flat = WaveformPyramid::from_slices(&xs[..35], &flat_long, 32).unwrap();
+        let b0 = pyr_flat.level_buckets(1).unwrap()[0];
+        assert_eq!(b0.x_min, xs[0]);
+        assert_eq!(b0.x_max, xs[0]);
+        let pyr_tiny = WaveformPyramid::from_slices(&xs[..3], &flat_y, 2).unwrap();
+        assert_eq!(pyr_tiny.level_buckets(1).unwrap()[0].x_min, xs[0]);
     }
 }
