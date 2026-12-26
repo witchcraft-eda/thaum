@@ -31,8 +31,10 @@ pub use newton::{
     IntervalNewtonOptions, RootCertification, RootEnclosure, interval_newton, interval_newton_all,
 };
 mod serialization;
+pub mod taylor_model;
 use alloc::borrow::ToOwned;
 pub use broomstick_interval::EnclosureScalar;
+pub use broomstick_interval::TaylorModel as RawTaylorModel;
 use core::{
     fmt,
     marker::PhantomData,
@@ -40,6 +42,9 @@ use core::{
 };
 pub use parsing::BoundsCheck;
 pub use scale::{CertifiedUnit, EnclosureUnit};
+pub use taylor_model::{
+    DimensionlessEnclosure, MultiTaylorDomain, MultiTaylorModel, TrigEnclosure, TypedTaylorModel,
+};
 
 /// Quantity coordinates accepted by certified enclosures. Distinct from
 /// `Coordinate`: temperature points are supported without becoming linear.

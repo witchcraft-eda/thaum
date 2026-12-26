@@ -5,31 +5,16 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::Mul;
 
-use broomstick_core::{Arithmetic, Float, Magnitude, Scaled};
+use broomstick_core::poly::{chebyshev_eval, chebyshev_eval_with_deriv};
+use broomstick_core::{Arithmetic, Float, Scaled};
 use broomstick_interpolation::{Boundary, Error};
+use broomstick_sum::Accumulator;
 use thaum::Coordinate;
 use thaum::conversion::LinearScale;
 #[cfg(feature = "autodiff")]
 use thaum::differentiation::Dual;
 
 use crate::{Slope, Value, reconstruct_value, slope_from_native};
-
-#[inline]
-fn neumaier_add(sum: &mut f64, comp: &mut f64, term: f64) {
-    let next = *sum + term;
-
-    if next.is_finite() {
-        *comp += if Magnitude::abs(*sum) >= Magnitude::abs(term) {
-            (*sum - next) + term
-        } else {
-            (term - next) + *sum
-        };
-    } else {
-        *comp = 0.0;
-    }
-
-    *sum = next;
-}
 
 #[inline]
 fn validate_domain<X: Value>(lower: X, upper: X) -> Result<(f64, f64), Error> {
@@ -122,15 +107,14 @@ fn compute_dct1_coefficients(values: &[f64]) -> Result<Vec<f64>, Error> {
     for (k, slot) in coefficients.iter_mut().enumerate() {
         // Because u_j = -cos(pi * j / m), T_k(u_j) = (-1)^k * cos(pi * k * j / m).
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-        let mut sum = 0.0_f64;
-        let mut comp = 0.0_f64;
+        let mut acc = Accumulator::<f64>::new();
 
         for (j, &fj) in values.iter().enumerate() {
             let weight = if j == 0 || j == m { 0.5 } else { 1.0 };
             let rem = (((k as u128) * (j as u128)) % period) as usize;
             let cos_val = Float::cos_pi((rem as f64) / m_f);
 
-            neumaier_add(&mut sum, &mut comp, weight * fj * cos_val);
+            acc.add(weight * fj * cos_val);
         }
 
         let scale = if k == 0 || k == m {
@@ -139,7 +123,7 @@ fn compute_dct1_coefficients(values: &[f64]) -> Result<Vec<f64>, Error> {
             2.0 / m_f
         };
 
-        let coeff = sign * scale * (sum + comp);
+        let coeff = sign * scale * acc.total();
 
         if !coeff.is_finite() {
             return Err(Error::NonFinite);
@@ -149,66 +133,6 @@ fn compute_dct1_coefficients(values: &[f64]) -> Result<Vec<f64>, Error> {
     }
 
     Ok(coefficients)
-}
-
-/// Evaluate `p(u) = sum_{k=0}^{N} c_k T_k(u)` via zero-allocation Clenshaw recurrence.
-#[inline]
-fn clenshaw(coeffs: &[f64], u: f64) -> f64 {
-    let len = coeffs.len();
-
-    if len == 0 {
-        return 0.0;
-    }
-
-    if len == 1 {
-        return coeffs[0];
-    }
-
-    let two_u = 2.0 * u;
-    let mut b_k1 = 0.0_f64;
-    let mut b_k2 = 0.0_f64;
-
-    for &c_k in coeffs[1..].iter().rev() {
-        let b_k = Arithmetic::mul_add(two_u, b_k1, c_k - b_k2);
-        b_k2 = b_k1;
-        b_k1 = b_k;
-    }
-
-    Arithmetic::mul_add(u, b_k1, coeffs[0] - b_k2)
-}
-
-/// Evaluate `dp/du` via fused backward Chebyshev derivative recurrence and Clenshaw evaluation
-/// with zero heap allocation.
-#[inline]
-fn clenshaw_deriv(coeffs: &[f64], u: f64) -> f64 {
-    let len = coeffs.len();
-
-    if len <= 1 {
-        return 0.0;
-    }
-
-    // Backward recurrence for c'_k:
-    //   c'_k = c'_{k+2} + 2 * (k + 1) * c_{k+1}   for k = N-1 down to 1
-    //   c'_0 = 0.5 * c'_2 + c_1
-    let two_u = 2.0 * u;
-    let mut d_next1 = 0.0_f64;
-    let mut d_next2 = 0.0_f64;
-    let mut b_k1 = 0.0_f64;
-    let mut b_k2 = 0.0_f64;
-
-    for k in (1..len - 1).rev() {
-        let c_prime_k = Arithmetic::mul_add(2.0 * ((k + 1) as f64), coeffs[k + 1], d_next2);
-        d_next2 = d_next1;
-        d_next1 = c_prime_k;
-
-        let b_k = Arithmetic::mul_add(two_u, b_k1, c_prime_k - b_k2);
-        b_k2 = b_k1;
-        b_k1 = b_k;
-    }
-
-    let c_prime_0 = Arithmetic::mul_add(0.5, d_next2, coeffs[1]);
-
-    Arithmetic::mul_add(u, b_k1, c_prime_0 - b_k2)
 }
 
 /// Evaluate the Chebyshev antiderivative `P(u) = sum_{k=1}^{N+1} C_k T_k(u)` (with `C_0 = 0`)
@@ -449,12 +373,13 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
                 Boundary::Reject => return Err(Error::Outside),
                 Boundary::Clamp => {
                     let u = if x_raw < a { -1.0 } else { 1.0 };
-                    return Ok(clenshaw(&self.coefficients, u));
+
+                    return Ok(chebyshev_eval(&self.coefficients, u));
                 }
                 Boundary::Linear => {
                     let (endpoint, u) = if x_raw < a { (a, -1.0) } else { (b, 1.0) };
-                    let val = clenshaw(&self.coefficients, u);
-                    let slope = clenshaw_deriv(&self.coefficients, u) * (2.0 / (b - a));
+                    let (val, deriv_u) = chebyshev_eval_with_deriv(&self.coefficients, u);
+                    let slope = deriv_u * (2.0 / (b - a));
                     let offset = x_raw - endpoint;
 
                     let extrapolated = if offset.is_finite() {
@@ -473,7 +398,7 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
                     let wrapped = wrap_periodic(a, b, x_raw)?;
                     let u = map_to_unit(a, b, wrapped);
 
-                    return Ok(clenshaw(&self.coefficients, u));
+                    return Ok(chebyshev_eval(&self.coefficients, u));
                 }
             }
         }
@@ -484,7 +409,7 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
             map_to_unit(a, b, x_raw)
         };
 
-        Ok(clenshaw(&self.coefficients, u))
+        Ok(chebyshev_eval(&self.coefficients, u))
     }
 
     fn deriv_raw(&self, x_raw: f64) -> Result<f64, Error> {
@@ -502,13 +427,14 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
                 Boundary::Clamp => return Ok(0.0),
                 Boundary::Linear => {
                     let u = if x_raw < a { -1.0 } else { 1.0 };
-                    return Ok(clenshaw_deriv(&self.coefficients, u) * inv_half);
+
+                    return Ok(chebyshev_eval_with_deriv(&self.coefficients, u).1 * inv_half);
                 }
                 Boundary::Periodic => {
                     let wrapped = wrap_periodic(a, b, x_raw)?;
                     let u = map_to_unit(a, b, wrapped);
 
-                    return Ok(clenshaw_deriv(&self.coefficients, u) * inv_half);
+                    return Ok(chebyshev_eval_with_deriv(&self.coefficients, u).1 * inv_half);
                 }
             }
         }
@@ -519,7 +445,62 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
             map_to_unit(a, b, x_raw)
         };
 
-        Ok(clenshaw_deriv(&self.coefficients, u) * inv_half)
+        Ok(chebyshev_eval_with_deriv(&self.coefficients, u).1 * inv_half)
+    }
+
+    fn eval_and_deriv_raw(&self, x_raw: f64) -> Result<(f64, f64), Error> {
+        if !x_raw.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        let a = self.lower.sample_value();
+        let b = self.upper.sample_value();
+        let inv_half = 2.0 / (b - a);
+
+        if x_raw < a || x_raw > b {
+            match self.boundary {
+                Boundary::Reject => return Err(Error::Outside),
+                Boundary::Clamp => {
+                    let u = if x_raw < a { -1.0 } else { 1.0 };
+
+                    return Ok((chebyshev_eval(&self.coefficients, u), 0.0));
+                }
+                Boundary::Linear => {
+                    let (endpoint, u) = if x_raw < a { (a, -1.0) } else { (b, 1.0) };
+                    let (val, deriv_u) = chebyshev_eval_with_deriv(&self.coefficients, u);
+                    let slope = deriv_u * inv_half;
+                    let offset = x_raw - endpoint;
+
+                    let extrapolated = if offset.is_finite() {
+                        Arithmetic::mul_add(offset, slope, val)
+                    } else {
+                        Arithmetic::mul_add(
+                            x_raw,
+                            slope,
+                            Arithmetic::mul_add(-endpoint, slope, val),
+                        )
+                    };
+
+                    return Ok((extrapolated, slope));
+                }
+                Boundary::Periodic => {
+                    let wrapped = wrap_periodic(a, b, x_raw)?;
+                    let u = map_to_unit(a, b, wrapped);
+                    let (val, deriv_u) = chebyshev_eval_with_deriv(&self.coefficients, u);
+
+                    return Ok((val, deriv_u * inv_half));
+                }
+            }
+        }
+
+        let u = if x_raw == b && self.boundary == Boundary::Periodic {
+            -1.0
+        } else {
+            map_to_unit(a, b, x_raw)
+        };
+        let (val, deriv_u) = chebyshev_eval_with_deriv(&self.coefficients, u);
+
+        Ok((val, deriv_u * inv_half))
     }
 
     /// Evaluate the Chebyshev approximation at `x` via zero-allocation Clenshaw recurrence.
@@ -591,9 +572,9 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
     /// non-finite or overflows, or [`Error::Outside`] if `x` lies outside [`Self::domain`] under
     /// [`Boundary::Reject`] or the reconstructed value violates the domain of `Y`.
     pub fn sample_with_slope(&self, x: X) -> Result<(Y, Slope<X, Y>), Error> {
-        let raw = x.sample_value();
-        let v = reconstruct_value(self.eval_raw(raw)?)?;
-        let d = slope_from_native::<X, Y>(self.deriv_raw(raw)?)?;
+        let (v_raw, d_raw) = self.eval_and_deriv_raw(x.sample_value())?;
+        let v = reconstruct_value(v_raw)?;
+        let d = slope_from_native::<X, Y>(d_raw)?;
 
         Ok((v, d))
     }
@@ -642,7 +623,7 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
 
                 if x0 < a {
                     let right = Float::min(x1, a);
-                    acc += clenshaw(&self.coefficients, -1.0) * (right - x0);
+                    acc += chebyshev_eval(&self.coefficients, -1.0) * (right - x0);
                 }
 
                 if x0 < b && x1 > a {
@@ -653,7 +634,7 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
 
                 if x1 > b {
                     let left = Float::max(x0, b);
-                    acc += clenshaw(&self.coefficients, 1.0) * (x1 - left);
+                    acc += chebyshev_eval(&self.coefficients, 1.0) * (x1 - left);
                 }
 
                 acc
@@ -664,8 +645,8 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
 
                 if x0 < a {
                     let right = Float::min(x1, a);
-                    let p_a = clenshaw(&self.coefficients, -1.0);
-                    let dp_a = clenshaw_deriv(&self.coefficients, -1.0) * inv_half;
+                    let (p_a, dp_a_u) = chebyshev_eval_with_deriv(&self.coefficients, -1.0);
+                    let dp_a = dp_a_u * inv_half;
                     let mid = Float::midpoint(x0, right);
 
                     acc += (right - x0) * Arithmetic::mul_add(dp_a, mid - a, p_a);
@@ -679,8 +660,8 @@ impl<X: Value, Y: Value> ChebyshevCurve<X, Y> {
 
                 if x1 > b {
                     let left = Float::max(x0, b);
-                    let p_b = clenshaw(&self.coefficients, 1.0);
-                    let dp_b = clenshaw_deriv(&self.coefficients, 1.0) * inv_half;
+                    let (p_b, dp_b_u) = chebyshev_eval_with_deriv(&self.coefficients, 1.0);
+                    let dp_b = dp_b_u * inv_half;
                     let mid = Float::midpoint(left, x1);
 
                     acc += (x1 - left) * Arithmetic::mul_add(dp_b, mid - b, p_b);

@@ -21,6 +21,9 @@ default = []
 serde = ["dep:serde", "thaum/serde"]
 
 [dependencies]
+broomstick-core = { workspace = true, features = ["std"] }
+broomstick-stats = { workspace = true, features = ["std"] }
+cauldrun = { workspace = true, features = ["std", "scheduler"] }
 thiserror = { workspace = true, features = ["std"] }
 thaum-arrays = { workspace = true, features = ["std", "model"] }
 thaum-autodiff = { workspace = true, features = ["std"] }

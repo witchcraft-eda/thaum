@@ -4,10 +4,11 @@
 //! Typed first- and second-order differentiation of user-written physical models.
 //!
 //! Use [`directional_derivative`] for a single change, [`time_derivative`] for
-//! physical rates, [`linearize`] to build a reusable Jacobian, or [`HyperDual`],
-//! [`second_derivative`], and [`hessian`] for exact second derivatives and
-//! typed Hessians. Write first-order models once over [`QuantityFamily`] to
-//! evaluate both ordinary values and derivatives.
+//! physical rates, [`linearize`] to build a reusable Jacobian, [`TypedReverseTape`]
+//! and [`RevQuantity`] for reverse-mode AD of many-input scalar objectives, or
+//! [`HyperDual`], [`second_derivative`], and [`hessian`] for exact second
+//! derivatives and typed Hessians. Write first-order models once over
+//! [`QuantityFamily`] to evaluate both ordinary values and derivatives.
 //!
 //! # A moving robot arm
 //!
@@ -163,6 +164,7 @@ mod finite_difference;
 pub mod hyper_dual;
 mod jacobian;
 mod jet;
+pub mod reverse;
 mod state;
 pub use dynamic::{
     DynamicLinearization, directional_derivative_dynamic, linearize_dynamic,
@@ -179,6 +181,15 @@ pub use hyper_dual::{
 };
 pub use jet::{
     linearize_jet, linearize_quantities_jet, try_linearize_jet, try_linearize_quantities_jet,
+};
+#[cfg(feature = "alloc")]
+pub use reverse::{
+    DynamicGradient, ReverseWorkspace, gradient_reverse, gradient_reverse_dynamic,
+    try_gradient_reverse, try_gradient_reverse_dynamic,
+};
+pub use reverse::{
+    RevQuantity, RevSlice, RevSliceIter, RevVar, ReverseError, ReverseTape, TapeCheckpoint,
+    TapeNode, TypedGradient, TypedReverseTape,
 };
 pub use state::{StateLinearization, linearize_state, try_linearize_state};
 

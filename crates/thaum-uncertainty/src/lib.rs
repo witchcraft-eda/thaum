@@ -65,11 +65,18 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub use self::monte_carlo::{
+    AdaptiveConfig, AdaptiveMonteCarloReport, EllipsoidalRegion, ExecutionMode,
+    HyperRectangularRegion, McDistribution, McInputSet, MonteCarloConfig, MonteCarloReport,
+    MultivariateMcReport, SamplingStrategy, adaptive_monte_carlo, monte_carlo,
+    multivariate_monte_carlo,
+};
 pub use ops::UncertainArg;
 pub use quantiles::{coverage_factor, normal_inv_cdf, student_t_inv_cdf};
 pub use second_order::SecondOrderResult;
 
 mod input;
+pub mod monte_carlo;
 mod ops;
 mod propagation;
 mod psd;

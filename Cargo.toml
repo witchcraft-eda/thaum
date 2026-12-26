@@ -38,6 +38,7 @@ broomstick-interpolation = { version = "0.3.0", default-features = false }
 broomstick-interval = { version = "0.3.0", default-features = false }
 broomstick-quadrature = { version = "0.3.0", default-features = false }
 broomstick-simd = { version = "0.3.0", default-features = false }
+broomstick-stats = { version = "0.3.0", default-features = false }
 cauldrun = { version = "0.2.0", default-features = false }
 gemmstone = { version = "0.3.0", default-features = false }
 gemmstone-core = { version = "0.3.0", default-features = false }
