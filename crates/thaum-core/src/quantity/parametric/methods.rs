@@ -27,6 +27,13 @@ impl<K: LinearKind, F: RealScalar> broomstick_core::Coordinate for Quantity<K, F
 
 impl<K: LinearKind, F: RealScalar> Coordinate for Quantity<K, F> {
     type Scalar = F;
+
+    #[inline(always)]
+    fn raw_coordinate_slice(
+        values: &[Self],
+    ) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        crate::physical_quantity::quantity_sample_slice(values)
+    }
 }
 
 impl<K: LinearKind, F: RealScalar> FloatClassification for Quantity<K, F> {
@@ -167,7 +174,7 @@ impl<K: LinearKind, F: RealScalar> Quantity<K, F> {
 
     /// Extract the numeric value in a compatible measurement unit.
     #[must_use]
-    #[inline]
+    #[inline(always)]
     pub fn in_unit<P>(self, unit: Unit<Quantity<K, P>, impl UnitSpec>) -> F {
         F::from_f64(unit.scale_from_si(self.0.to_f64()))
     }
@@ -260,7 +267,7 @@ where
 {
     /// Square this quantity (`self * self`), preserving the registered squared kind.
     #[must_use]
-    #[inline]
+    #[inline(always)]
     pub fn sq(self) -> <K::Output as KindOutput<R>>::Value {
         self * self
     }
@@ -269,7 +276,7 @@ where
 impl<K: SqrtKind, R: Elementary> Quantity<K, R> {
     /// Principal square root returning the registered root quantity kind.
     #[must_use]
-    #[inline]
+    #[inline(always)]
     pub fn sqrt(self) -> Quantity<K::Output, R> {
         Quantity::from_repr(Elementary::sqrt(self.0))
     }

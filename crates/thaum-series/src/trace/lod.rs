@@ -4,9 +4,168 @@ use alloc::vec::Vec;
 
 use broomstick_core::Arithmetic;
 use broomstick_interpolation::Cursor;
-use thaum::SampleValue;
+use thaum::{RawSampleSlice, SampleValue};
 
 use super::{Trace, TraceError, reconstruct_sample};
+
+const LOD_BATCH: usize = 64;
+
+/// Core zero-allocation min/max LOD decimation over already-validated `(xs, ys)` slices.
+pub(crate) fn decimate_minmax_lod_slices<X: SampleValue, Y: SampleValue>(
+    xs: &[X],
+    ys: &[Y],
+    buckets: usize,
+    out_x: &mut [X],
+    out_y: &mut [Y],
+) -> Result<usize, TraceError> {
+    if buckets == 0 {
+        return Err(TraceError::Shape);
+    }
+
+    if out_x.len() != out_y.len() {
+        return Err(TraceError::SampleCount {
+            expected: out_x.len(),
+            actual: out_y.len(),
+        });
+    }
+
+    let n = xs.len();
+    let capacity_needed = n.min(buckets.saturating_mul(2));
+
+    if out_x.len() < capacity_needed {
+        return Err(TraceError::SampleCount {
+            expected: capacity_needed,
+            actual: out_x.len(),
+        });
+    }
+
+    if n <= buckets.saturating_mul(2) {
+        out_x[..n].copy_from_slice(xs);
+        out_y[..n].copy_from_slice(ys);
+
+        return Ok(n);
+    }
+
+    // Exact division-free Bresenham stepping matching `((b as u128 * n as u128) / buckets as u128) as usize`.
+    let q = n / buckets;
+    let r = n % buckets;
+    let mut pos = 0usize;
+    let mut rem = 0usize;
+    let mut written = 0usize;
+
+    if let Some(raw_slice) = Y::raw_sample_slice(ys) {
+        let mut ranges = [(0usize, 0usize); LOD_BATCH];
+        let mut pairs = [(0usize, 0usize); LOD_BATCH];
+        let mut b = 0usize;
+
+        while b < buckets {
+            let batch_len = (buckets - b).min(LOD_BATCH);
+
+            for slot in &mut ranges[..batch_len] {
+                let start = pos;
+                pos += q;
+                rem += r;
+                if rem >= buckets {
+                    pos += 1;
+                    rem -= buckets;
+                }
+                *slot = (start, pos);
+            }
+
+            match raw_slice {
+                RawSampleSlice::F64(raw_y) => {
+                    thaum_simd::__argmin_argmax_ranges_f64(
+                        raw_y,
+                        &ranges[..batch_len],
+                        &mut pairs[..batch_len],
+                    );
+                }
+                RawSampleSlice::F32(raw_y) => {
+                    thaum_simd::__argmin_argmax_ranges_f32(
+                        raw_y,
+                        &ranges[..batch_len],
+                        &mut pairs[..batch_len],
+                    );
+                }
+            }
+
+            for &(min_idx, max_idx) in &pairs[..batch_len] {
+                if min_idx == max_idx {
+                    out_x[written] = xs[min_idx];
+                    out_y[written] = ys[min_idx];
+                    written += 1;
+                } else {
+                    let (first, second) = if min_idx < max_idx {
+                        (min_idx, max_idx)
+                    } else {
+                        (max_idx, min_idx)
+                    };
+
+                    out_x[written] = xs[first];
+                    out_y[written] = ys[first];
+                    out_x[written + 1] = xs[second];
+                    out_y[written + 1] = ys[second];
+                    written += 2;
+                }
+            }
+
+            b += batch_len;
+        }
+
+        return Ok(written);
+    }
+
+    for _ in 0..buckets {
+        let start = pos;
+        pos += q;
+        rem += r;
+        if rem >= buckets {
+            pos += 1;
+            rem -= buckets;
+        }
+        let end = pos;
+
+        let mut min_idx = start;
+        let mut max_idx = start;
+        let mut min_val = ys[start].sample_value();
+        let mut max_val = min_val;
+
+        for (offset, &y) in ys[start + 1..end].iter().enumerate() {
+            let idx = start + 1 + offset;
+            let v = y.sample_value();
+
+            if v < min_val {
+                min_val = v;
+                min_idx = idx;
+            }
+
+            if v > max_val {
+                max_val = v;
+                max_idx = idx;
+            }
+        }
+
+        if min_idx == max_idx {
+            out_x[written] = xs[min_idx];
+            out_y[written] = ys[min_idx];
+            written += 1;
+        } else {
+            let (first, second) = if min_idx < max_idx {
+                (min_idx, max_idx)
+            } else {
+                (max_idx, min_idx)
+            };
+
+            out_x[written] = xs[first];
+            out_y[written] = ys[first];
+            out_x[written + 1] = xs[second];
+            out_y[written + 1] = ys[second];
+            written += 2;
+        }
+    }
+
+    Ok(written)
+}
 
 impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A, B> {
     /// Decimate the trace into `buckets` contiguous min/max envelope buckets, writing `(x, y)`
@@ -31,85 +190,7 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
         out_x: &mut [X],
         out_y: &mut [Y],
     ) -> Result<usize, TraceError> {
-        if buckets == 0 {
-            return Err(TraceError::Shape);
-        }
-
-        if out_x.len() != out_y.len() {
-            return Err(TraceError::SampleCount {
-                expected: out_x.len(),
-                actual: out_y.len(),
-            });
-        }
-
-        let n = self.len();
-        let capacity_needed = n.min(buckets.saturating_mul(2));
-
-        if out_x.len() < capacity_needed {
-            return Err(TraceError::SampleCount {
-                expected: capacity_needed,
-                actual: out_x.len(),
-            });
-        }
-
-        let xs = self.axis();
-        let ys = self.values();
-
-        if n <= buckets.saturating_mul(2) {
-            out_x[..n].copy_from_slice(xs);
-            out_y[..n].copy_from_slice(ys);
-
-            return Ok(n);
-        }
-
-        let n_u128 = n as u128;
-        let buckets_u128 = buckets as u128;
-        let mut written = 0usize;
-
-        for b in 0..buckets {
-            let start = ((b as u128 * n_u128) / buckets_u128) as usize;
-            let end = (((b + 1) as u128 * n_u128) / buckets_u128) as usize;
-
-            let mut min_idx = start;
-            let mut max_idx = start;
-            let mut min_val = ys[start].sample_value();
-            let mut max_val = min_val;
-
-            for (offset, &y) in ys[start + 1..end].iter().enumerate() {
-                let idx = start + 1 + offset;
-                let v = y.sample_value();
-
-                if v < min_val {
-                    min_val = v;
-                    min_idx = idx;
-                }
-
-                if v > max_val {
-                    max_val = v;
-                    max_idx = idx;
-                }
-            }
-
-            if min_idx == max_idx {
-                out_x[written] = xs[min_idx];
-                out_y[written] = ys[min_idx];
-                written += 1;
-            } else {
-                let (first, second) = if min_idx < max_idx {
-                    (min_idx, max_idx)
-                } else {
-                    (max_idx, min_idx)
-                };
-
-                out_x[written] = xs[first];
-                out_y[written] = ys[first];
-                out_x[written + 1] = xs[second];
-                out_y[written + 1] = ys[second];
-                written += 2;
-            }
-        }
-
-        Ok(written)
+        decimate_minmax_lod_slices(self.axis(), self.values(), buckets, out_x, out_y)
     }
 
     /// Resample the trace onto `count` uniformly spaced points spanning its exact domain

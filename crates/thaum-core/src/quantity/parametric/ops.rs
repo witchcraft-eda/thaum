@@ -50,7 +50,7 @@ impl_prim_scalar_ops!(f64);
 impl_prim_scalar_ops!(i32);
 impl_prim_scalar_ops!(i64);
 
-#[inline]
+#[inline(always)]
 fn f64_unit_div<U, S: UnitSpec>(unit: &Unit<U, S>, rhs: f64) -> f64 {
     match unit.conversion() {
         LinearScale::Multiply(s) => s / rhs,
@@ -66,30 +66,30 @@ fn f64_unit_div<U, S: UnitSpec>(unit: &Unit<U, S>, rhs: f64) -> f64 {
 }
 
 impl UnitScaleScalar for f64 {
-    #[inline]
+    #[inline(always)]
     fn scale_to_si<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         unit.scale_to_si(self)
     }
-    #[inline]
+    #[inline(always)]
     fn scale_from_si<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         unit.scale_from_si(self)
     }
-    #[inline]
+    #[inline(always)]
     fn unit_div<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         f64_unit_div(unit, self)
     }
 }
 
 impl UnitScaleScalar for f32 {
-    #[inline]
+    #[inline(always)]
     fn scale_to_si<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         unit.scale_to_si(self as f64) as f32
     }
-    #[inline]
+    #[inline(always)]
     fn scale_from_si<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         unit.scale_from_si(self as f64) as f32
     }
-    #[inline]
+    #[inline(always)]
     fn unit_div<U, S: UnitSpec>(self, unit: &Unit<U, S>) -> Self {
         f64_unit_div(unit, self as f64) as f32
     }
@@ -435,7 +435,7 @@ impl<R: One + PartialEq + ScalarMul> num_traits::One for Quantity<kinds::Ratio, 
 impl<K, R: Add<Output = R>> Add for Quantity<K, R> {
     type Output = Self;
 
-    #[inline]
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Self::from_repr(self.0 + rhs.0)
     }
@@ -444,21 +444,21 @@ impl<K, R: Add<Output = R>> Add for Quantity<K, R> {
 impl<K, R: Sub<Output = R>> Sub for Quantity<K, R> {
     type Output = Self;
 
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Self::from_repr(self.0 - rhs.0)
     }
 }
 
 impl<K, R: AddAssign> AddAssign for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn add_assign(&mut self, rhs: Self) {
         self.0 += rhs.0;
     }
 }
 
 impl<K, R: SubAssign> SubAssign for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         self.0 -= rhs.0;
     }
@@ -467,7 +467,7 @@ impl<K, R: SubAssign> SubAssign for Quantity<K, R> {
 impl<K, R: Neg<Output = R>> Neg for Quantity<K, R> {
     type Output = Self;
 
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
         Self::from_repr(-self.0)
     }
@@ -491,7 +491,7 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn mul(self, rhs: Quantity<B, R>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.scalar_mul(rhs.0))
     }
@@ -505,21 +505,21 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Quantity<B, R>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.scalar_div(rhs.0))
     }
 }
 
 impl<K: LinearKind, R: ScalarMul> MulAssign<Quantity<kinds::Ratio, R>> for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn mul_assign(&mut self, rhs: Quantity<kinds::Ratio, R>) {
         self.0 = self.0.scalar_mul(rhs.0);
     }
 }
 
 impl<K: LinearKind, R: ScalarDiv> DivAssign<Quantity<kinds::Ratio, R>> for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn div_assign(&mut self, rhs: Quantity<kinds::Ratio, R>) {
         self.0 = self.0.scalar_div(rhs.0);
     }
@@ -529,7 +529,7 @@ impl<K: LinearKind, R: ScalarDiv> DivAssign<Quantity<kinds::Ratio, R>> for Quant
 impl<K: LinearKind, R: ScalarMul> Mul<Number<R>> for Quantity<K, R> {
     type Output = Self;
 
-    #[inline]
+    #[inline(always)]
     fn mul(self, rhs: Number<R>) -> Self {
         Self::from_repr(self.0.scalar_mul(rhs.into_inner()))
     }
@@ -538,7 +538,7 @@ impl<K: LinearKind, R: ScalarMul> Mul<Number<R>> for Quantity<K, R> {
 impl<K: LinearKind, R: ScalarMul> Mul<Quantity<K, R>> for Number<R> {
     type Output = Quantity<K, R>;
 
-    #[inline]
+    #[inline(always)]
     fn mul(self, rhs: Quantity<K, R>) -> Self::Output {
         Quantity::from_repr(self.into_inner().scalar_mul(rhs.0))
     }
@@ -547,7 +547,7 @@ impl<K: LinearKind, R: ScalarMul> Mul<Quantity<K, R>> for Number<R> {
 impl<K: LinearKind, R: ScalarDiv> Div<Number<R>> for Quantity<K, R> {
     type Output = Self;
 
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Number<R>) -> Self {
         Self::from_repr(self.0.scalar_div(rhs.into_inner()))
     }
@@ -556,21 +556,21 @@ impl<K: LinearKind, R: ScalarDiv> Div<Number<R>> for Quantity<K, R> {
 impl<K: ReciprocalKind, R: ScalarDiv> Div<Quantity<K, R>> for Number<R> {
     type Output = Quantity<K::Output, R>;
 
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Quantity<K, R>) -> Self::Output {
         Quantity::from_repr(self.into_inner().scalar_div(rhs.0))
     }
 }
 
 impl<K: LinearKind, R: ScalarMul> MulAssign<Number<R>> for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn mul_assign(&mut self, rhs: Number<R>) {
         self.0 = self.0.scalar_mul(rhs.into_inner());
     }
 }
 
 impl<K: LinearKind, R: ScalarDiv> DivAssign<Number<R>> for Quantity<K, R> {
-    #[inline]
+    #[inline(always)]
     fn div_assign(&mut self, rhs: Number<R>) {
         self.0 = self.0.scalar_div(rhs.into_inner());
     }
@@ -587,7 +587,7 @@ where
 {
     type Output = <A::Output as UnitKindOutput<P, L, R, false>>::Output;
 
-    #[inline]
+    #[inline(always)]
     fn unit_mul(self, left: Unit<Quantity<A, P>, L>) -> Self::Output {
         <A::Output as UnitKindOutput<P, L, R, false>>::from_units(left.spec, self.spec)
     }
@@ -602,7 +602,7 @@ where
 {
     type Output = <A::Output as UnitKindOutput<P, L, R, true>>::Output;
 
-    #[inline]
+    #[inline(always)]
     fn unit_div(self, left: Unit<Quantity<A, P>, L>) -> Self::Output {
         <A::Output as UnitKindOutput<P, L, R, true>>::from_units(left.spec, self.spec)
     }
@@ -617,7 +617,7 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn mul(self, unit: Unit<Quantity<B, P>, S>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.scale_to_si(&unit))
     }
@@ -632,7 +632,7 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn div(self, unit: Unit<Quantity<B, P>, S>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.scale_from_si(&unit))
     }
@@ -647,7 +647,7 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn unit_mul(self, unit: Unit<Quantity<A, P>, S>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.scale_to_si(&unit))
     }
@@ -662,7 +662,7 @@ where
 {
     type Output = <A::Output as KindOutput<R>>::Value;
 
-    #[inline]
+    #[inline(always)]
     fn unit_div(self, unit: Unit<Quantity<A, P>, S>) -> Self::Output {
         <A::Output as KindOutput<R>>::from_repr(self.0.unit_div(&unit))
     }

@@ -1,8 +1,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
-//! Four-lane SIMD bulk quantity slice kernels (`aarch64` NEON with portable 4-lane
-//! fallback on all other targets) and [`BlockedNeumaier`]
-//! compensated reductions.
+//! SIMD bulk quantity slice kernels (`x86_64` runtime-detected AVX-512F + AVX2,
+//! `aarch64` SVE/SVE2 + NEON, `wasm32` `simd128`, and portable fallback) and
+//! [`BlockedNeumaier`](broomstick_sum::BlockedNeumaier) compensated reductions.
 //!
 //! All bulk kernels preserve `thaum` exact numeric and physical contracts:
 //! - Linear unit conversions (`to_unit_slice`, `from_unit_slice`) use `Unit`'s exact
@@ -18,7 +18,7 @@
 //!   NaN operand is ignored in `min_max`; an all-NaN non-empty slice produces `(NaN, NaN)`;
 //!   and signed zeros order `-0.0 < +0.0`.
 //! - `sum_blocked_neumaier` and `dot_blocked_neumaier` match 4-lane
-//!   [`BlockedNeumaier`] bit-for-bit and agree with sequential
+//!   [`BlockedNeumaier`](broomstick_sum::BlockedNeumaier) bit-for-bit and agree with sequential
 //!   [`Neumaier`](thaum::Neumaier) within `<= 2 ULP` on compensated sums.
 //! - Typed slice kernels (`axpy_into`, `prefix_sum_into`, `sum_abs`, `max_abs`,
 //!   `norm_l2`, and `clamp_into`) operate zero-allocation in canonical SI coordinates,
@@ -53,21 +53,27 @@
 //! let temps = [celsius.at(20.0), celsius.at(30.0)];
 //! let _ = thaum_simd::sum_blocked_neumaier(&temps);
 //! ```
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[allow(unsafe_code)]
+mod x86_64;
+
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
-use broomstick_sum::{BlockedNeumaier, SumAlgorithm};
 use thaum::conversion::LinearScale;
 use thaum::{
-    Arithmetic, Coordinate, Elementary, Float, FloatClassification, Magnitude, Number, ShapeError,
-    TemperatureUnit, Unit, Zero,
+    Arithmetic, Coordinate, FloatClassification, Magnitude, Number, ShapeError, TemperatureUnit,
+    Unit, Zero,
 };
+
+#[cfg(feature = "views")]
+use thaum::Float;
 
 #[cfg(feature = "dot")]
 use thaum::DotProduct;
@@ -81,15 +87,328 @@ impl sealed::Sealed for f64 {}
 pub use broomstick_simd::SimdScalar;
 const KELVIN_CELSIUS_OFFSET: f64 = 273.15;
 
+enum ScalarSlice<'a> {
+    F64(&'a [f64]),
+    F32(&'a [f32]),
+}
+
+enum ScalarSliceMut<'a> {
+    F64(&'a mut [f64]),
+    F32(&'a mut [f32]),
+}
+
+/// Internal scalar dispatch bridging `SimdScalar` (`f32` / `f64`) to target-specific
+/// AVX-512F / AVX2 kernels on `x86_64` and `broomstick-simd` / portable kernels elsewhere.
+trait ScalarOps: SimdScalar {
+    fn as_slice(s: &[Self]) -> ScalarSlice<'_>;
+    fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_>;
+    fn simd_add(a: &[Self], b: &[Self], out: &mut [Self]);
+    fn simd_sub(a: &[Self], b: &[Self], out: &mut [Self]);
+    fn simd_axpy_inplace(alpha: Self, x: &[Self], y: &mut [Self]);
+    fn simd_axpy_out(alpha: Self, x: &[Self], y: &[Self], out: &mut [Self]);
+    fn simd_abs(src: &[Self], dst: &mut [Self]);
+    fn simd_clamp(src: &[Self], min: Self, max: Self, dst: &mut [Self]);
+    fn simd_min_max(values: &[Self]) -> Option<(Self, Self)>;
+    fn simd_max_abs(values: &[Self]) -> Option<Self>;
+    fn simd_sum_abs(values: &[Self]) -> Self;
+    fn simd_norm_l2(values: &[Self]) -> Self;
+}
+
+impl ScalarOps for f64 {
+    #[inline(always)]
+    fn as_slice(s: &[Self]) -> ScalarSlice<'_> {
+        ScalarSlice::F64(s)
+    }
+
+    #[inline(always)]
+    fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_> {
+        ScalarSliceMut::F64(s)
+    }
+
+    #[inline]
+    fn simd_add(a: &[Self], b: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::add_f64(a, b, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
+                *dst = lhs + rhs;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_sub(a: &[Self], b: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::sub_f64(a, b, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
+                *dst = lhs - rhs;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_axpy_inplace(alpha: Self, x: &[Self], y: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::axpy_inplace_f64(alpha, x, y);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::axpy_into(alpha, x, y);
+        }
+    }
+
+    #[inline]
+    fn simd_axpy_out(alpha: Self, x: &[Self], y: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::axpy_out_f64(alpha, x, y, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&xv, &yv), dst) in x.iter().zip(y).zip(out) {
+                *dst = alpha * xv + yv;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_abs(src: &[Self], dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::abs_f64(src, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::abs_into(src, dst);
+        }
+    }
+
+    #[inline]
+    fn simd_clamp(src: &[Self], min: Self, max: Self, dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::clamp_f64(src, min, max, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::clamp_into(src, dst, min, max);
+        }
+    }
+
+    #[inline]
+    fn simd_min_max(values: &[Self]) -> Option<(Self, Self)> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::min_max_f64(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::min_max(values)
+        }
+    }
+
+    #[inline]
+    fn simd_max_abs(values: &[Self]) -> Option<Self> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::max_abs_f64(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::max_abs(values)
+        }
+    }
+
+    #[inline]
+    fn simd_sum_abs(values: &[Self]) -> Self {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::sum_abs_f64(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::sum_abs(values)
+        }
+    }
+
+    #[inline]
+    fn simd_norm_l2(values: &[Self]) -> Self {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::norm_l2_f64(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::norm_l2(values)
+        }
+    }
+}
+
+impl ScalarOps for f32 {
+    #[inline(always)]
+    fn as_slice(s: &[Self]) -> ScalarSlice<'_> {
+        ScalarSlice::F32(s)
+    }
+
+    #[inline(always)]
+    fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_> {
+        ScalarSliceMut::F32(s)
+    }
+
+    #[inline]
+    fn simd_add(a: &[Self], b: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::add_f32(a, b, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
+                *dst = lhs + rhs;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_sub(a: &[Self], b: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::sub_f32(a, b, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
+                *dst = lhs - rhs;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_axpy_inplace(alpha: Self, x: &[Self], y: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::axpy_inplace_f32(alpha, x, y);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::axpy_into(alpha, x, y);
+        }
+    }
+
+    #[inline]
+    fn simd_axpy_out(alpha: Self, x: &[Self], y: &[Self], out: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::axpy_out_f32(alpha, x, y, out);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for ((&xv, &yv), dst) in x.iter().zip(y).zip(out) {
+                *dst = alpha * xv + yv;
+            }
+        }
+    }
+
+    #[inline]
+    fn simd_abs(src: &[Self], dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::abs_f32(src, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::abs_into(src, dst);
+        }
+    }
+
+    #[inline]
+    fn simd_clamp(src: &[Self], min: Self, max: Self, dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::clamp_f32(src, min, max, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let _ = broomstick_simd::clamp_into(src, dst, min, max);
+        }
+    }
+
+    #[inline]
+    fn simd_min_max(values: &[Self]) -> Option<(Self, Self)> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::min_max_f32(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::min_max(values)
+        }
+    }
+
+    #[inline]
+    fn simd_max_abs(values: &[Self]) -> Option<Self> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::max_abs_f32(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::max_abs(values)
+        }
+    }
+
+    #[inline]
+    fn simd_sum_abs(values: &[Self]) -> Self {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::sum_abs_f32(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::sum_abs(values)
+        }
+    }
+
+    #[inline]
+    fn simd_norm_l2(values: &[Self]) -> Self {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::norm_l2_f32(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::norm_l2(values)
+        }
+    }
+}
+
 /// Real scalar storage supported by the bulk conversion kernels.
+#[expect(
+    private_bounds,
+    reason = "internal SIMD dispatch stays sealed to f32 and f64"
+)]
 pub trait SimdElement:
     thaum::ScalarStorage<Self::Scalar> + sealed::Sealed + FloatClassification
 {
     /// Backing floating-point scalar (`f32` or `f64`).
-    type Scalar: SimdScalar;
+    type Scalar: SimdScalar + ScalarOps;
 
     #[doc(hidden)]
     fn from_raw_scalar(raw: Self::Scalar) -> Self;
+
+    #[doc(hidden)]
+    #[inline(always)]
+    fn into_raw_scalar(self) -> Self::Scalar {
+        Self::as_scalar_slice(core::slice::from_ref(&self))[0]
+    }
 
     #[doc(hidden)]
     #[inline(always)]
@@ -446,11 +765,11 @@ pub fn all_finite<Q: SimdElement>(values: &[Q]) -> bool {
 /// - Signed zeros order `-0.0 < +0.0`.
 #[inline]
 pub fn min_max<Q: SimdElement>(values: &[Q]) -> Option<(Q, Q)> {
-    broomstick_simd::min_max(Q::as_scalar_slice(values))
+    Q::Scalar::simd_min_max(Q::as_scalar_slice(values))
         .map(|(lo, hi)| (Q::from_raw_scalar(lo), Q::from_raw_scalar(hi)))
 }
 
-/// Four-lane [`BlockedNeumaier`] compensated sum over a contiguous
+/// Four-lane [`BlockedNeumaier`](broomstick_sum::BlockedNeumaier) compensated sum over a contiguous
 /// slice of linear quantities or scalars.
 #[inline]
 pub fn sum_blocked_neumaier<Q>(values: &[Q]) -> Q
@@ -462,7 +781,7 @@ where
     Q::from_si(raw)
 }
 
-/// Four-lane [`BlockedNeumaier`] compensated dot product over two
+/// Four-lane [`BlockedNeumaier`](broomstick_sum::BlockedNeumaier) compensated dot product over two
 /// contiguous slices using their registered [`DotProduct`] physical output kind.
 ///
 /// # Errors
@@ -487,6 +806,34 @@ where
     Ok(<Q as DotProduct<R>>::Output::from_si(raw))
 }
 
+#[inline(always)]
+fn simd_add_elem<Q: SimdElement>(a: &[Q], b: &[Q], out: &mut [Q]) {
+    Q::Scalar::simd_add(
+        Q::as_scalar_slice(a),
+        Q::as_scalar_slice(b),
+        Q::as_scalar_slice_mut(out),
+    );
+}
+
+#[inline(always)]
+fn simd_sub_elem<Q: SimdElement>(a: &[Q], b: &[Q], out: &mut [Q]) {
+    Q::Scalar::simd_sub(
+        Q::as_scalar_slice(a),
+        Q::as_scalar_slice(b),
+        Q::as_scalar_slice_mut(out),
+    );
+}
+
+#[inline(always)]
+fn simd_axpy_inplace_elem<Q: SimdElement>(alpha: Q::Scalar, x: &[Q], y: &mut [Q]) {
+    Q::Scalar::simd_axpy_inplace(alpha, Q::as_scalar_slice(x), Q::as_scalar_slice_mut(y));
+}
+
+#[inline(always)]
+fn simd_abs_elem<Q: SimdElement>(src: &[Q], dst: &mut [Q]) {
+    Q::Scalar::simd_abs(Q::as_scalar_slice(src), Q::as_scalar_slice_mut(dst));
+}
+
 /// Elementwise slice addition `out[i] = a[i] + b[i]` for linear quantities.
 /// Rejects length mismatches before modifying `out`.
 ///
@@ -500,13 +847,7 @@ where
 {
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
-    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
-        .iter()
-        .zip(Q::as_scalar_slice(b))
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = lhs + rhs;
-    }
+    simd_add_elem(a, b, out);
     Ok(())
 }
 
@@ -523,13 +864,7 @@ where
 {
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
-    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
-        .iter()
-        .zip(Q::as_scalar_slice(b))
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = lhs - rhs;
-    }
+    simd_sub_elem(a, b, out);
     Ok(())
 }
 
@@ -568,9 +903,7 @@ where
     <Q as Coordinate>::Scalar: SimdScalar,
 {
     check_lengths(x.len(), y.len())?;
-    for (&xv, yv) in Q::as_scalar_slice(x).iter().zip(Q::as_scalar_slice_mut(y)) {
-        *yv = alpha * xv + *yv;
-    }
+    simd_axpy_inplace_elem(alpha, x, y);
     Ok(())
 }
 
@@ -636,9 +969,18 @@ where
     check_lengths(x.len(), out.len())?;
 
     let alpha = a.into_si();
-
-    for ((&xv, &yv), dst) in x.iter().zip(y).zip(out) {
-        *dst = Y::from_si(alpha * xv.into_si() + yv.into_si());
+    match (
+        <X as SimdElement>::Scalar::as_slice(X::as_scalar_slice(x)),
+        <Y as SimdElement>::Scalar::as_slice(Y::as_scalar_slice(y)),
+        <Y as SimdElement>::Scalar::as_slice_mut(Y::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(xs), ScalarSlice::F64(ys), ScalarSliceMut::F64(outs)) => {
+            f64::simd_axpy_out(thaum::Float::to_f64(alpha), xs, ys, outs);
+        }
+        (ScalarSlice::F32(xs), ScalarSlice::F32(ys), ScalarSliceMut::F32(outs)) => {
+            f32::simd_axpy_out(thaum::Float::to_f64(alpha) as f32, xs, ys, outs);
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match Coordinate::Scalar"),
     }
 
     Ok(())
@@ -656,12 +998,7 @@ where
     <Q as Coordinate>::Scalar: SimdScalar,
 {
     check_lengths(values.len(), out.len())?;
-    for (&src, dst) in Q::as_scalar_slice(values)
-        .iter()
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = src.abs();
-    }
+    simd_abs_elem(values, out);
     Ok(())
 }
 
@@ -703,15 +1040,12 @@ where
         "clamp bounds must satisfy min <= max and must not be NaN"
     );
 
-    for (&value, out) in src.iter().zip(dst.iter_mut()) {
-        *out = if value < min {
-            min
-        } else if value > max {
-            max
-        } else {
-            value
-        };
-    }
+    Q::Scalar::simd_clamp(
+        Q::as_scalar_slice(src),
+        min.into_raw_scalar(),
+        max.into_raw_scalar(),
+        Q::as_scalar_slice_mut(dst),
+    );
 
     Ok(())
 }
@@ -812,13 +1146,7 @@ pub fn sum_abs<Q>(values: &[Q]) -> Q
 where
     Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
-    let raw = BlockedNeumaier::sum(
-        Q::as_scalar_slice(values)
-            .iter()
-            .map(|&v| Magnitude::abs(v)),
-    );
-
-    Q::from_si(raw)
+    Q::from_si(ScalarOps::simd_sum_abs(Q::as_scalar_slice(values)))
 }
 
 /// Maximum absolute value (`L∞` norm, `max |x_i|`) over a contiguous slice of
@@ -856,8 +1184,7 @@ pub fn max_abs<Q>(values: &[Q]) -> Option<Q>
 where
     Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
-    broomstick_simd::min_max(Q::as_scalar_slice(values))
-        .map(|(lo, hi)| Q::from_si(Float::max(Magnitude::abs(lo), Magnitude::abs(hi))))
+    ScalarOps::simd_max_abs(Q::as_scalar_slice(values)).map(Q::from_si)
 }
 
 /// Overflow- and underflow-safe compensated Euclidean (`L2`) norm `sqrt(sum(x_i^2))`
@@ -896,67 +1223,7 @@ pub fn norm_l2<Q>(values: &[Q]) -> Q
 where
     Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
-    let scalars = Q::as_scalar_slice(values);
-
-    if scalars.is_empty() {
-        return Q::from_si(<Q as SimdElement>::Scalar::ZERO);
-    }
-
-    let mut scale = 0.0_f64;
-    let mut has_inf = false;
-
-    for &x in scalars {
-        let v = Float::to_f64(x);
-
-        if Float::is_nan(v) {
-            return Q::from_si(<Q as SimdElement>::Scalar::NAN);
-        }
-
-        if Float::is_infinite(v) {
-            has_inf = true;
-            continue;
-        }
-
-        let abs_v = Magnitude::abs(v);
-
-        if abs_v > scale {
-            scale = abs_v;
-        }
-    }
-
-    if has_inf {
-        return Q::from_si(<Q as SimdElement>::Scalar::INFINITY);
-    }
-
-    if scale == 0.0 {
-        return Q::from_si(<Q as SimdElement>::Scalar::ZERO);
-    }
-
-    let mut sum = 0.0_f64;
-    let mut correction = 0.0_f64;
-
-    for &x in scalars {
-        let scaled = Float::to_f64(x) / scale;
-        let term = scaled * scaled;
-        let next = sum + term;
-
-        if Arithmetic::is_finite(next) {
-            if Magnitude::abs(sum) >= Magnitude::abs(term) {
-                correction += (sum - next) + term;
-            } else {
-                correction += (term - next) + sum;
-            }
-        } else {
-            correction = 0.0;
-        }
-
-        sum = next;
-    }
-
-    let sum_sq = sum + correction;
-    let result = scale * Elementary::sqrt(sum_sq);
-
-    Q::from_si(<Q as SimdElement>::Scalar::from_f64(result))
+    Q::from_si(ScalarOps::simd_norm_l2(Q::as_scalar_slice(values)))
 }
 
 /// Overflow-safe compensated Euclidean 2-norm over a contiguous slice of linear quantities.
@@ -1043,6 +1310,172 @@ pub fn all_finite_view<Q: SimdElement>(values: broomstick_views::VectorView<'_, 
         return all_finite(slice);
     }
     values.iter().all(FloatClassification::is_finite)
+}
+
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[inline]
+fn argmin_argmax_f64_portable(values: &[f64]) -> (usize, usize) {
+    let mut min_idx = 0usize;
+    let mut max_idx = 0usize;
+    let mut min_val = values[0];
+    let mut max_val = min_val;
+    for (idx, &v) in values.iter().enumerate().skip(1) {
+        if v < min_val {
+            min_val = v;
+            min_idx = idx;
+        }
+        if v > max_val {
+            max_val = v;
+            max_idx = idx;
+        }
+    }
+    (min_idx, max_idx)
+}
+
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[inline]
+fn argmin_argmax_f32_portable(values: &[f32]) -> (usize, usize) {
+    let mut min_idx = 0usize;
+    let mut max_idx = 0usize;
+    let mut min_val = values[0];
+    let mut max_val = min_val;
+    for (idx, &v) in values.iter().enumerate().skip(1) {
+        if v < min_val {
+            min_val = v;
+            min_idx = idx;
+        }
+        if v > max_val {
+            max_val = v;
+            max_idx = idx;
+        }
+    }
+    (min_idx, max_idx)
+}
+
+/// Internal SIMD `(argmin, argmax)` helper for `thaum-series` LOD and pyramid kernels (`f64`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_f64(values: &[f64]) -> Option<(usize, usize)> {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_f64(values)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if values.is_empty() {
+            None
+        } else {
+            Some(argmin_argmax_f64_portable(values))
+        }
+    }
+}
+
+/// Internal SIMD `(argmin, argmax)` helper for `thaum-series` LOD and pyramid kernels (`f32`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_f32(values: &[f32]) -> Option<(usize, usize)> {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_f32(values)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if values.is_empty() {
+            None
+        } else {
+            Some(argmin_argmax_f32_portable(values))
+        }
+    }
+}
+
+/// Internal batched SIMD `(argmin, argmax)` over explicit bucket ranges (`f64`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_ranges_f64(
+    values: &[f64],
+    ranges: &[(usize, usize)],
+    out: &mut [(usize, usize)],
+) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_ranges_f64(values, ranges, out);
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        for (&(start, end), dst) in ranges.iter().zip(out) {
+            let (mi, ma) = argmin_argmax_f64_portable(&values[start..end]);
+            *dst = (start + mi, start + ma);
+        }
+    }
+}
+
+/// Internal batched SIMD `(argmin, argmax)` over explicit bucket ranges (`f32`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_ranges_f32(
+    values: &[f32],
+    ranges: &[(usize, usize)],
+    out: &mut [(usize, usize)],
+) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_ranges_f32(values, ranges, out);
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        for (&(start, end), dst) in ranges.iter().zip(out) {
+            let (mi, ma) = argmin_argmax_f32_portable(&values[start..end]);
+            *dst = (start + mi, start + ma);
+        }
+    }
+}
+
+/// Internal batched SIMD `(argmin, argmax)` over fixed-fanout chunks (`f64`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_chunks_f64(
+    values: &[f64],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_chunks_f64(values, chunk_size, base_offset, out);
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        for (c, dst) in out.iter_mut().enumerate() {
+            let start = c * chunk_size;
+            let end = (start + chunk_size).min(values.len());
+            let (mi, ma) = argmin_argmax_f64_portable(&values[start..end]);
+            *dst = (base_offset + start + mi, base_offset + start + ma);
+        }
+    }
+}
+
+/// Internal batched SIMD `(argmin, argmax)` over fixed-fanout chunks (`f32`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_chunks_f32(
+    values: &[f32],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_chunks_f32(values, chunk_size, base_offset, out);
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        for (c, dst) in out.iter_mut().enumerate() {
+            let start = c * chunk_size;
+            let end = (start + chunk_size).min(values.len());
+            let (mi, ma) = argmin_argmax_f32_portable(&values[start..end]);
+            *dst = (base_offset + start + mi, base_offset + start + ma);
+        }
+    }
 }
 
 #[cfg(doctest)]

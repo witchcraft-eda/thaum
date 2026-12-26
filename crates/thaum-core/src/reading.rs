@@ -103,6 +103,7 @@ impl<Q: ReadingQuantity, S> PartialOrd for Reading<Q, S> {
 }
 
 impl<Q: ReadingQuantity, S> Reading<Q, S> {
+    #[inline(always)]
     pub(crate) const fn from_raw(raw: Q::Raw) -> Self {
         Self {
             raw,
@@ -111,16 +112,19 @@ impl<Q: ReadingQuantity, S> Reading<Q, S> {
     }
 
     /// The original number, including the sign of zero.
+    #[inline(always)]
     pub const fn raw(self) -> Q::Raw {
         self.raw
     }
 
     /// Return the smaller of two readings.
+    #[inline(always)]
     pub fn min(self, other: Self) -> Self {
         Self::from_raw(self.raw.min(other.raw))
     }
 
     /// Return the larger of two readings.
+    #[inline(always)]
     pub fn max(self, other: Self) -> Self {
         Self::from_raw(self.raw.max(other.raw))
     }
@@ -223,11 +227,13 @@ impl ReadingError {
 
 impl<Q: Coordinate, S: StaticUnit> Unit<Q, S> {
     /// Store the raw number in this unit without passing through SI.
+    #[inline(always)]
     pub const fn reading(self, raw: Q::Scalar) -> Reading<Q, S> {
         Reading::from_raw(raw)
     }
 
     /// Convert a canonical quantity to a reading. The conversion can round.
+    #[inline(always)]
     pub fn reading_from(self, quantity: Q) -> Reading<Q, S> {
         self.reading(Q::Scalar::from_f64(
             self.scale_from_si(quantity.into_si().to_f64()),
@@ -250,11 +256,13 @@ impl<Q: Coordinate, S: StaticUnit> Unit<Q, S> {
 
 impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
     /// Recover the unit, including its type-level scale.
+    #[inline(always)]
     pub const fn unit(self) -> Unit<Q, S> {
         Unit::from_spec(S::SPEC)
     }
 
     /// Convert to a canonical SI quantity at the precision of `Q`.
+    #[inline(always)]
     pub fn into_quantity(self) -> Q {
         Q::from_si(Q::Scalar::from_f64(
             self.unit().scale_to_si(self.raw.to_f64()),
@@ -275,6 +283,7 @@ impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
     }
 
     /// Change scale while keeping the result typed.
+    #[inline(always)]
     pub fn convert_to<T: StaticUnit>(self, target: Unit<Q, T>) -> Reading<Q, T> {
         target.reading(self.in_unit(target))
     }
@@ -296,6 +305,7 @@ impl<Q: Coordinate, S: StaticUnit> Reading<Q, S> {
     }
 
     /// Extract in another scale without rounding through a stored SI quantity.
+    #[inline(always)]
     pub fn in_unit(self, target: Unit<Q, impl UnitSpec>) -> Q::Scalar {
         let source = self.unit().conversion();
         Q::Scalar::from_f64(source.convert_to(self.raw.to_f64(), target.conversion()))
@@ -314,6 +324,7 @@ where
 impl<Q: Coordinate, S: StaticUnit> Add for Reading<Q, S> {
     type Output = Self;
 
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Self::from_raw(self.raw + rhs.raw)
     }
@@ -322,18 +333,21 @@ impl<Q: Coordinate, S: StaticUnit> Add for Reading<Q, S> {
 impl<Q: Coordinate, S: StaticUnit> Sub for Reading<Q, S> {
     type Output = Self;
 
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Self::from_raw(self.raw - rhs.raw)
     }
 }
 
 impl<Q: Coordinate, S: StaticUnit> AddAssign for Reading<Q, S> {
+    #[inline(always)]
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
 }
 
 impl<Q: Coordinate, S: StaticUnit> SubAssign for Reading<Q, S> {
+    #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }
@@ -342,6 +356,7 @@ impl<Q: Coordinate, S: StaticUnit> SubAssign for Reading<Q, S> {
 impl<Q: Coordinate, S: StaticUnit> Neg for Reading<Q, S> {
     type Output = Self;
 
+    #[inline(always)]
     fn neg(self) -> Self {
         Self::from_raw(-self.raw)
     }

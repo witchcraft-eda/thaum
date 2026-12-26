@@ -182,7 +182,7 @@ impl<F: RealScalar> Temperature<F> {
     }
 
     /// Extract a temperature reading in Kelvin, Celsius, or Fahrenheit.
-    #[inline]
+    #[inline(always)]
     pub fn in_unit<P>(self, unit: TemperatureUnit<Temperature<P>, impl Copy>) -> F {
         F::from_f64(unit.conversion().from_si(self.0.to_f64()))
     }
@@ -190,7 +190,7 @@ impl<F: RealScalar> Temperature<F> {
 
 impl<F: RealScalar, S> TemperatureUnit<Temperature<F>, S> {
     /// Construct a temperature point from a reading in this unit.
-    #[inline]
+    #[inline(always)]
     pub fn at(self, value: F) -> Temperature<F> {
         Temperature(F::from_f64(self.conversion().to_si(value.to_f64())))
     }

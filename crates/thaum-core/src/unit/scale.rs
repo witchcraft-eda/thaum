@@ -13,16 +13,19 @@ pub struct AffineScale {
 
 impl AffineScale {
     /// Convert a reading to its SI coordinate.
+    #[inline(always)]
     pub fn to_si(self, raw: f64) -> f64 {
         self.linear.apply(raw) + self.offset
     }
 
     /// Express an SI coordinate in this scale.
+    #[inline(always)]
     pub fn from_si(self, si: f64) -> f64 {
         self.linear.inverse().apply(si - self.offset)
     }
 
     /// Avoid rounding through the origin when the two units share it.
+    #[inline(always)]
     pub fn convert_to(self, raw: f64, target: Self) -> f64 {
         if self.offset == target.offset {
             self.linear.convert_to(raw, target.linear)
@@ -45,7 +48,7 @@ pub enum LinearScale {
 }
 
 impl LinearScale {
-    #[inline]
+    #[inline(always)]
     pub(crate) fn from_factors((scale, inverse): (f64, Option<f64>)) -> Self {
         inverse.map_or(Self::Multiply(scale), Self::Divide)
     }
@@ -77,7 +80,7 @@ impl LinearScale {
     }
 
     /// Reverse the conversion without computing a rounded reciprocal.
-    #[inline]
+    #[inline(always)]
     pub fn inverse(self) -> Self {
         match self {
             Self::Multiply(1.0) => self,
@@ -132,7 +135,7 @@ impl LinearScale {
     }
 
     /// Apply this linear conversion to `value`, producing its canonical SI magnitude.
-    #[inline]
+    #[inline(always)]
     pub fn apply(self, value: f64) -> f64 {
         match self {
             Self::Multiply(factor) => value * factor,

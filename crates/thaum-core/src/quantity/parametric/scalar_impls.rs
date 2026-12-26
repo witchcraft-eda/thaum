@@ -36,7 +36,7 @@ macro_rules! impl_float_quantity {
         impl<K> Mul<$scalar> for Quantity<K, $scalar> {
             type Output = Self;
 
-            #[inline]
+            #[inline(always)]
             fn mul(self, rhs: $scalar) -> Self {
                 Self::from_repr(self.0 * rhs)
             }
@@ -45,7 +45,7 @@ macro_rules! impl_float_quantity {
         impl<K> Mul<Quantity<K, $scalar>> for $scalar {
             type Output = Quantity<K, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn mul(self, rhs: Quantity<K, $scalar>) -> Self::Output {
                 Quantity::from_repr(self * rhs.0)
             }
@@ -54,7 +54,7 @@ macro_rules! impl_float_quantity {
         impl<K> Div<$scalar> for Quantity<K, $scalar> {
             type Output = Self;
 
-            #[inline]
+            #[inline(always)]
             fn div(self, rhs: $scalar) -> Self {
                 Self::from_repr(self.0 / rhs)
             }
@@ -63,21 +63,21 @@ macro_rules! impl_float_quantity {
         impl<K: ReciprocalKind> Div<Quantity<K, $scalar>> for $scalar {
             type Output = Quantity<K::Output, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn div(self, rhs: Quantity<K, $scalar>) -> Self::Output {
                 Quantity::from_repr(self / rhs.0)
             }
         }
 
         impl<K> MulAssign<$scalar> for Quantity<K, $scalar> {
-            #[inline]
+            #[inline(always)]
             fn mul_assign(&mut self, rhs: $scalar) {
                 self.0 *= rhs;
             }
         }
 
         impl<K> DivAssign<$scalar> for Quantity<K, $scalar> {
-            #[inline]
+            #[inline(always)]
             fn div_assign(&mut self, rhs: $scalar) {
                 self.0 /= rhs;
             }
@@ -86,7 +86,7 @@ macro_rules! impl_float_quantity {
         impl<K, S: UnitSpec> Mul<Unit<Quantity<K, $scalar>, S>> for $scalar {
             type Output = Quantity<K, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn mul(self, unit: Unit<Quantity<K, $scalar>, S>) -> Self::Output {
                 Quantity::from_repr(self.scale_to_si(&unit))
             }
@@ -95,7 +95,7 @@ macro_rules! impl_float_quantity {
         impl<K, S: UnitSpec> UnitMul<Quantity<K, $scalar>, S> for $scalar {
             type Output = Quantity<K, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn unit_mul(self, unit: Unit<Quantity<K, $scalar>, S>) -> Self::Output {
                 self * unit
             }
@@ -104,7 +104,7 @@ macro_rules! impl_float_quantity {
         impl<K: ReciprocalKind, S: UnitSpec> Div<Unit<Quantity<K, $scalar>, S>> for $scalar {
             type Output = Quantity<K::Output, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn div(self, unit: Unit<Quantity<K, $scalar>, S>) -> Self::Output {
                 Quantity::from_repr(self.scale_from_si(&unit))
             }
@@ -113,7 +113,7 @@ macro_rules! impl_float_quantity {
         impl<K, P, S: UnitSpec> Mul<Unit<Quantity<K, P>, S>> for Number<$scalar> {
             type Output = Quantity<K, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn mul(self, unit: Unit<Quantity<K, P>, S>) -> Self::Output {
                 Quantity::from_repr(self.into_inner().scale_to_si(&unit))
             }
@@ -122,7 +122,7 @@ macro_rules! impl_float_quantity {
         impl<K, P, S: UnitSpec> UnitMul<Quantity<K, P>, S> for Number<$scalar> {
             type Output = Quantity<K, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn unit_mul(self, unit: Unit<Quantity<K, P>, S>) -> Self::Output {
                 self * unit
             }
@@ -131,7 +131,7 @@ macro_rules! impl_float_quantity {
         impl<K: ReciprocalKind, P, S: UnitSpec> Div<Unit<Quantity<K, P>, S>> for Number<$scalar> {
             type Output = Quantity<K::Output, $scalar>;
 
-            #[inline]
+            #[inline(always)]
             fn div(self, unit: Unit<Quantity<K, P>, S>) -> Self::Output {
                 Quantity::from_repr(self.into_inner().scale_from_si(&unit))
             }

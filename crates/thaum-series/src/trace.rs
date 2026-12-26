@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use core::ops::Range;
 
 use broomstick_interpolation::{Boundary, Cursor, Curve, Interpolation, Samples};
-use thaum::{Coordinate, PrefixedUnit, RealScalar, SampleValue};
+use thaum::{Coordinate, PrefixedUnit, RawSampleSlice, RealScalar, SampleValue};
 
 use crate::PrefixedSeries;
 
@@ -13,6 +13,7 @@ mod lod;
 mod metrics;
 pub use arithmetic::check_axis;
 pub use lod::align_traces;
+pub(crate) use lod::decimate_minmax_lod_slices;
 pub use metrics::EdgeDirection;
 
 /// Errors in the axis, sample sequence or query coordinate.
@@ -209,6 +210,13 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     /// Both minimum and maximum samples in a single pass.
     pub fn min_max(&self) -> (Y, Y) {
         let values = self.values();
+        if let Some(raw) = Y::raw_sample_slice(values) {
+            let (mi, ma) = match raw {
+                RawSampleSlice::F64(s) => thaum_simd::__argmin_argmax_f64(s).unwrap_or((0, 0)),
+                RawSampleSlice::F32(s) => thaum_simd::__argmin_argmax_f32(s).unwrap_or((0, 0)),
+            };
+            return (values[mi], values[ma]);
+        }
         let mut lo = values[0];
         let mut hi = values[0];
         let mut lo_v = lo.sample_value();
@@ -231,6 +239,17 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     pub fn argmin(&self) -> (usize, X, Y) {
         let x = self.axis();
         let y = self.values();
+        if let Some(raw) = Y::raw_sample_slice(y) {
+            let best_i = match raw {
+                RawSampleSlice::F64(s) => {
+                    thaum_simd::__argmin_argmax_f64(s).map_or(0, |(mi, _)| mi)
+                }
+                RawSampleSlice::F32(s) => {
+                    thaum_simd::__argmin_argmax_f32(s).map_or(0, |(mi, _)| mi)
+                }
+            };
+            return (best_i, x[best_i], y[best_i]);
+        }
         let mut best_i = 0;
         let mut best_v = y[0].sample_value();
         for (i, &val) in y.iter().enumerate().skip(1) {
@@ -247,6 +266,17 @@ impl<X: SampleValue, Y: SampleValue, A: AsRef<[X]>, B: AsRef<[Y]>> Trace<X, Y, A
     pub fn argmax(&self) -> (usize, X, Y) {
         let x = self.axis();
         let y = self.values();
+        if let Some(raw) = Y::raw_sample_slice(y) {
+            let best_i = match raw {
+                RawSampleSlice::F64(s) => {
+                    thaum_simd::__argmin_argmax_f64(s).map_or(0, |(_, ma)| ma)
+                }
+                RawSampleSlice::F32(s) => {
+                    thaum_simd::__argmin_argmax_f32(s).map_or(0, |(_, ma)| ma)
+                }
+            };
+            return (best_i, x[best_i], y[best_i]);
+        }
         let mut best_i = 0;
         let mut best_v = y[0].sample_value();
         for (i, &val) in y.iter().enumerate().skip(1) {

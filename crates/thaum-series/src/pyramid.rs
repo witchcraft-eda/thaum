@@ -9,9 +9,15 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(target_arch = "x86_64")]
+use thaum::RawSampleSlice;
 use thaum::SampleValue;
 
+use crate::trace::decimate_minmax_lod_slices;
 use crate::{Trace, TraceError};
+
+#[cfg(target_arch = "x86_64")]
+const PYRAMID_CHUNK_BATCH: usize = 64;
 
 /// Summary of a contiguous raw-sample span at a coarse pyramid level.
 ///
@@ -164,6 +170,27 @@ impl<X: SampleValue, Y: SampleValue> Extrema<X, Y> {
             self.y_max = bucket.y_max;
         }
     }
+
+    /// Merge a bucket that is strictly to the right of all previously merged buckets.
+    /// Since `axis` is strictly increasing, ties always keep the earlier (smaller `x`) sample.
+    #[inline(always)]
+    fn merge_bucket_ascending(&mut self, bucket: PyramidBucket<X, Y>) {
+        let b_min = bucket.y_min.sample_value();
+
+        if b_min < self.min_v {
+            self.min_v = b_min;
+            self.x_min = bucket.x_min;
+            self.y_min = bucket.y_min;
+        }
+
+        let b_max = bucket.y_max.sample_value();
+
+        if b_max > self.max_v {
+            self.max_v = b_max;
+            self.x_max = bucket.x_max;
+            self.y_max = bucket.y_max;
+        }
+    }
 }
 
 /// Multi-level hierarchical 4-tuple `(first, min, max, last)` zoom pyramid built over a
@@ -212,6 +239,24 @@ fn find_first_equal<Y: SampleValue>(slice: &[Y], target: f64) -> usize {
 fn chunk_extrema_indices<Y: SampleValue, const CHECK_FINITE: bool>(
     chunk: &[Y],
 ) -> Option<(usize, usize)> {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(raw) = Y::raw_sample_slice(chunk) {
+        return match raw {
+            RawSampleSlice::F64(s) => {
+                if CHECK_FINITE && !thaum_simd::all_finite(s) {
+                    return None;
+                }
+                thaum_simd::__argmin_argmax_f64(s)
+            }
+            RawSampleSlice::F32(s) => {
+                if CHECK_FINITE && !thaum_simd::all_finite(s) {
+                    return None;
+                }
+                thaum_simd::__argmin_argmax_f32(s)
+            }
+        };
+    }
+
     let len = chunk.len();
     let v0 = chunk[0].sample_value();
 
@@ -404,31 +449,103 @@ fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
     let n = axis.len();
     let mut levels: Vec<Vec<PyramidBucket<X, Y>>> = Vec::new();
 
-    // Level 1: group consecutive raw samples in chunks of `fanout` using 4-way NEON-vectorizable
-    // `fminnm`/`fmaxnm` over 128-byte tiles (zero `axis` loads in the inner loop).
+    // Level 1: group consecutive raw samples in chunks of `fanout`.
+    // On `x86_64`, dispatch batched runtime AVX-512F / AVX2 `argmin_argmax_chunks` kernels
+    // (with a fused SIMD `all_finite` guard when `CHECK_FINITE` is enabled).
+    // On `aarch64` and non-raw sample types, run the 4-way NEON-vectorizable 128-byte tile loop.
     let level1_count = n.div_ceil(fanout);
     let mut level1 = Vec::with_capacity(level1_count);
 
-    for chunk_idx in 0..level1_count {
-        let start = chunk_idx * fanout;
-        let end = (start + fanout).min(n);
+    #[cfg(target_arch = "x86_64")]
+    let used_x86_fast_path = if let Some(raw_slice) = Y::raw_sample_slice(values) {
+        if CHECK_FINITE {
+            let finite = match raw_slice {
+                RawSampleSlice::F64(raw_y) => thaum_simd::all_finite(raw_y),
+                RawSampleSlice::F32(raw_y) => thaum_simd::all_finite(raw_y),
+            };
+            if !finite {
+                return None;
+            }
+        }
 
-        let (min_rel, max_rel) = chunk_extrema_indices::<Y, CHECK_FINITE>(&values[start..end])?;
-        let min_idx = start + min_rel;
-        let max_idx = start + max_rel;
+        let mut pairs = [(0usize, 0usize); PYRAMID_CHUNK_BATCH];
+        let mut chunk_idx = 0usize;
 
-        level1.push(PyramidBucket {
-            x_start: axis[start],
-            y_first: values[start],
-            x_min: axis[min_idx],
-            y_min: values[min_idx],
-            x_max: axis[max_idx],
-            y_max: values[max_idx],
-            x_end: axis[end - 1],
-            y_last: values[end - 1],
-            start_index: start,
-            end_index: end,
-        });
+        while chunk_idx < level1_count {
+            let batch_chunks = (level1_count - chunk_idx).min(PYRAMID_CHUNK_BATCH);
+            let sample_start = chunk_idx * fanout;
+            let sample_end = ((chunk_idx + batch_chunks) * fanout).min(n);
+
+            match raw_slice {
+                RawSampleSlice::F64(raw_y) => {
+                    thaum_simd::__argmin_argmax_chunks_f64(
+                        &raw_y[sample_start..sample_end],
+                        fanout,
+                        sample_start,
+                        &mut pairs[..batch_chunks],
+                    );
+                }
+                RawSampleSlice::F32(raw_y) => {
+                    thaum_simd::__argmin_argmax_chunks_f32(
+                        &raw_y[sample_start..sample_end],
+                        fanout,
+                        sample_start,
+                        &mut pairs[..batch_chunks],
+                    );
+                }
+            }
+
+            for (local_c, &(min_idx, max_idx)) in pairs[..batch_chunks].iter().enumerate() {
+                let start = sample_start + local_c * fanout;
+                let end = (start + fanout).min(n);
+
+                level1.push(PyramidBucket {
+                    x_start: axis[start],
+                    y_first: values[start],
+                    x_min: axis[min_idx],
+                    y_min: values[min_idx],
+                    x_max: axis[max_idx],
+                    y_max: values[max_idx],
+                    x_end: axis[end - 1],
+                    y_last: values[end - 1],
+                    start_index: start,
+                    end_index: end,
+                });
+            }
+
+            chunk_idx += batch_chunks;
+        }
+
+        true
+    } else {
+        false
+    };
+
+    #[cfg(not(target_arch = "x86_64"))]
+    let used_x86_fast_path = false;
+
+    if !used_x86_fast_path {
+        for chunk_idx in 0..level1_count {
+            let start = chunk_idx * fanout;
+            let end = (start + fanout).min(n);
+
+            let (min_rel, max_rel) = chunk_extrema_indices::<Y, CHECK_FINITE>(&values[start..end])?;
+            let min_idx = start + min_rel;
+            let max_idx = start + max_rel;
+
+            level1.push(PyramidBucket {
+                x_start: axis[start],
+                y_first: values[start],
+                x_min: axis[min_idx],
+                y_min: values[min_idx],
+                x_max: axis[max_idx],
+                y_max: values[max_idx],
+                x_end: axis[end - 1],
+                y_last: values[end - 1],
+                start_index: start,
+                end_index: end,
+            });
+        }
     }
 
     levels.push(level1);
@@ -451,7 +568,7 @@ fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
             let mut ext = Extrema::from_bucket(first);
 
             for &bucket in &prev[(start + 1)..end] {
-                ext.merge_bucket(bucket);
+                ext.merge_bucket_ascending(bucket);
             }
 
             next.push(PyramidBucket {
@@ -835,14 +952,15 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
         }
 
         // When zoomed tightly enough that each bucket spans only a few raw samples,
-        // delegate directly to `Trace::decimate_minmax_lod_into` on level 0.
+        // delegate directly to `decimate_minmax_lod_slices` on already-validated level 0.
         if raw_count <= target_buckets.saturating_mul(self.fanout.saturating_mul(2)) {
-            let sub = Trace::from_slices(
+            return decimate_minmax_lod_slices(
                 &self.axis[raw_start..raw_end],
                 &self.values[raw_start..raw_end],
-            )?;
-
-            return sub.decimate_minmax_lod_into(target_buckets, out_x, out_y);
+                target_buckets,
+                out_x,
+                out_y,
+            );
         }
 
         let raw_count_u128 = raw_count as u128;

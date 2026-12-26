@@ -59,7 +59,7 @@ Only `std` is enabled by default to keep the dependency footprint small. Disable
 
 ## Verification and proof notes
 
-Core invariants are checked by the [compile-fail type-safety matrix](https://github.com/witchcraft-eda/thaum/blob/main/tests/compile_fail/safety_matrix.md), BIPM SI / CODATA 2022 reference suites, JCGM 100:2008 GUM Annex H regression tests, and written technical proof notes:
+Core invariants are checked by the [compile-fail type-safety matrix](https://github.com/witchcraft-eda/thaum/blob/main/tests/compile_fail/safety_matrix.md), BIPM SI / CODATA 2022 reference suites, JCGM 100:2008 GUM Annex H regression tests, `cargo kani` bounded model checking, `cargo-fuzz` parser fuzzing, and written technical proof notes:
 
 - [Dimensional and affine soundness](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/dimensional_and_affine_soundness.md) — SI dimension algebra, nominal kind separation, and affine torsor laws for temperatures, pressures, and spatial points.
 - [Lie-group geometry and automatic differentiation](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/lie_group_geometry_and_ad.md) — `SO(3)` / `SE(3)` tangent charts, dual-quaternion seeding, and first-/second-order forward-mode AD exactness.
@@ -67,6 +67,36 @@ Core invariants are checked by the [compile-fail type-safety matrix](https://git
 - [Mesh operators, SE(3) kinematics, reverse AD, Taylor models, and GUM supplements](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/mesh_operators_and_gum_supplements.md) — Discrete de Rham cochain exactness, `SE(3)` adjoint power invariance and splines, reverse-mode AD adjoint invariance, certified Taylor model containment, and JCGM 101/102 coverage soundness.
 - [Axis formatting, 4-tuple LOD pyramids, exact DBU arithmetic, and 3D mask extrusion](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/axis_formatting_and_dbu_exactness.md) — Wilkinson/Heckbert SI tick bounds, glitch-exact `(first, min, max, last)` LOD continuity, exact `i64`/`i128` DBU round-trips & predicates, Dompierre conforming prism-to-tetrahedron watertightness ($\chi = 2$), and Kani/`cargo-fuzz` coverage.
 - [Pure-Rust CDT/3D meshing, Nédélec/Raviart–Thomas FEM, causal materials, and typed expressions](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/cdt_nedelec_fem_and_typed_expr.md) — Exact Shewchuk predicates, Rivara–Plaza LEPP conformity & termination, exact de Rham complex for `H^1`/`H(curl)` (1st & 2nd order)/`H(div)` with Hiptmair–Xu `AMS` & spurious-mode-free Maxwell cavities, Djordjevic–Sarkar Kramers–Kronig passivity, STL quantitative duality, and exact `i128` rational Buckingham $\Pi$ nullspace soundness.
+
+### Performance and verification scorecard (AMD Zen 5)
+
+Measured on an AMD Ryzen 7 9800X3D (Zen 5, native 512-bit `AVX-512F` + `AVX2` + `FMA`, Linux x86_64 default release build using runtime `AVX-512F` dispatch, exact bit/`NaN`/signed-zero parity with scalar):
+
+- **Zero-cost assembly audit (`-C target-cpu=native`)**: 18 / 18 typed `Quantity<T>`, `Temperature`, and `Reading` arithmetic & unit-conversion loops emit **0 extra instructions** and **0 cross-crate calls** compared with raw `f64` loops across `opt-level=s`, `2`, and `3` (including `Reading<Temperature, Celsius>::in_unit(fahrenheit)` auto-vectorizing to 512-bit `zmm` registers).
+- **Zero warm-loop heap allocations**: Verified via thread-local and global counting allocator ([tests/unit_allocations.rs](https://github.com/witchcraft-eda/thaum/blob/main/tests/unit_allocations.rs)) with **`0` allocations** post-init across `thaum-core` typed arithmetic/conversion loops, `thaum-simd` (`f64` & `f32`), `Trace::decimate_minmax_lod_into`, `WaveformPyramid::{query_viewport_into, decimate_level_into}`, and companion crates.
+- **Formal verification (`cargo kani -p thaum-core --all-features`)**: Kani `0.69.0` / CBMC `6.11.0` — **5 / 5 harnesses verified** (1,538 / 1,538 checks, **0 counterexamples**): `dyn_quantity_dimension_safety`, `absolute_pressure_non_negative_invariant`, `temperature_affine_torsor_invariants`, `si_prefix_exact_power_of_ten_invariants`, and `dimension_abelian_group_laws`.
+- **Parser fuzzing (`cargo +nightly fuzz`, libFuzzer + ASan, 60 s per target)**: **5,489,265** total executions, **0 crashes / 0 panics** across `fuzz_spice` (873,550 runs), `fuzz_ucum` (2,207,983 runs), and `fuzz_dsi` (2,407,732 runs).
+
+| Kernel / Workload (Zen 5, runtime `AVX-512F`) | Baseline | Optimized | Speedup |
+| :--- | ---: | ---: | ---: |
+| `thaum_simd::min_max` (`f64`, 512 KiB) | 13.96 GB/s | **235.97 GB/s** | 16.9× |
+| `thaum_simd::max_abs` (`f64`, 512 KiB) | 14.11 GB/s | **256.01 GB/s** | 18.1× |
+| `thaum_simd::sum_abs` (`f64`, 512 KiB) | 7.85 GB/s | **125.76 GB/s** | 16.0× |
+| `thaum_simd::norm_l2` (`f64`, 512 KiB) | 5.86 GB/s | **103.89 GB/s** | 17.7× |
+| `thaum_simd::axpy_slice` (`f64`, 512 KiB) | 187.34 GB/s | **238.29 GB/s** | 1.3× |
+| `thaum_simd::clamp_into` (`f64`, 512 KiB) | 93.25 GB/s | **180.34 GB/s** | 1.9× |
+| `thaum_simd::min_max` (`f32`, 512 KiB) | 6.98 GB/s | **246.07 GB/s** | 35.3× |
+| `thaum_simd::max_abs` (`f32`, 512 KiB) | 7.06 GB/s | **250.64 GB/s** | 35.5× |
+| `thaum_simd::sum_abs` (`f32`, 512 KiB) | 4.52 GB/s | **124.56 GB/s** | 27.6× |
+| `thaum_simd::norm_l2` (`f32`, 512 KiB) | 2.80 GB/s | **45.36 GB/s** | 16.2× |
+| `thaum_simd::clamp_into` (`f32`, 512 KiB) | 89.19 GB/s | **186.88 GB/s** | 2.1× |
+| `Trace::decimate_minmax_lod_into` (`N = 1M -> 1024`) | 12.77 GB/s | **58.36 GB/s** | 4.6× |
+| `Trace::decimate_minmax_lod_into` (`N = 8M -> 1024`, 64 MiB) | — | **60.60 GB/s** | — |
+| `WaveformPyramid::from_trace` (`f = 8`, `N = 1M`) | 3.35 GB/s | **4.87 GB/s** | 1.5× |
+| `WaveformPyramid::from_shared` (`f = 8`, `N = 1M`, zero-copy) | — | **11.65 GB/s** | — |
+| `WaveformPyramid::query_viewport_into` (zoom 12k samples) | 6.19 GB/s | **17.94 GB/s** | 2.9× |
+| `WaveformPyramid::query_viewport_into` (full `N = 1M`, `f = 8`) | 292.93 GB/s | **310.80 GB/s** | 1.1× |
+| `WaveformPyramid::query_viewport_into` (full `N = 8M`, `f = 8`) | — | **1958.95 GB/s** | — |
 
 ## Development
 

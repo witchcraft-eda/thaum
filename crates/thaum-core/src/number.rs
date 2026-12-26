@@ -14,6 +14,7 @@ impl<V: Coordinate> ConstantRepresentation for V
 where
     V::Scalar: RealScalar,
 {
+    #[inline(always)]
     fn constant_from_si(value: f64) -> Self {
         V::from_si(V::Scalar::from_f64(value))
     }
@@ -54,12 +55,14 @@ pub struct Number<R>(pub(crate) R);
 
 impl<R> Number<R> {
     /// Wrap a backing scalar or differentiable value as a dimensionless [`Number`].
+    #[inline(always)]
     pub const fn from_inner(value: R) -> Self {
         Self(value)
     }
 
     /// Extract the backing representation. For a differentiated number this
     /// returns the complete dual, including its tangent.
+    #[inline(always)]
     pub fn into_inner(self) -> R {
         self.0
     }
@@ -143,12 +146,14 @@ macro_rules! arithmetic {
         impl<R: $trait<Output = R>> $trait for Number<R> {
             type Output = Self;
 
+            #[inline(always)]
             fn $method(self, rhs: Self) -> Self {
                 Self(self.0 $op rhs.0)
             }
         }
 
         impl<R: Copy + $trait<Output = R>> $assign for Number<R> {
+            #[inline(always)]
             fn $assign_method(&mut self, rhs: Self) {
                 *self = *self $op rhs;
             }
@@ -157,6 +162,7 @@ macro_rules! arithmetic {
         impl<R: NumberRepresentation> $trait<f64> for Number<R> {
             type Output = Self;
 
+            #[inline(always)]
             fn $method(self, rhs: f64) -> Self {
                 Self(self.0 $op R::constant_from_si(rhs))
             }
@@ -165,12 +171,14 @@ macro_rules! arithmetic {
         impl<R: NumberRepresentation> $trait<Number<R>> for f64 {
             type Output = Number<R>;
 
+            #[inline(always)]
             fn $method(self, rhs: Number<R>) -> Self::Output {
                 Number(R::constant_from_si(self) $op rhs.0)
             }
         }
 
         impl<R: NumberRepresentation> $assign<f64> for Number<R> {
+            #[inline(always)]
             fn $assign_method(&mut self, rhs: f64) {
                 *self = *self $op rhs;
             }
@@ -186,6 +194,7 @@ arithmetic!(Div, div, DivAssign, div_assign, /);
 impl<R: Neg<Output = R>> Neg for Number<R> {
     type Output = Self;
 
+    #[inline(always)]
     fn neg(self) -> Self {
         Self(-self.0)
     }
@@ -269,12 +278,14 @@ macro_rules! ordinary {
         crate::__scalar_space!(Number<$scalar>, $scalar);
 
         impl From<$scalar> for Number<$scalar> {
+            #[inline(always)]
             fn from(value: $scalar) -> Self {
                 Self(value)
             }
         }
 
         impl From<Number<$scalar>> for $scalar {
+            #[inline(always)]
             fn from(value: Number<$scalar>) -> Self {
                 value.0
             }
@@ -282,9 +293,11 @@ macro_rules! ordinary {
 
         impl broomstick_core::Coordinate for Number<$scalar> {
             type Repr = $scalar;
+            #[inline(always)]
             fn into_scalar(self) -> $scalar {
                 self.0
             }
+            #[inline(always)]
             fn from_scalar(value: $scalar) -> Self {
                 Self(value)
             }
@@ -292,6 +305,13 @@ macro_rules! ordinary {
 
         impl crate::Coordinate for Number<$scalar> {
             type Scalar = $scalar;
+
+            #[inline(always)]
+            fn raw_coordinate_slice(
+                values: &[Self],
+            ) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+                crate::physical_quantity::number_sample_slice(values)
+            }
         }
 
         impl crate::FloatClassification for Number<$scalar> {

@@ -30,6 +30,13 @@ pub trait SampleValue: Copy {
 
     /// Reconstruct a sample value from its `f64` coordinate, returning `None` if outside the valid domain.
     fn try_from_sample(value: f64) -> Option<Self>;
+
+    /// Borrow contiguous raw float storage when `Self` is transparently backed by `f64` or `f32`.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn raw_sample_slice(_values: &[Self]) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        None
+    }
 }
 
 /// Change in `Y` per change in `X`, even if the quotient has no named unit.
@@ -115,12 +122,19 @@ impl<Q: LocalValue> SampleValue for Q {
     type Step = Q::Difference;
     type StepQuantity = Q::Difference;
 
+    #[inline(always)]
     fn sample_value(self) -> f64 {
         self.nominal_si_f64()
     }
 
+    #[inline(always)]
     fn try_from_sample(value: f64) -> Option<Self> {
         Self::try_from_nominal_si_f64(value)
+    }
+
+    #[inline(always)]
+    fn raw_sample_slice(values: &[Self]) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        Q::raw_local_slice(values)
     }
 }
 
@@ -129,17 +143,25 @@ impl<Q: Coordinate, S: StaticUnit> SampleValue for Reading<Q, S> {
     type Step = Self;
     type StepQuantity = Q;
 
+    #[inline(always)]
     fn step_scale() -> LinearScale {
         Unit::<Q, S>::from_spec(S::SPEC).conversion()
     }
 
+    #[inline(always)]
     fn sample_value(self) -> f64 {
         self.raw().to_f64()
     }
 
+    #[inline(always)]
     fn try_from_sample(value: f64) -> Option<Self> {
         let raw = Q::Scalar::from_f64(value);
         raw.to_f64().is_finite().then(|| Self::from_raw(raw))
+    }
+
+    #[inline(always)]
+    fn raw_sample_slice(values: &[Self]) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        crate::physical_quantity::reading_sample_slice(values)
     }
 }
 
@@ -148,17 +170,25 @@ impl<F: RealScalar, S: TemperatureScale> SampleValue for Reading<Temperature<F>,
     type Step = Reading<Quantity<kinds::TemperatureDifference, F>, S::Difference>;
     type StepQuantity = Quantity<kinds::TemperatureDifference, F>;
 
+    #[inline(always)]
     fn step_scale() -> LinearScale {
         S::UNIT.conversion().linear
     }
 
+    #[inline(always)]
     fn sample_value(self) -> f64 {
         self.raw().to_f64()
     }
 
+    #[inline(always)]
     fn try_from_sample(value: f64) -> Option<Self> {
         let raw = F::from_f64(value);
         raw.to_f64().is_finite().then(|| Self::from_raw(raw))
+    }
+
+    #[inline(always)]
+    fn raw_sample_slice(values: &[Self]) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        crate::physical_quantity::reading_sample_slice(values)
     }
 }
 

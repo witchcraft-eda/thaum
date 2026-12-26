@@ -60,7 +60,7 @@ impl RuntimeScale {
 
 impl sealed::Sealed for RuntimeScale {}
 impl UnitSpec for RuntimeScale {
-    #[inline]
+    #[inline(always)]
     fn factors(self) -> Factors {
         self.factors
     }
@@ -117,7 +117,7 @@ impl<E: Entry> sealed::Sealed for Named<E> {}
 impl<E: Entry> UnitSpec for Named<E> {
     const STATIC: Option<Factors> = Some(E::SCALE.factors);
 
-    #[inline]
+    #[inline(always)]
     fn factors(self) -> Factors {
         E::SCALE.factors
     }
@@ -137,7 +137,7 @@ pub struct Defined<'a> {
 
 impl sealed::Sealed for Defined<'_> {}
 impl UnitSpec for Defined<'_> {
-    #[inline]
+    #[inline(always)]
     fn factors(self) -> Factors {
         self.scale.factors
     }
@@ -159,7 +159,7 @@ impl<L: UnitSpec, R: UnitSpec, const D: bool> UnitSpec for Compound<L, R, D> {
         _ => None,
     };
 
-    #[inline]
+    #[inline(always)]
     fn factors(self) -> Factors {
         match Self::STATIC {
             Some(factors) => factors,

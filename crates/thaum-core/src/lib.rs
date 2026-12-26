@@ -352,6 +352,8 @@ pub use numeric::{Coordinate, FloatClassification, RealScalar};
 pub use parsing::ParseQuantityError;
 #[cfg(feature = "alloc")]
 pub use parsing::spice::{SpiceCaseMode, SpiceDialect};
+#[doc(hidden)]
+pub use physical_quantity::RawSampleSlice;
 pub use physical_quantity::{PhysicalKind, PhysicalQuantity, ScalarStorage};
 #[cfg(feature = "alloc")]
 pub use prefixed::{PrefixedUnit, QuantityKind, format_ascii_prefixed, format_ascii_prefixed_f32};

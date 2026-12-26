@@ -261,3 +261,96 @@ unsafe impl<T: Arithmetic, Q: PhysicalQuantity<T>> ScalarStorage<T> for Q {}
 unsafe impl ScalarStorage<f32> for crate::Temperature<f32> {}
 // SAFETY: identical to the single-precision representation above.
 unsafe impl ScalarStorage<f64> for crate::Temperature<f64> {}
+
+/// Read-only view over contiguous `f64` or `f32` storage underlying a slice of
+/// transparent [`crate::SampleValue`] elements.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum RawSampleSlice<'a> {
+    /// Contiguous `f64` sample coordinates.
+    F64(&'a [f64]),
+    /// Contiguous `f32` sample coordinates.
+    F32(&'a [f32]),
+}
+
+/// Reinterpret a slice of a `#[repr(transparent)]` wrapper around `F` as a read-only
+/// [`RawSampleSlice`].
+///
+/// # Safety
+///
+/// `T` must be `#[repr(transparent)]` over `F` so that `&[T]` has identical layout,
+/// alignment, and valid read-only float representation to `&[F]`.
+#[inline(always)]
+unsafe fn transparent_sample_slice<T, F: crate::RealScalar>(
+    values: &[T],
+) -> Option<RawSampleSlice<'_>> {
+    use core::any::TypeId;
+
+    if TypeId::of::<F>() == TypeId::of::<f64>() {
+        debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<f64>());
+        debug_assert_eq!(core::mem::align_of::<T>(), core::mem::align_of::<f64>());
+        // SAFETY: `TypeId` proves `F` is `f64`, and the caller guarantees `T` is
+        // `#[repr(transparent)]` over `F`.
+        let raw =
+            unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<f64>(), values.len()) };
+        Some(RawSampleSlice::F64(raw))
+    } else if TypeId::of::<F>() == TypeId::of::<f32>() {
+        debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<f32>());
+        debug_assert_eq!(core::mem::align_of::<T>(), core::mem::align_of::<f32>());
+        // SAFETY: `TypeId` proves `F` is `f32`, and the caller guarantees `T` is
+        // `#[repr(transparent)]` over `F`.
+        let raw =
+            unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<f32>(), values.len()) };
+        Some(RawSampleSlice::F32(raw))
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+pub(crate) fn quantity_sample_slice<K, F: crate::RealScalar>(
+    values: &[crate::Quantity<K, F>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `Quantity<K, F>` is `#[repr(transparent)]` over `F`.
+    unsafe { transparent_sample_slice::<crate::Quantity<K, F>, F>(values) }
+}
+
+#[inline(always)]
+pub(crate) fn temperature_sample_slice<F: crate::RealScalar>(
+    values: &[crate::Temperature<F>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `Temperature<F>` is `#[repr(transparent)]` over `F`.
+    unsafe { transparent_sample_slice::<crate::Temperature<F>, F>(values) }
+}
+
+#[inline(always)]
+pub(crate) fn abs_pressure_sample_slice<F: crate::RealScalar>(
+    values: &[crate::AbsolutePressure<F>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `AbsolutePressure<F>` is `#[repr(transparent)]` over `Quantity<Pressure, F>` over `F`.
+    unsafe { transparent_sample_slice::<crate::AbsolutePressure<F>, F>(values) }
+}
+
+#[inline(always)]
+pub(crate) fn gauge_pressure_sample_slice<F: crate::RealScalar>(
+    values: &[crate::GaugePressure<F>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `GaugePressure<F>` is `#[repr(transparent)]` over `Quantity<Pressure, F>` over `F`.
+    unsafe { transparent_sample_slice::<crate::GaugePressure<F>, F>(values) }
+}
+
+#[inline(always)]
+pub(crate) fn reading_sample_slice<Q: crate::ReadingQuantity, S>(
+    values: &[crate::Reading<Q, S>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `Reading<Q, S>` is `#[repr(transparent)]` over `Q::Raw`.
+    unsafe { transparent_sample_slice::<crate::Reading<Q, S>, Q::Raw>(values) }
+}
+
+#[inline(always)]
+pub(crate) fn number_sample_slice<F: crate::RealScalar>(
+    values: &[Number<F>],
+) -> Option<RawSampleSlice<'_>> {
+    // SAFETY: `Number<F>` is `#[repr(transparent)]` over `F`.
+    unsafe { transparent_sample_slice::<Number<F>, F>(values) }
+}

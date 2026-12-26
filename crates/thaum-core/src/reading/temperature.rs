@@ -18,11 +18,13 @@ impl<F: RealScalar> ReadingQuantity for Temperature<F> {
 
 impl<F: RealScalar, S: TemperatureScale> TemperatureUnit<Temperature<F>, S> {
     /// Store a point at its original scale, including its origin.
+    #[inline(always)]
     pub const fn reading(self, raw: F) -> Reading<Temperature<F>, S> {
         Reading::from_raw(raw)
     }
 
     /// Convert a canonical temperature to this scale.
+    #[inline(always)]
     pub fn reading_from(self, point: Temperature<F>) -> Reading<Temperature<F>, S> {
         self.reading(point.in_unit(self))
     }
@@ -50,11 +52,13 @@ impl<F: RealScalar, S: TemperatureScale> TemperatureUnit<Temperature<F>, S> {
 
 impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
     /// Recover the temperature unit for this reading's scale.
+    #[inline(always)]
     pub const fn unit(self) -> TemperatureUnit<Temperature<F>, S> {
         S::UNIT.retype()
     }
 
     /// Convert to a canonical temperature point in kelvin.
+    #[inline(always)]
     pub fn into_quantity(self) -> Temperature<F> {
         self.unit().at(self.raw())
     }
@@ -117,6 +121,7 @@ impl<F: RealScalar, S: TemperatureScale> Reading<Temperature<F>, S> {
 
     /// Convert between point scales without storing an intermediate
     /// kelvin value at single precision.
+    #[inline(always)]
     pub fn in_unit<P>(self, target: TemperatureUnit<Temperature<P>, impl Copy>) -> F {
         F::from_f64(
             self.unit()

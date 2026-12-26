@@ -3,6 +3,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     fmt::Write,
     hint::black_box,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
@@ -15,17 +16,37 @@ struct Counter;
 static ALLOCATOR: Counter = Counter;
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    static THREAD_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
 // SAFETY: All requests are forwarded to System with the original layout.
 // The default implementations of realloc and alloc_zeroed also call alloc.
+// `THREAD_ALLOCATIONS` is `const`-initialized static TLS and never allocates.
 unsafe impl GlobalAlloc for Counter {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.fetch_add(1, Relaxed);
+        let _ = THREAD_ALLOCATIONS.try_with(|c| c.set(c.get().wrapping_add(1)));
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
+}
+
+#[inline]
+fn snapshot_allocs() -> (usize, usize) {
+    let global = ALLOCATIONS.load(Relaxed);
+    let thread = THREAD_ALLOCATIONS.with(Cell::get);
+    (global, thread)
+}
+
+#[inline]
+fn assert_zero_allocs(before: (usize, usize), label: &str) {
+    let after = snapshot_allocs();
+    assert_eq!(after.1 - before.1, 0, "{label} allocated on current thread");
+    assert_eq!(after.0 - before.0, 0, "{label} allocated globally");
 }
 
 #[test]
@@ -71,7 +92,7 @@ fn check_core_allocations() {
     let mut output = String::with_capacity(128);
     let speed = black_box(3.0) * meter / second;
 
-    let start = ALLOCATIONS.load(Relaxed);
+    let before = snapshot_allocs();
     let metric = millimeter / second;
     let custom = pitch.unit() / second;
     let value = speed.in_unit(metric);
@@ -82,11 +103,35 @@ fn check_core_allocations() {
         speed.display_in(custom)
     )
     .unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
-
-    assert_eq!(count, 0, "thaum-core conversion/display hot path allocated");
+    assert_zero_allocs(before, "thaum-core conversion/display hot path");
     assert_eq!(value, 3000.0);
     assert_eq!(output, "3000 mm/s = 150 long_fixture_pitch_instrument/s");
+
+    // Warm typed Quantity<T>, Temperature, and Reading arithmetic/conversion loops.
+    let voltages: Vec<Voltage> = (1..=256).map(|i| (i as f64 * 0.01) * volt).collect();
+    let currents: Vec<Current> = (1..=256).map(|i| (i as f64 * 0.002) * ampere).collect();
+    let readings: Vec<_> = (0..256)
+        .map(|i| celsius.reading(-40.0 + i as f64 * 0.5))
+        .collect();
+    let mut power_acc = Power::ZERO;
+    let mut energy_acc = Energy::ZERO;
+    let mut temp_f_sum = 0.0_f64;
+    let dt = black_box(1.0) * millisecond;
+
+    let before = snapshot_allocs();
+    for ((&v, &i), &r) in voltages.iter().zip(&currents).zip(&readings) {
+        let p: Power = v * i;
+        let r_ohm: Resistance = v / i;
+        let check_v: Voltage = r_ohm * i;
+        power_acc += p;
+        energy_acc += (check_v * i) * dt;
+        temp_f_sum += r.in_unit(imperial::fahrenheit);
+        temp_f_sum += r.into_quantity().in_unit(kelvin);
+    }
+    assert_zero_allocs(before, "thaum-core typed Quantity/Reading warm loop");
+    assert!(black_box(power_acc).in_unit(watt) > 0.0);
+    assert!(black_box(energy_acc).in_unit(millijoule) > 0.0);
+    assert!(black_box(temp_f_sum).is_finite());
 }
 
 #[cfg(feature = "series")]
@@ -100,7 +145,7 @@ fn check_series_allocations() {
     let mut converted = vec![0.; readings.len()];
     let times: Vec<_> = (0..readings.len()).map(|i| i as f64).collect();
 
-    let start = ALLOCATIONS.load(Relaxed);
+    let before = snapshot_allocs();
     let indexed_sum: f64 = (0..readings.len())
         .map(|i| readings.get_si(i).unwrap())
         .sum();
@@ -110,9 +155,7 @@ fn check_series_allocations() {
     let mean = readings.mean_si();
     let rms = readings.rms_si();
     let integral = readings.trapezoidal_integral_si(&times).unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
-
-    assert_eq!(count, 0, "PrefixedSeries hot paths allocated");
+    assert_zero_allocs(before, "PrefixedSeries hot paths");
     assert_eq!(indexed_sum, 1024.);
     assert_eq!(iter_sum, 1024.);
     assert_eq!(last, Some(0.125 * volt));
@@ -121,62 +164,107 @@ fn check_series_allocations() {
     assert_eq!(integral, 8191. * 0.125);
     assert!(converted.iter().all(|&value| value == 0.125));
 
-    let sample_count = 1024;
-    let buckets = 32;
-    let trace_times: Vec<Time> = (0..sample_count).map(|i| i as f64 * millisecond).collect();
+    // Large f64 trace & pyramid exercising AVX-512F / AVX2 batched decimation and zoom queries.
+    let sample_count = 8192;
+    let buckets = 128;
+    let trace_times: Vec<Time> = (0..sample_count).map(|i| i as f64 * microsecond).collect();
     let trace_volts: Vec<Voltage> = (0..sample_count)
         .map(|i| (i as f64 * 0.05).sin() * volt)
         .collect();
     let trace = Trace::new(trace_times, trace_volts).unwrap();
-    let mut out_x = vec![Time::ZERO; 2 * buckets];
-    let mut out_y = vec![Voltage::ZERO; 2 * buckets];
+    let pyramid = WaveformPyramid::from_trace(&trace, 8).unwrap();
+    let mut out_x = vec![Time::ZERO; sample_count];
+    let mut out_y = vec![Voltage::ZERO; sample_count];
 
-    let start = ALLOCATIONS.load(Relaxed);
-    let written = trace
-        .decimate_minmax_lod_into(black_box(buckets), &mut out_x, &mut out_y)
+    let before = snapshot_allocs();
+    let written_lod = trace
+        .decimate_minmax_lod_into(
+            black_box(buckets),
+            &mut out_x[..2 * buckets],
+            &mut out_y[..2 * buckets],
+        )
         .unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
-
-    assert_eq!(count, 0, "Trace::decimate_minmax_lod_into allocated");
-    assert!(written > 0 && written <= 2 * buckets);
-    assert!(out_x[..written].windows(2).all(|w| w[0] < w[1]));
+    // Zoomed-out tree query (uses coarse pyramid levels).
+    let written_wide = pyramid
+        .query_viewport_into(
+            black_box(0.0 * microsecond),
+            black_box(8191.0 * microsecond),
+            black_box(buckets),
+            &mut out_x[..2 * buckets],
+            &mut out_y[..2 * buckets],
+        )
+        .unwrap();
+    // Zoomed-in query (uses level-0 slice decimation directly).
+    let written_zoom = pyramid
+        .query_viewport_into(
+            black_box(1000.0 * microsecond),
+            black_box(1800.0 * microsecond),
+            black_box(buckets),
+            &mut out_x[..2 * buckets],
+            &mut out_y[..2 * buckets],
+        )
+        .unwrap();
+    // Tight passthrough viewport (<= 2 * buckets raw samples).
+    let written_pass = pyramid
+        .query_viewport_into(
+            black_box(1000.0 * microsecond),
+            black_box(1100.0 * microsecond),
+            black_box(buckets),
+            &mut out_x[..2 * buckets],
+            &mut out_y[..2 * buckets],
+        )
+        .unwrap();
+    let written_lvl1 = pyramid
+        .decimate_level_into(1, &mut out_x, &mut out_y)
+        .unwrap();
+    let written_lvl0 = pyramid
+        .decimate_level_into(0, &mut out_x, &mut out_y)
+        .unwrap();
+    assert_zero_allocs(
+        before,
+        "Trace::decimate_minmax_lod_into & WaveformPyramid f64 warm paths",
+    );
+    assert!(written_lod > 0 && written_lod <= 2 * buckets);
+    assert!(written_wide > 0 && written_wide <= 2 * buckets);
+    assert!(written_zoom > 0 && written_zoom <= 2 * buckets);
+    assert_eq!(written_pass, 101);
+    assert!(written_lvl1 > 0);
+    assert_eq!(written_lvl0, sample_count);
 
     // 4-tuple WaveformPyramid & DigitalTrack zero-allocation hot queries.
-    let pyramid = WaveformPyramid::from_trace(&trace, 16).unwrap();
+    let pyramid_4t = WaveformPyramid::from_trace(&trace, 16).unwrap();
     let mut cols = vec![EnvelopeColumn::single(Time::ZERO, Voltage::ZERO); 32];
     let mut poly_x = vec![Time::ZERO; 128];
     let mut poly_y = vec![Voltage::ZERO; 128];
 
-    let start = ALLOCATIONS.load(Relaxed);
-    let col_count = pyramid
+    let before = snapshot_allocs();
+    let col_count = pyramid_4t
         .query_columns_into(
-            black_box(10.0 * millisecond),
-            black_box(900.0 * millisecond),
+            black_box(100.0 * microsecond),
+            black_box(7000.0 * microsecond),
             32,
             &mut cols,
         )
         .unwrap();
-    let poly_count = pyramid
+    let poly_count = pyramid_4t
         .query_polyline_4tuple_into(
-            black_box(10.0 * millisecond),
-            black_box(900.0 * millisecond),
+            black_box(100.0 * microsecond),
+            black_box(7000.0 * microsecond),
             32,
             &mut poly_x,
             &mut poly_y,
         )
         .unwrap();
-    let vp_count = pyramid
+    let vp_count = pyramid_4t
         .query_viewport_into(
-            black_box(10.0 * millisecond),
-            black_box(900.0 * millisecond),
+            black_box(100.0 * microsecond),
+            black_box(7000.0 * microsecond),
             32,
             &mut poly_x,
             &mut poly_y,
         )
         .unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
-
-    assert_eq!(count, 0, "WaveformPyramid hot queries allocated");
+    assert_zero_allocs(before, "WaveformPyramid 4-tuple hot queries");
     assert!(col_count > 0 && col_count <= 32);
     assert!(poly_count > 0 && poly_count <= 128);
     assert!(vp_count > 0 && vp_count <= 128);
@@ -209,7 +297,7 @@ fn check_series_allocations() {
     let placeholder = &track.transitions()[0].value;
     let mut segs = [(Time::ZERO, Time::ZERO, placeholder); 8];
 
-    let start = ALLOCATIONS.load(Relaxed);
+    let before = snapshot_allocs();
     let val = track.value_at(black_box(7.5 * nanosecond));
     let n_segs = track
         .query_segments_into(
@@ -218,11 +306,55 @@ fn check_series_allocations() {
             &mut segs,
         )
         .unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
-
-    assert_eq!(count, 0, "DigitalTrack hot queries allocated");
+    assert_zero_allocs(before, "DigitalTrack hot queries");
     assert!(val.is_some());
     assert_eq!(n_segs, 4);
+
+    // f32 trace & pyramid zero-alloc verification.
+    {
+        use thaum::f32 as t32;
+
+        let t32_x: Vec<t32::Time> = (0..sample_count)
+            .map(|i| i as f32 * t32::microsecond)
+            .collect();
+        let t32_y: Vec<t32::Voltage> = (0..sample_count)
+            .map(|i| (i as f32 * 0.05).sin() * t32::volt)
+            .collect();
+        let trace32 = Trace::new(t32_x, t32_y).unwrap();
+        let pyramid32 = WaveformPyramid::from_trace(&trace32, 8).unwrap();
+        let mut out32_x = vec![t32::Time::ZERO; 2 * buckets];
+        let mut out32_y = vec![t32::Voltage::ZERO; 2 * buckets];
+
+        let before = snapshot_allocs();
+        let w_lod32 = trace32
+            .decimate_minmax_lod_into(black_box(buckets), &mut out32_x, &mut out32_y)
+            .unwrap();
+        let w_wide32 = pyramid32
+            .query_viewport_into(
+                black_box(0.0 * t32::microsecond),
+                black_box(8191.0 * t32::microsecond),
+                black_box(buckets),
+                &mut out32_x,
+                &mut out32_y,
+            )
+            .unwrap();
+        let w_zoom32 = pyramid32
+            .query_viewport_into(
+                black_box(1000.0 * t32::microsecond),
+                black_box(1800.0 * t32::microsecond),
+                black_box(buckets),
+                &mut out32_x,
+                &mut out32_y,
+            )
+            .unwrap();
+        assert_zero_allocs(
+            before,
+            "Trace::decimate_minmax_lod_into & WaveformPyramid f32 warm paths",
+        );
+        assert!(w_lod32 > 0 && w_lod32 <= 2 * buckets);
+        assert!(w_wide32 > 0 && w_wide32 <= 2 * buckets);
+        assert!(w_zoom32 > 0 && w_zoom32 <= 2 * buckets);
+    }
 }
 
 #[cfg(feature = "arrays")]
@@ -270,12 +402,14 @@ fn check_arrays_allocations() {
 #[cfg(feature = "simd")]
 fn check_simd_allocations() {
     use thaum::simd::{
-        all_finite, axpy_into, clamp_into, dot_blocked_neumaier, from_unit_slice, max_abs, min_max,
-        norm_l2, prefix_sum_into, sum_abs, sum_blocked_neumaier, temperatures_to_kelvin_slice,
-        to_unit_slice,
+        abs_slice, add_slice, all_finite, axpy_into, axpy_slice, clamp_into, dot_blocked_neumaier,
+        from_unit_slice, max_abs, min_max, norm_l2, norm2, prefix_sum_into, rms, scale_slice,
+        sub_slice, sum_abs, sum_blocked_neumaier, temperatures_from_celsius_slice,
+        temperatures_to_celsius_slice, temperatures_to_kelvin_slice, to_unit_slice,
     };
 
-    let n: usize = 64;
+    // Odd length > 256 exercises AVX-512F 4x-unrolled loops + single-vector + scalar tails.
+    let n: usize = 257;
     let lengths: Vec<Length> = (1..=n).map(|i| i as f64 * millimeter).collect();
     let signed_lengths: Vec<Length> = (0..n)
         .map(|i| {
@@ -286,19 +420,30 @@ fn check_simd_allocations() {
     let forces: Vec<Force> = vec![2.0 * newton; n];
     let voltages: Vec<Voltage> = vec![4.0 * volt; n];
     let currents: Vec<Current> = vec![0.5 * ampere; n];
-    let temps: Vec<Temperature> = (0..n).map(|i| celsius.at(-20.0 + i as f64 * 2.5)).collect();
+    let temps: Vec<Temperature> = (0..n).map(|i| celsius.at(-20.0 + i as f64 * 0.5)).collect();
 
     let mut raw_mm = vec![0.0_f64; n];
     let mut lengths_roundtrip = vec![Length::ZERO; n];
+    let mut lengths_buf = vec![Length::ZERO; n];
+    let mut lengths_axpy = signed_lengths.clone();
     let mut kelvin_out = vec![0.0_f64; n];
+    let mut celsius_out = vec![0.0_f64; n];
+    let mut temps_roundtrip = vec![celsius.at(0.0); n];
     let mut currents_out = vec![Current::ZERO; n];
     let mut prefix_out = vec![Length::ZERO; n];
     let mut clamped_temps = vec![celsius.at(0.0); n];
 
-    let start = ALLOCATIONS.load(Relaxed);
+    let before = snapshot_allocs();
     to_unit_slice(&lengths, millimeter, &mut raw_mm).unwrap();
     from_unit_slice(&raw_mm, millimeter, &mut lengths_roundtrip).unwrap();
     temperatures_to_kelvin_slice(&temps, &mut kelvin_out).unwrap();
+    temperatures_to_celsius_slice(&temps, &mut celsius_out).unwrap();
+    temperatures_from_celsius_slice(&celsius_out, &mut temps_roundtrip).unwrap();
+    add_slice(&lengths, &signed_lengths, &mut lengths_buf).unwrap();
+    sub_slice(&lengths, &signed_lengths, &mut lengths_buf).unwrap();
+    scale_slice(&lengths, 2.5, &mut lengths_buf).unwrap();
+    axpy_slice(0.5, &lengths, &mut lengths_axpy).unwrap();
+    abs_slice(&signed_lengths, &mut lengths_buf).unwrap();
     let finite = all_finite(&lengths);
     let extrema = min_max(&lengths);
     let total = sum_blocked_neumaier(&lengths);
@@ -308,6 +453,8 @@ fn check_simd_allocations() {
     let l1 = sum_abs(&signed_lengths);
     let linf = max_abs(&signed_lengths);
     let l2 = norm_l2(&signed_lengths);
+    let l2_alias = norm2(&signed_lengths);
+    let rms_val = rms(&signed_lengths);
     clamp_into(
         &temps,
         celsius.at(0.0),
@@ -315,23 +462,74 @@ fn check_simd_allocations() {
         &mut clamped_temps,
     )
     .unwrap();
-    let count = ALLOCATIONS.load(Relaxed) - start;
+    assert_zero_allocs(before, "thaum-simd f64 hot paths");
 
-    assert_eq!(count, 0, "thaum-simd hot paths allocated");
     assert_eq!(raw_mm[0], 1.0);
     assert_eq!(lengths_roundtrip[0], 1.0 * millimeter);
     assert!((kelvin_out[0] - 253.15).abs() < 1e-12);
+    assert!((celsius_out[0] - (-20.0)).abs() < 1e-12);
+    assert!((temps_roundtrip[0] - temps[0]).abs() < 1e-12 * delta_kelvin);
     assert!(finite);
     assert_eq!(extrema, Some((1.0 * millimeter, n as f64 * millimeter)));
-    assert!((total - 2.08 * meter).abs() < 1e-12 * meter);
-    assert!((work - 4.16 * joule).abs() < 1e-12 * joule);
+    assert!((total - 33.153 * meter).abs() < 1e-10 * meter);
+    assert!((work - 66.306 * joule).abs() < 1e-10 * joule);
     assert_eq!(currents_out[0], 2.5 * ampere);
-    assert!((prefix_out[n - 1] - total).abs() < 1e-12 * meter);
-    assert_eq!(l1, 2080.0 * meter);
-    assert_eq!(linf, Some(64.0 * meter));
-    assert!(l2 > 64.0 * meter && l2.is_finite());
+    assert!((prefix_out[n - 1] - total).abs() < 1e-10 * meter);
+    assert_eq!(l1, 33153.0 * meter);
+    assert_eq!(linf, Some(257.0 * meter));
+    assert_eq!(l2, l2_alias);
+    assert!(l2 > 257.0 * meter && l2.is_finite());
+    assert!(rms_val.is_some());
     assert_eq!(clamped_temps[0], celsius.at(0.0));
     assert_eq!(clamped_temps[n - 1], celsius.at(100.0));
+
+    // Also verify all f32 SIMD kernels allocate 0 times.
+    {
+        use thaum::f32 as t32;
+
+        let len32: Vec<t32::Length> = (1..=n).map(|i| i as f32 * t32::meter).collect();
+        let signed32: Vec<t32::Length> = (0..n)
+            .map(|i| {
+                let sign = if i.is_multiple_of(2) {
+                    1.0_f32
+                } else {
+                    -1.0_f32
+                };
+                sign * (i + 1) as f32 * t32::meter
+            })
+            .collect();
+        let v32 = vec![4.0_f32 * t32::volt; n];
+        let i32_in = vec![0.5_f32 * t32::ampere; n];
+        let mut buf32 = vec![t32::Length::ZERO; n];
+        let mut axpy32 = signed32.clone();
+        let mut i32_out = vec![t32::Current::ZERO; n];
+
+        let before = snapshot_allocs();
+        add_slice(&len32, &signed32, &mut buf32).unwrap();
+        sub_slice(&len32, &signed32, &mut buf32).unwrap();
+        scale_slice(&len32, 2.5, &mut buf32).unwrap();
+        axpy_slice(0.5, &len32, &mut axpy32).unwrap();
+        axpy_into(0.5_f32 * t32::siemens, &v32, &i32_in, &mut i32_out).unwrap();
+        abs_slice(&signed32, &mut buf32).unwrap();
+        clamp_into(
+            &signed32,
+            -50.0_f32 * t32::meter,
+            50.0_f32 * t32::meter,
+            &mut buf32,
+        )
+        .unwrap();
+        let mm32 = min_max(&signed32);
+        let ma32 = max_abs(&signed32);
+        let sa32 = sum_abs(&signed32);
+        let nl32 = norm_l2(&signed32);
+        assert_zero_allocs(before, "thaum-simd f32 hot paths");
+
+        assert!(mm32.is_some());
+        assert_eq!(ma32, Some(257.0_f32 * t32::meter));
+        assert!(sa32 > 0.0_f32 * t32::meter);
+        assert!(nl32.is_finite());
+        assert_eq!(i32_out[0], 2.5_f32 * t32::ampere);
+    }
 }
 
 #[cfg(feature = "tables")]

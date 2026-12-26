@@ -40,27 +40,41 @@ pub trait Coordinate: broomstick_core::Coordinate<Repr = Self::Scalar> {
     type Scalar: RealScalar;
 
     /// Extract the canonical SI value.
+    #[inline(always)]
     fn into_si(self) -> Self::Scalar {
         self.into_scalar()
     }
 
     /// Construct a coordinate from its canonical SI value.
+    #[inline(always)]
     fn from_si(value: Self::Scalar) -> Self {
         Self::from_scalar(value)
+    }
+
+    /// Borrow contiguous raw float storage when `Self` is transparently backed by `f64` or `f32`.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn raw_coordinate_slice(
+        _values: &[Self],
+    ) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+        None
     }
 }
 
 macro_rules! scalar {
-    ($ty:ty) => {
+    ($ty:ty, $variant:ident) => {
         impl FloatClassification for $ty {
+            #[inline(always)]
             fn is_finite(&self) -> bool {
                 <$ty>::is_finite(*self)
             }
 
+            #[inline(always)]
             fn is_nan(&self) -> bool {
                 <$ty>::is_nan(*self)
             }
 
+            #[inline(always)]
             fn is_infinite(&self) -> bool {
                 <$ty>::is_infinite(*self)
             }
@@ -68,8 +82,15 @@ macro_rules! scalar {
 
         impl crate::Coordinate for $ty {
             type Scalar = Self;
+
+            #[inline(always)]
+            fn raw_coordinate_slice(
+                values: &[Self],
+            ) -> Option<crate::physical_quantity::RawSampleSlice<'_>> {
+                Some(crate::physical_quantity::RawSampleSlice::$variant(values))
+            }
         }
     };
 }
-scalar!(f32);
-scalar!(f64);
+scalar!(f32, F32);
+scalar!(f64, F64);

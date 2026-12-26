@@ -264,7 +264,7 @@ impl<Q, S> Unit<Q, S> {
 impl<Q, S: UnitSpec> Unit<Q, S> {
     /// Retain the numeric conversion and any exact definition, discarding the
     /// expression type. Use `display_in_as` for a runtime-selected label.
-    #[inline]
+    #[inline(always)]
     pub fn erase(self) -> Unit<Q> {
         Unit::from_spec(RuntimeScale {
             factors: self.spec.factors(),
@@ -274,23 +274,23 @@ impl<Q, S: UnitSpec> Unit<Q, S> {
     }
 
     #[cfg_attr(not(feature = "alloc"), allow(dead_code))]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn scale(&self) -> f64 {
         self.spec.factors().0
     }
 
     /// The operation that converts a raw reading to canonical SI.
-    #[inline]
+    #[inline(always)]
     pub fn conversion(&self) -> LinearScale {
         LinearScale::from_factors(self.spec.factors())
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn scale_to_si(&self, value: f64) -> f64 {
         self.conversion().apply(value)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn scale_from_si(&self, si: f64) -> f64 {
         self.conversion().inverse().apply(si)
     }
@@ -330,6 +330,7 @@ pub trait TemperatureScale: Copy {
 
 impl<Q, S> TemperatureUnit<Q, S> {
     /// The conversion from this point unit to kelvin.
+    #[inline(always)]
     pub const fn conversion(&self) -> AffineScale {
         AffineScale {
             linear: self.scale,
@@ -338,10 +339,12 @@ impl<Q, S> TemperatureUnit<Q, S> {
     }
 
     /// Retain the origin and scale when selecting a point unit at runtime.
+    #[inline(always)]
     pub const fn erase(self) -> TemperatureUnit<Q> {
         self.retype()
     }
 
+    #[inline(always)]
     pub(crate) const fn retype<K, R>(self) -> TemperatureUnit<K, R> {
         TemperatureUnit {
             symbol: self.symbol,
@@ -409,6 +412,7 @@ pub trait UnitDiv<U, S = RuntimeScale> {
 impl<U, S: UnitSpec, R: UnitMul<U, S>> core::ops::Mul<R> for Unit<U, S> {
     type Output = R::Output;
 
+    #[inline(always)]
     fn mul(self, rhs: R) -> Self::Output {
         rhs.unit_mul(self)
     }
@@ -417,6 +421,7 @@ impl<U, S: UnitSpec, R: UnitMul<U, S>> core::ops::Mul<R> for Unit<U, S> {
 impl<U, S: UnitSpec, R: UnitDiv<U, S>> core::ops::Div<R> for Unit<U, S> {
     type Output = R::Output;
 
+    #[inline(always)]
     fn div(self, rhs: R) -> Self::Output {
         rhs.unit_div(self)
     }

@@ -54,3 +54,24 @@ path = "fuzz_targets/mesh_gen.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_spice"
+path = "fuzz_targets/fuzz_spice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ucum"
+path = "fuzz_targets/fuzz_ucum.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dsi"
+path = "fuzz_targets/fuzz_dsi.rs"
+test = false
+doc = false
+bench = false

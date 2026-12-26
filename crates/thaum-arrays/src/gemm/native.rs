@@ -2,7 +2,7 @@
 use crate::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
 use core::ops::Mul;
 use gemmstone_core::{ConjTrans, Executor, MemStack, One};
-use gemmstone_kernels::{Accum, GemmScalar, MixedInput, RealGemmScalar};
+use gemmstone_kernels::{Accum, GemmDispatchOptions, GemmScalar, MixedInput, RealGemmScalar};
 use thaum::Coordinate;
 
 /// A result also needs linear coordinate arithmetic in its backing precision.
@@ -51,6 +51,25 @@ fn cast_output<Q: NativeOutput>(view: MatrixViewMut<'_, Q>) -> MatrixViewMut<'_,
 
 pub(super) trait NativeScalar: RealGemmScalar {
     fn into_mixed_input(view: MatrixView<'_, Self>) -> MixedInput<'_>;
+
+    fn dispatch_mixed(
+        left: MixedInput<'_>,
+        right: MixedInput<'_>,
+        output: MatrixViewMut<'_, Self>,
+        accum: Accum,
+        alpha: Self,
+        exec: Executor<'_>,
+        stack: &mut MemStack,
+    );
+}
+
+#[inline(always)]
+fn seq_gemm_options(exec: Executor<'_>) -> GemmDispatchOptions {
+    let mut opts = GemmDispatchOptions::for_executor(exec);
+    if exec.lanes() <= 1 {
+        opts.max_parallel_lanes = Some(1);
+    }
+    opts
 }
 
 impl NativeScalar for f32 {
@@ -58,12 +77,72 @@ impl NativeScalar for f32 {
     fn into_mixed_input(view: MatrixView<'_, Self>) -> MixedInput<'_> {
         MixedInput::F32(view)
     }
+
+    #[inline(always)]
+    fn dispatch_mixed(
+        left: MixedInput<'_>,
+        right: MixedInput<'_>,
+        output: MatrixViewMut<'_, Self>,
+        accum: Accum,
+        alpha: Self,
+        exec: Executor<'_>,
+        stack: &mut MemStack,
+    ) {
+        if let (MixedInput::F32(a), MixedInput::F32(b)) = (left, right)
+            && exec.lanes() <= 1
+        {
+            gemmstone_kernels::gemm_with_options(
+                a,
+                b,
+                output,
+                accum,
+                alpha,
+                exec,
+                seq_gemm_options(exec),
+                stack,
+            )
+            .expect("validated GEMM shapes");
+        } else {
+            gemmstone_kernels::gemm_mixed(left, right, output, accum, alpha, exec, stack)
+                .expect("validated GEMM shapes");
+        }
+    }
 }
 
 impl NativeScalar for f64 {
     #[inline(always)]
     fn into_mixed_input(view: MatrixView<'_, Self>) -> MixedInput<'_> {
         MixedInput::F64(view)
+    }
+
+    #[inline(always)]
+    fn dispatch_mixed(
+        left: MixedInput<'_>,
+        right: MixedInput<'_>,
+        output: MatrixViewMut<'_, Self>,
+        accum: Accum,
+        alpha: Self,
+        exec: Executor<'_>,
+        stack: &mut MemStack,
+    ) {
+        if let (MixedInput::F64(a), MixedInput::F64(b)) = (left, right)
+            && exec.lanes() <= 1
+        {
+            gemmstone_kernels::gemm_with_options(
+                a,
+                b,
+                output,
+                accum,
+                alpha,
+                exec,
+                seq_gemm_options(exec),
+                stack,
+            )
+            .expect("validated GEMM shapes");
+        } else {
+            gemmstone_kernels::gemm_mixed(left, right, output, accum, alpha, exec, stack)
+                .expect("validated GEMM shapes");
+        }
     }
 }
 
@@ -103,8 +182,7 @@ pub(super) fn multiply_with_scratch<Q: NativeInput + Mul<T>, T: NativeInput>(
     let a = Q::Scalar::into_mixed_input(cast_input(left));
     let b = T::Scalar::into_mixed_input(cast_input(right));
     let c = cast_output(output);
-    gemmstone_kernels::gemm_mixed(a, b, c, accum, alpha, exec, stack)
-        .expect("validated GEMM shapes");
+    <Q::Output as Coordinate>::Scalar::dispatch_mixed(a, b, c, accum, alpha, exec, stack);
 }
 
 // 128-byte-aligned stack scratch for legacy no-scratch `matmul_into` calls.
@@ -116,13 +194,13 @@ const LOCAL_SCRATCH_BYTES: usize = 128 * 1024;
 struct LocalScratch([core::mem::MaybeUninit<u8>; LOCAL_SCRATCH_BYTES]);
 
 #[inline(never)]
-fn dispatch_with_local_scratch<S: RealGemmScalar>(
+fn dispatch_with_local_scratch<S: NativeScalar>(
     a: MixedInput<'_>,
     b: MixedInput<'_>,
     c: MatrixViewMut<'_, S>,
 ) {
     let mut scratch = LocalScratch([core::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
-    gemmstone_kernels::gemm_mixed(
+    S::dispatch_mixed(
         a,
         b,
         c,
@@ -130,8 +208,7 @@ fn dispatch_with_local_scratch<S: RealGemmScalar>(
         S::ONE,
         Executor::Seq,
         MemStack::new(&mut scratch.0),
-    )
-    .expect("validated GEMM shapes");
+    );
 }
 
 // Expose fixed-shape dimensions to the shared engine so small products can be
@@ -154,7 +231,7 @@ pub(super) fn multiply<Q: NativeInput + Mul<T>, T: NativeInput>(
         || left.ncols() < 8
         || (left.nrows() <= 8 && right.ncols() <= 8 && left.ncols() <= 8)
     {
-        gemmstone_kernels::gemm_mixed(
+        <Q::Output as Coordinate>::Scalar::dispatch_mixed(
             a,
             b,
             c,
@@ -162,8 +239,7 @@ pub(super) fn multiply<Q: NativeInput + Mul<T>, T: NativeInput>(
             <Q::Output as Coordinate>::Scalar::ONE,
             Executor::Seq,
             MemStack::new(&mut []),
-        )
-        .expect("validated GEMM shapes");
+        );
     } else {
         dispatch_with_local_scratch(a, b, c);
     }
@@ -176,13 +252,14 @@ fn dispatch_complex_with_local_scratch<S: GemmScalar>(
     c: MatrixViewMut<'_, S>,
 ) {
     let mut scratch = LocalScratch([core::mem::MaybeUninit::uninit(); LOCAL_SCRATCH_BYTES]);
-    gemmstone_kernels::gemm(
+    gemmstone_kernels::gemm_with_options(
         a,
         b,
         c,
         Accum::Replace,
         S::ONE,
         Executor::Seq,
+        seq_gemm_options(Executor::Seq),
         MemStack::new(&mut scratch.0),
     )
     .expect("validated complex GEMM shapes");
@@ -212,13 +289,14 @@ pub(super) fn complex_multiply<S, Q, R>(
         || left.ncols() < 8
         || (left.nrows() <= 8 && right.ncols() <= 8 && left.ncols() <= 8)
     {
-        gemmstone_kernels::gemm(
+        gemmstone_kernels::gemm_with_options(
             a,
             b,
             c,
             Accum::Replace,
             S::ONE,
             Executor::Seq,
+            seq_gemm_options(Executor::Seq),
             MemStack::new(&mut []),
         )
         .expect("validated complex GEMM shapes");
@@ -246,8 +324,17 @@ pub(super) fn complex_multiply_with_scratch<S, Q, R>(
     let a = <thaum::Complex<Q> as thaum::ScalarStorage<S>>::scalar_view(left);
     let b = <thaum::Complex<R> as thaum::ScalarStorage<S>>::scalar_view(right);
     let c = <thaum::Complex<Q::Output> as thaum::ScalarStorage<S>>::scalar_view_mut(output);
-    gemmstone_kernels::gemm(a, b, c, Accum::Replace, S::ONE, exec, stack)
-        .expect("validated complex GEMM shapes");
+    gemmstone_kernels::gemm_with_options(
+        a,
+        b,
+        c,
+        Accum::Replace,
+        S::ONE,
+        exec,
+        seq_gemm_options(exec),
+        stack,
+    )
+    .expect("validated complex GEMM shapes");
 }
 
 #[inline(always)]
