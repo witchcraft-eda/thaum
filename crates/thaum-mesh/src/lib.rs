@@ -24,6 +24,12 @@
 //!   [`check_watertight_surface`]) building watertight, conforming, positively oriented 3D
 //!   tetrahedral meshes from polygonal mask layers and multi-layer PDK stacks.
 //!
+//! - **Pure-Rust 2D CDT, 3D Bowyer–Watson tetrahedralization & Rivara refinement** ([`generate`],
+//!   [`triangulate_cdt_2d`], [`tetrahedralize_point_cloud_3d`], [`tetrahedralize_surface_plc_3d`],
+//!   [`mesh_pdk_layer_stack_3d`], [`exude_slivers_3d`], [`refine_triangles_rivara`], and
+//!   [`refine_tetrahedra_rivara`]) with exact Shewchuk geometric predicates and zero external
+//!   meshing binaries.
+//!
 //! # Quick start
 //!
 //! ```
@@ -208,6 +214,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod extrude;
+pub mod generate;
 mod mesh;
 mod operators;
 
@@ -215,6 +222,14 @@ pub use extrude::{
     BoundaryTopologyReport, LayerExtrusionSpec, Polygon2D, RectMaskBox, StackLayerSpec,
     check_watertight_surface, extrude_polygon_to_tetrahedra, extrude_rectilinear_stack,
     triangulate_polygon_2d,
+};
+pub use generate::{
+    Cdt2dDomain, Cdt2dOptions, Cdt2dResult, PdkStackLayer3D, RefinementOptions, RefinementReport,
+    SurfacePlc3D, TetGenOptions, TetGenResult, TetMeshQualityReport, TetQuality,
+    TriMeshQualityReport, TriQuality, exude_slivers_3d, incircle2d_exact, insphere3d_exact,
+    mesh_pdk_layer_stack_3d, orient2d_exact, orient3d_exact, refine_tetrahedra_rivara,
+    refine_triangles_rivara, tet_quality_report, tetrahedralize_point_cloud_3d,
+    tetrahedralize_surface_plc_3d, tri_quality_report, triangulate_cdt_2d,
 };
 pub use mesh::{
     BoundaryFace, BoundaryTag, BoundaryVertices, Cell, CellKind, CellVertices, Mesh, MeshError,

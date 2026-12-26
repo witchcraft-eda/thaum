@@ -689,7 +689,7 @@ impl LayerExtrusionSpec {
 /// conforming face diagonals across every adjacent prism and strictly positive signed volume on
 /// all three tetrahedra.
 #[inline]
-fn dompierre_prism_tets(k: usize, tri: [usize; 3], n_poly: usize) -> [[usize; 4]; 3] {
+pub(crate) fn dompierre_prism_tets(k: usize, tri: [usize; 3], n_poly: usize) -> [[usize; 4]; 3] {
     let [v0, v1, v2] = tri;
 
     let (a, b, c) = if v0 < v1 && v0 < v2 {
