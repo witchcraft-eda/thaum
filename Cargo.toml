@@ -27,7 +27,7 @@ thaum-series = { path = "crates/thaum-series", version = "0.1.0", default-featur
 thaum-signals = { path = "crates/thaum-signals", version = "0.1.0", default-features = false }
 thaum-simd = { path = "crates/thaum-simd", version = "0.1.0", default-features = false }
 thaum-tables = { path = "crates/thaum-tables", version = "0.1.0", default-features = false }
-thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0" }
+thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.1.0", default-features = false }
 broomstick-core = { version = "0.2.0", default-features = false }
 broomstick-sum = { version = "0.2.0", default-features = false }
 broomstick-complex = "0.2.0"
@@ -112,7 +112,7 @@ std = [
     "thaum-simd?/std",
     "thaum-tables?/std",
 ]
-linear = ["thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex", "thaum-simd?/dot"]
+linear = ["thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex", "thaum-simd?/dot", "thaum-simd?/views"]
 exact = ["thaum-core/exact"]
 num-traits = ["thaum-core/num-traits"]
 serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-geometry?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
@@ -123,13 +123,13 @@ euclid = ["std", "geometry", "thaum-geometry/euclid"]
 nalgebra = ["std", "geometry", "thaum-geometry/nalgebra"]
 interval = ["dep:thaum-interval", "alloc", "exact", "linear"]
 linalg = ["linalg-dense", "linalg-sparse"]
-linalg-dense = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense"]
+linalg-dense = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense", "thaum-interval?/linalg"]
 linalg-sparse = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/sparse"]
-model = ["dep:thaum-model", "linear", "thaum-core/model"]
+model = ["dep:thaum-model", "linear", "thaum-core/model", "thaum-arrays?/model"]
 series = ["dep:thaum-series", "alloc"]
 signals = ["dep:thaum-signals"]
 simd = ["dep:thaum-simd", "linear"]
-spectral = ["std", "series", "signals", "thaum-series/spectral"]
+spectral = ["std", "linear", "series", "signals", "thaum-series/spectral"]
 tables = ["dep:thaum-tables", "alloc", "thaum-series?/tables"]
 uncertainty = ["std", "dep:thaum-uncertainty", "model"]
 full = ["arrays", "autodiff", "geometry", "interval", "linalg", "model", "series", "signals", "simd", "tables", "uncertainty"]
@@ -190,3 +190,18 @@ required-features = ["linear"]
 name = "ac_rlc_circuit"
 path = "examples/ac_rlc_circuit.rs"
 required-features = ["linear"]
+
+[[example]]
+name = "framed_sensor_jacobian"
+path = "examples/framed_sensor_jacobian.rs"
+required-features = ["geometry", "autodiff"]
+
+[[example]]
+name = "gum_annex_h2"
+path = "examples/gum_annex_h2.rs"
+required-features = ["uncertainty"]
+
+[[example]]
+name = "typed_spectrum"
+path = "examples/typed_spectrum.rs"
+required-features = ["spectral"]

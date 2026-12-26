@@ -1,17 +1,46 @@
 # Simulation examples
 
-Run an example from the workspace root with `cargo run -p CRATE --example NAME`.
-For example, `cargo run -p thaum-arrays --example runtime_spring_chain` simulates
-a runtime-sized chain of masses and springs.
+Run a companion-crate example from the workspace root with
+`cargo run -p CRATE --example NAME` (adding `--features ...` when noted). For
+example, `cargo run -p thaum-arrays --example runtime_spring_chain` simulates a
+runtime-sized chain of masses and springs.
 
 | Crate | Example | Model |
 | --- | --- | --- |
 | `thaum-arrays` | `runtime_spring_chain` | A chain of masses with a runtime length |
 | `thaum-autodiff` | `chemical_reaction`, `spring_equilibrium`, `robot_jacobian`, `radar_tracking`, `wind_tunnel` | Derivatives and sensitivities |
+| `thaum-geometry` | `rigid_body_rotation`, `lidar_mapping` | Rigid-body `Body`/`World` dynamics and composed `Lidar -> Robot -> World` transforms |
+| `thaum-geometry` | `framed_sensor_jacobian` | AD world velocity of a body-mounted sensor with `--features autodiff` |
 | `thaum-series` | `si_quantities_and_wire_serde` | Explicit-unit JSON with `--features serde` |
 | `thaum-interval` | `certified_speed`, `interval_enclosure` | Speed bounds and RC time constants |
 | `thaum-interval` | `krawczyk_circuit_bounds` | Verified circuit voltages with `--features linalg` |
 | `thaum-linalg` | `mna_circuit` | Modified nodal analysis with sparse matrices |
+
+## Examples in `thaum`
+
+Pass the required features shown in the table when running an example through
+the root `thaum` facade:
+
+```sh
+cargo run -p thaum --features model --example rlc_circuit
+cargo run -p thaum --features geometry,autodiff --example framed_sensor_jacobian
+cargo run -p thaum --features uncertainty --example gum_annex_h2
+cargo run -p thaum --features spectral --example typed_spectrum
+```
+
+| Example | Model | Required Feature |
+| --- | --- | --- |
+| `heated_tank` | Heated tank | — |
+| `heat_diffusion` | Thermal diffusion | — |
+| `rlc_circuit` | RLC circuit | `model` |
+| `ac_rlc_circuit` | AC circuit with complex quantities | `linear` |
+| `coupled_springs` | Fixed-size coupled springs | `linear` |
+| `driven_pendulum` | Driven pendulum | `model` |
+| `projectile_in_wind` | Projectile with wind | `linear` |
+| `satellite_orbit` | Orbital motion | `linear` |
+| `framed_sensor_jacobian` | Direct Lie-group `SO(3)`/`SE(3)` AD Jacobian for a framed 3D sensor pose | `geometry,autodiff` |
+| `gum_annex_h2` | NIST/JCGM 100:2008 GUM Annex H.2 correlated impedance uncertainty propagation | `uncertainty` |
+| `typed_spectrum` | Typed FFT, Welch PSD/ASD, IEEE-1241 tone metrics, and Parseval check | `spectral` |
 
 ## Runtime spring chain
 
@@ -46,22 +75,6 @@ two, and larger node counts, damping, finite states, and invalid configuration:
 ```sh
 cargo test -p thaum-arrays --example runtime_spring_chain
 ```
-
-## Other examples in `thaum`
-
-Pass the feature shown in the table when running an example, as in
-`cargo run -p thaum --features model --example rlc_circuit`.
-
-| Example | Model | Required Feature |
-| --- | --- | --- |
-| `heated_tank` | Heated tank | — |
-| `heat_diffusion` | Thermal diffusion | — |
-| `rlc_circuit` | RLC circuit | `model` |
-| `ac_rlc_circuit` | AC circuit with complex quantities | `linear` |
-| `coupled_springs` | Fixed-size coupled springs | `linear` |
-| `driven_pendulum` | Driven pendulum | `model` |
-| `projectile_in_wind` | Projectile with wind | `linear` |
-| `satellite_orbit` | Orbital motion | `linear` |
 
 ## Conversions and matrix products
 
