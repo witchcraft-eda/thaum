@@ -1,13 +1,14 @@
-//! Integration tests for `CornerSeries`, `WaveformPyramid`, `EyeGrid`, and opt-in
-//! Apache Arrow / Parquet columnar I/O.
+//! Integration tests for `CornerSeries`, 4-tuple `WaveformPyramid`, `EyeGrid`, `Pam4EyeGrid`,
+//! `DigitalTrack`, and opt-in Apache Arrow / Parquet columnar I/O.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use thaum::f64::*;
 use thaum_series::{
-    CornerSeries, CornerTag, EyeGrid, EyeGridOptions, SeriesError, Trace, TraceError,
-    WaveformPyramid,
+    CornerSeries, CornerTag, DigitalFormat, DigitalTrack, DigitalTransition, EnvelopeColumn,
+    EyeGrid, EyeGridOptions, LogicBit, LogicValue, Pam4EyeGrid, Pam4EyeOptions, SeriesError, Trace,
+    TraceError, WaveformPyramid,
 };
 
 #[test]
@@ -434,6 +435,196 @@ fn waveform_pyramid_200k_viewport_query_speed_and_zero_realloc() {
         .fold(f64::NEG_INFINITY, f64::max);
     assert_eq!(got_min, -2.75);
     assert_eq!(got_max, 3.25);
+
+    // 4-tuple continuous column query on 200k samples: zero realloc and < 16 ms.
+    let mut cols = vec![EnvelopeColumn::single(0.0 * picosecond, 0.0 * volt); target_buckets];
+    let cols_ptr = cols.as_ptr();
+
+    let col_start = Instant::now();
+    let col_written = pyr
+        .query_columns_into(xs[0], xs[n - 1], target_buckets, &mut cols)
+        .unwrap();
+    let col_elapsed = col_start.elapsed();
+
+    assert_eq!(cols.as_ptr(), cols_ptr);
+    assert_eq!(col_written, target_buckets);
+    assert!(
+        col_elapsed < Duration::from_millis(16),
+        "200k 4-tuple column query took {col_elapsed:?}, expected < 16 ms"
+    );
+
+    let col_min = cols[..col_written]
+        .iter()
+        .map(|c| c.y_min.in_unit(volt))
+        .fold(f64::INFINITY, f64::min);
+    let col_max = cols[..col_written]
+        .iter()
+        .map(|c| c.y_max.in_unit(volt))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(col_min, -2.75);
+    assert_eq!(col_max, 3.25);
+
+    let total_samples: usize = cols[..col_written].iter().map(|c| c.sample_count).sum();
+    assert_eq!(total_samples, n);
+
+    // 4-tuple continuous polyline query on 200k samples: zero realloc and < 16 ms.
+    let mut poly_x = vec![0.0 * picosecond; target_buckets * 4];
+    let mut poly_y = vec![0.0 * volt; target_buckets * 4];
+    let poly_x_ptr = poly_x.as_ptr();
+    let poly_y_ptr = poly_y.as_ptr();
+
+    let poly_start = Instant::now();
+    let poly_written = pyr
+        .query_polyline_4tuple_into(xs[0], xs[n - 1], target_buckets, &mut poly_x, &mut poly_y)
+        .unwrap();
+    let poly_elapsed = poly_start.elapsed();
+
+    assert_eq!(poly_x.as_ptr(), poly_x_ptr);
+    assert_eq!(poly_y.as_ptr(), poly_y_ptr);
+    assert!(poly_written > 0 && poly_written <= target_buckets * 4);
+    assert!(
+        poly_elapsed < Duration::from_millis(16),
+        "200k 4-tuple polyline query took {poly_elapsed:?}, expected < 16 ms"
+    );
+
+    let poly_min = poly_y[..poly_written]
+        .iter()
+        .map(|v| v.in_unit(volt))
+        .fold(f64::INFINITY, f64::min);
+    let poly_max = poly_y[..poly_written]
+        .iter()
+        .map(|v| v.in_unit(volt))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(poly_min, -2.75);
+    assert_eq!(poly_max, 3.25);
+}
+
+#[test]
+fn waveform_pyramid_4tuple_continuous_inter_column_edges_and_glitches() {
+    // Fast-slew square/chirp waveform with sharp column-boundary edges and 1-sample needle glitches.
+    let n = 16_384usize;
+    let xs: Vec<Time> = (0..n).map(|i| (i as f64) * picosecond).collect();
+    let mut ys: Vec<Voltage> = (0..n)
+        .map(|i| {
+            let phase = (i as f64) * (0.002 + 0.00001 * (i as f64));
+            let v = if phase.sin() >= 0.0 { 1.2 } else { -1.2 };
+            v * volt
+        })
+        .collect();
+
+    // Inject needle glitches right beside column boundaries and in the interior.
+    ys[1023] = 5.5 * volt;
+    ys[1024] = -5.5 * volt;
+    ys[8_191] = 6.25 * volt;
+    ys[12_345] = -6.75 * volt;
+
+    let pyr = WaveformPyramid::new(xs.clone(), ys.clone(), 4).unwrap();
+
+    // Coarse buckets preserve exact entry (y_first) and exit (y_last) values at every level.
+    let top_level = pyr.level_count() - 1;
+    let root = pyr.level_buckets(top_level).unwrap()[0];
+    assert_eq!(root.x_start, xs[0]);
+    assert_eq!(root.y_first, ys[0]);
+    assert_eq!(root.x_end, xs[n - 1]);
+    assert_eq!(root.y_last, ys[n - 1]);
+    assert_eq!(root.y_min, -6.75 * volt);
+    assert_eq!(root.y_max, 6.25 * volt);
+
+    // Query 64 continuous 4-tuple columns across an arbitrary sub-viewport.
+    let i0 = 500usize;
+    let i1 = 15_000usize;
+    let cols = pyr.query_columns(xs[i0], xs[i1], 64).unwrap();
+    assert_eq!(cols.len(), 64);
+
+    // Every column is contiguous in raw index space: col[k].y_first starts at the exact raw
+    // sample immediately following col[k - 1].y_last (zero dropped fast-slew transitions).
+    let mut cursor = i0;
+
+    for col in &cols {
+        assert!(col.sample_count >= 1);
+        assert_eq!(col.x_first, xs[cursor]);
+        assert_eq!(col.y_first, ys[cursor]);
+
+        let last_idx = cursor + col.sample_count - 1;
+        assert_eq!(col.x_last, xs[last_idx]);
+        assert_eq!(col.y_last, ys[last_idx]);
+        assert!(col.y_min <= col.y_first && col.y_first <= col.y_max);
+        assert!(col.y_min <= col.y_last && col.y_last <= col.y_max);
+
+        cursor += col.sample_count;
+    }
+
+    assert_eq!(cursor, i1 + 1);
+
+    let got_min = cols
+        .iter()
+        .map(|c| c.y_min.in_unit(volt))
+        .fold(f64::INFINITY, f64::min);
+    let got_max = cols
+        .iter()
+        .map(|c| c.y_max.in_unit(volt))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(got_min, -6.75);
+    assert_eq!(got_max, 6.25);
+
+    // Verify 4-tuple polyline is strictly ascending, preserves entry/exit anchors, and catches glitches.
+    let (px, py) = pyr.query_polyline_4tuple(xs[i0], xs[i1], 64).unwrap();
+    assert!(!px.is_empty() && px.len() <= 64 * 4);
+    assert_eq!(px.len(), py.len());
+    assert_eq!(px[0], xs[i0]);
+    assert_eq!(py[0], ys[i0]);
+    assert_eq!(*px.last().unwrap(), xs[i1]);
+    assert_eq!(*py.last().unwrap(), ys[i1]);
+
+    for w in px.windows(2) {
+        assert!(
+            w[0] < w[1],
+            "4-tuple polyline x coordinates must ascend strictly"
+        );
+    }
+
+    let poly_min = py
+        .iter()
+        .map(|v| v.in_unit(volt))
+        .fold(f64::INFINITY, f64::min);
+    let poly_max = py
+        .iter()
+        .map(|v| v.in_unit(volt))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(poly_min, -6.75);
+    assert_eq!(poly_max, 6.25);
+
+    // Tight zoom where raw_count <= target_columns returns single-sample columns verbatim.
+    let tight = pyr.query_columns(xs[1020], xs[1027], 32).unwrap();
+    assert_eq!(tight.len(), 8);
+
+    for (offset, col) in tight.iter().enumerate() {
+        assert_eq!(col.sample_count, 1);
+        assert_eq!(col.x_first, xs[1020 + offset]);
+        assert_eq!(col.y_first, ys[1020 + offset]);
+        assert_eq!(col.y_last, ys[1020 + offset]);
+    }
+
+    // Error checks leave caller output buffers completely untouched.
+    let sentinel = EnvelopeColumn::single(99.0 * picosecond, 99.0 * volt);
+    let mut tiny = vec![sentinel; 2];
+    assert!(matches!(
+        pyr.query_columns_into(xs[0], xs[n - 1], 16, &mut tiny),
+        Err(TraceError::SampleCount { .. })
+    ));
+    assert_eq!(tiny, vec![sentinel; 2]);
+    assert!(matches!(
+        pyr.query_columns_into(xs[0], xs[n - 1], 0, &mut tiny),
+        Err(TraceError::Shape)
+    ));
+    assert!(matches!(
+        pyr.query_columns_into(xs[10], xs[5], 4, &mut tiny),
+        Err(TraceError::Outside)
+    ));
+    assert!(matches!(
+        pyr.query_columns_into(f64::NAN * picosecond, xs[5], 4, &mut tiny),
+        Err(TraceError::NonFinite)
+    ));
 }
 
 #[test]
@@ -588,8 +779,506 @@ fn eye_grid_nrz_prbs_eye_height_width_and_validation() {
     ));
 }
 
+fn synth_pam4_trace(levels_v: [f64; 4], ui_ps: f64) -> Trace<Time, Voltage> {
+    let tr_ps = 14.0_f64;
+    let half_tr_ps = tr_ps * 0.5;
+
+    // Build a deterministic symbol sequence that exercises all 16 ordered PAM-4 transitions
+    // (0..4 -> 0..4) multiple times so every sub-eye has complete crossing envelopes.
+    let mut symbols = Vec::with_capacity(136);
+    symbols.push(0usize);
+
+    for repeat in 0..4usize {
+        for prev in 0..4usize {
+            for next in 0..4usize {
+                let s0 = (prev + repeat) % 4;
+                let s1 = (next + repeat) % 4;
+                symbols.push(s0);
+                symbols.push(s1);
+            }
+        }
+    }
+
+    symbols.push(3usize);
+
+    let num_symbols = symbols.len() - 2;
+
+    let edge_jitter = |k: usize| -> f64 {
+        let h = ((k as u64).wrapping_mul(6364136223846793005).wrapping_add(1)) >> 33;
+        let u = (h as f64) / ((1u64 << 31) as f64) - 0.5;
+        u * 8.0
+    };
+
+    let rail_noise = |k: usize| -> f64 {
+        let h = ((k as u64)
+            .wrapping_mul(2862933555777941757)
+            .wrapping_add(3037000493))
+            >> 33;
+        let u = (h as f64) / ((1u64 << 31) as f64) - 0.5;
+        u * 0.024
+    };
+
+    let samples_per_ui = 50usize;
+    let total_samples = num_symbols * samples_per_ui + 1;
+    let mut xs = Vec::with_capacity(total_samples);
+    let mut ys = Vec::with_capacity(total_samples);
+
+    for s in 0..total_samples {
+        let t_ps = (s as f64) * (ui_ps / samples_per_ui as f64);
+        let sym_idx = ((t_ps / ui_ps).floor() as usize).min(num_symbols - 1);
+        let local_ps = t_ps - (sym_idx as f64) * ui_ps;
+
+        let cur_lvl = levels_v[symbols[sym_idx + 1]] + rail_noise(sym_idx + 1);
+        let prev_lvl = levels_v[symbols[sym_idx]] + rail_noise(sym_idx);
+        let next_lvl = levels_v[symbols[sym_idx + 2]] + rail_noise(sym_idx + 2);
+
+        let left_edge = edge_jitter(sym_idx);
+        let right_edge = ui_ps + edge_jitter(sym_idx + 1);
+
+        let v = if local_ps < left_edge + half_tr_ps {
+            let alpha = ((local_ps - (left_edge - half_tr_ps)) / tr_ps).clamp(0.0, 1.0);
+            prev_lvl + alpha * (cur_lvl - prev_lvl)
+        } else if local_ps > right_edge - half_tr_ps {
+            let alpha = ((local_ps - (right_edge - half_tr_ps)) / tr_ps).clamp(0.0, 1.0);
+            cur_lvl + alpha * (next_lvl - cur_lvl)
+        } else {
+            cur_lvl
+        };
+
+        xs.push(t_ps * picosecond);
+        ys.push(v * volt);
+    }
+
+    Trace::new(xs, ys).unwrap()
+}
+
+#[test]
+fn pam4_eye_grid_three_sub_eyes_rlm_and_validation() {
+    // --- Part 1: Symmetric PAM-4 waveform (-0.75, -0.25, +0.25, +0.75 V) ---
+    let ui_ps = 100.0_f64;
+    let sym_levels = [-0.75, -0.25, 0.25, 0.75];
+    let trace = synth_pam4_trace(sym_levels, ui_ps);
+
+    let auto_opts = Pam4EyeOptions::new(ui_ps * picosecond, 200, 200);
+    let pam4_auto = Pam4EyeGrid::from_trace(&trace, auto_opts).unwrap();
+
+    assert_eq!(pam4_auto.grid().time_bins(), 200);
+    assert_eq!(pam4_auto.grid().value_bins(), 200);
+    assert!(pam4_auto.sub_eye(3).is_none());
+
+    // Auto-estimated nominal levels should track the true rails closely with RLM ~ 1.0.
+    for (got, &expected) in pam4_auto.nominal_levels().iter().zip(&sym_levels) {
+        assert!(
+            (got.in_unit(volt) - expected).abs() < 0.02,
+            "expected estimated rail near {expected} V, got {:.4} V",
+            got.in_unit(volt)
+        );
+    }
+
+    assert!(
+        pam4_auto.rlm() > 0.96 && pam4_auto.rlm() <= 1.0,
+        "expected symmetric PAM-4 RLM near 1.0, got {:.4}",
+        pam4_auto.rlm()
+    );
+
+    let expected_centers_v = [-0.50, 0.00, 0.50];
+
+    for (idx, sub) in pam4_auto.sub_eyes().iter().enumerate() {
+        assert_eq!(sub.index, idx);
+        assert_eq!(pam4_auto.sub_eye(idx), Some(*sub));
+
+        let h_v = sub
+            .height
+            .expect("sub-eye must have vertical opening")
+            .in_unit(volt);
+        let w_ui = sub
+            .width
+            .expect("sub-eye must have horizontal opening")
+            .in_unit(picosecond)
+            / ui_ps;
+        let (tc, vc) = sub.center.expect("sub-eye must have center");
+
+        assert!(
+            (0.35..=0.50).contains(&h_v),
+            "sub-eye {idx}: expected height in [0.35, 0.50] V, got {h_v:.4} V"
+        );
+        assert!(
+            (0.70..=0.92).contains(&w_ui),
+            "sub-eye {idx}: expected width in [0.70, 0.92] UI, got {w_ui:.4} UI"
+        );
+        assert!(
+            (vc.in_unit(volt) - expected_centers_v[idx]).abs() < 0.04,
+            "sub-eye {idx}: expected vertical center near {} V, got {:.4} V",
+            expected_centers_v[idx],
+            vc.in_unit(volt)
+        );
+
+        let tc_ui = tc.in_unit(picosecond) / ui_ps;
+        assert!(
+            (0.35..=0.65).contains(&tc_ui) || (1.35..=1.65).contains(&tc_ui),
+            "sub-eye {idx}: expected horizontal center near 0.5 or 1.5 UI, got {tc_ui:.4} UI"
+        );
+    }
+
+    let metrics = pam4_auto.metrics();
+    assert_eq!(metrics.nominal_levels, pam4_auto.nominal_levels());
+    assert_eq!(metrics.slice_thresholds, pam4_auto.slice_thresholds());
+    assert_eq!(metrics.sub_eyes, *pam4_auto.sub_eyes());
+    assert_eq!(metrics.rlm, pam4_auto.rlm());
+    assert_eq!(metrics.worst_eye_height, pam4_auto.worst_eye_height());
+    assert_eq!(metrics.worst_eye_width, pam4_auto.worst_eye_width());
+
+    // Explicit symmetric levels yield exact RLM == 1.0 and exact midpoint thresholds.
+    let mut explicit_opts = auto_opts;
+    explicit_opts.nominal_levels = Some([-0.75 * volt, -0.25 * volt, 0.25 * volt, 0.75 * volt]);
+    let pam4_exact = Pam4EyeGrid::from_trace(&trace, explicit_opts).unwrap();
+
+    assert!((pam4_exact.rlm() - 1.0).abs() < 1e-12);
+    assert!((pam4_exact.slice_thresholds()[0].in_unit(volt) - (-0.50)).abs() < 1e-12);
+    assert!(pam4_exact.slice_thresholds()[1].in_unit(volt).abs() < 1e-12);
+    assert!((pam4_exact.slice_thresholds()[2].in_unit(volt) - 0.50).abs() < 1e-12);
+
+    // --- Part 2: Asymmetric/skewed PAM-4 levels -> RLM < 1.0 and smaller middle eye ---
+    let skewed_levels = [-0.75, -0.18, 0.22, 0.75];
+    let skewed_trace = synth_pam4_trace(skewed_levels, ui_ps);
+
+    let skewed_auto = Pam4EyeGrid::from_trace(&skewed_trace, auto_opts).unwrap();
+    assert!(
+        skewed_auto.rlm() < 0.80,
+        "expected skewed PAM-4 auto RLM < 0.80, got {:.4}",
+        skewed_auto.rlm()
+    );
+
+    let mut skewed_explicit_opts = auto_opts;
+    skewed_explicit_opts.nominal_levels =
+        Some([-0.75 * volt, -0.18 * volt, 0.22 * volt, 0.75 * volt]);
+    let skewed_exact = Pam4EyeGrid::from_trace(&skewed_trace, skewed_explicit_opts).unwrap();
+
+    // Analytical IEEE 802.3 RLM for [-0.75, -0.18, +0.22, +0.75]:
+    // E_S1 = -0.18 / 0.75 = -0.24 => 3*(-E_S1) = 0.72.
+    assert!((skewed_exact.rlm() - 0.72).abs() < 1e-12);
+
+    let h_lower = skewed_exact
+        .sub_eye(0)
+        .unwrap()
+        .height
+        .unwrap()
+        .in_unit(volt);
+    let h_mid = skewed_exact
+        .sub_eye(1)
+        .unwrap()
+        .height
+        .unwrap()
+        .in_unit(volt);
+    let h_upper = skewed_exact
+        .sub_eye(2)
+        .unwrap()
+        .height
+        .unwrap()
+        .in_unit(volt);
+    assert!(h_mid < h_lower && h_mid < h_upper);
+    assert_eq!(
+        skewed_exact.worst_eye_height().unwrap().in_unit(volt),
+        h_mid
+    );
+
+    // --- Part 3: Flat DC trace has closed sub-eyes and invalid options fail cleanly ---
+    let dc = Trace::new(
+        vec![0.0 * picosecond, 200.0 * picosecond],
+        vec![0.0 * volt, 0.0 * volt],
+    )
+    .unwrap();
+    let dc_pam4 = Pam4EyeGrid::from_trace(&dc, auto_opts).unwrap();
+    assert!(dc_pam4.worst_eye_height().is_none());
+    assert!(dc_pam4.worst_eye_width().is_none());
+
+    let mut bad_levels = auto_opts;
+    bad_levels.nominal_levels = Some([-0.5 * volt, 0.0 * volt, 0.0 * volt, 0.5 * volt]);
+    assert!(matches!(
+        Pam4EyeGrid::from_trace(&trace, bad_levels),
+        Err(TraceError::Outside)
+    ));
+
+    let mut nan_levels = auto_opts;
+    nan_levels.nominal_levels = Some([-0.75 * volt, f64::NAN * volt, 0.25 * volt, 0.75 * volt]);
+    assert!(matches!(
+        Pam4EyeGrid::from_trace(&trace, nan_levels),
+        Err(TraceError::NonFinite)
+    ));
+
+    let mut bad_thresh = explicit_opts;
+    bad_thresh.slice_thresholds = Some([-0.50 * volt, 0.30 * volt, 0.50 * volt]);
+    assert!(matches!(
+        Pam4EyeGrid::from_trace(&trace, bad_thresh),
+        Err(TraceError::Outside)
+    ));
+
+    let mut nan_thresh = explicit_opts;
+    nan_thresh.slice_thresholds = Some([-0.50 * volt, f64::INFINITY * volt, 0.50 * volt]);
+    assert!(matches!(
+        Pam4EyeGrid::from_trace(&trace, nan_thresh),
+        Err(TraceError::NonFinite)
+    ));
+}
+
+#[test]
+fn digital_track_rle_formatting_queries_and_schmitt_trigger() {
+    // --- Part 1: LogicValue parsing, integer conversions, and DigitalFormat rendering ---
+    let v_hex = LogicValue::parse_str("0x1A").unwrap();
+    assert_eq!(v_hex.width(), 8);
+    assert!(v_hex.is_fully_known());
+    assert!(!v_hex.has_unknown());
+    assert!(!v_hex.has_high_z());
+    assert_eq!(v_hex.as_u128(), Some(0x1A));
+    assert_eq!(v_hex.as_i128_signed(), Some(26));
+    assert_eq!(v_hex.format_with(&DigitalFormat::Binary), "0b00011010");
+    assert_eq!(v_hex.format_with(&DigitalFormat::Hex), "0x1A");
+    assert_eq!(v_hex.format_with(&DigitalFormat::Unsigned), "26");
+    assert_eq!(v_hex.format_with(&DigitalFormat::Signed), "26");
+
+    let v_neg = LogicValue::from_i64(-5, 8).unwrap();
+    assert_eq!(v_neg.as_u128(), Some(0xFB));
+    assert_eq!(v_neg.as_i128_signed(), Some(-5));
+    assert_eq!(v_neg.format_with(&DigitalFormat::Hex), "0xFB");
+    assert_eq!(v_neg.format_with(&DigitalFormat::Unsigned), "251");
+    assert_eq!(v_neg.format_with(&DigitalFormat::Signed), "-5");
+
+    let v_6bit = LogicValue::from_u64(0b10_1010, 6).unwrap();
+    assert_eq!(v_6bit.format_with(&DigitalFormat::Hex), "0x2A");
+
+    let v_u128 = LogicValue::from_u128(u128::MAX, 128).unwrap();
+    assert_eq!(v_u128.as_u128(), Some(u128::MAX));
+    assert_eq!(v_u128.as_i128_signed(), Some(-1));
+
+    let v_bin_x = LogicValue::parse_str("0b101x").unwrap();
+    assert_eq!(v_bin_x.width(), 4);
+    assert!(v_bin_x.has_unknown());
+    assert!(!v_bin_x.has_high_z());
+    assert_eq!(v_bin_x.as_u128(), None);
+    assert_eq!(v_bin_x.as_i128_signed(), None);
+    assert_eq!(v_bin_x.format_with(&DigitalFormat::Binary), "0b101X");
+    assert_eq!(v_bin_x.format_with(&DigitalFormat::Hex), "0xX");
+    assert_eq!(v_bin_x.format_with(&DigitalFormat::Unsigned), "0xX");
+    assert_eq!(v_bin_x.format_with(&DigitalFormat::Signed), "0xX");
+
+    let v_xz = LogicValue::parse_str("10XZ").unwrap();
+    assert_eq!(v_xz.width(), 4);
+    assert!(v_xz.has_unknown());
+    assert!(v_xz.has_high_z());
+    assert_eq!(v_xz.bit(0), Some(LogicBit::One));
+    assert_eq!(v_xz.bit(2), Some(LogicBit::Unknown));
+    assert_eq!(v_xz.bit(3), Some(LogicBit::HighZ));
+
+    let v_hex_z = LogicValue::parse_str("0xZ3").unwrap();
+    assert_eq!(v_hex_z.width(), 8);
+    assert!(!v_hex_z.has_unknown());
+    assert!(v_hex_z.has_high_z());
+    assert_eq!(v_hex_z.format_with(&DigitalFormat::Hex), "0xZ3");
+
+    let enum_fmt = DigitalFormat::Enum(vec![
+        (0, "IDLE".to_owned()),
+        (1, "READ".to_owned()),
+        (2, "WRITE".to_owned()),
+    ]);
+    assert_eq!(
+        LogicValue::from_u64(0, 8).unwrap().format_with(&enum_fmt),
+        "IDLE"
+    );
+    assert_eq!(
+        LogicValue::from_u64(1, 8).unwrap().format_with(&enum_fmt),
+        "READ"
+    );
+    assert_eq!(v_hex.format_with(&enum_fmt), "0x1A");
+    assert_eq!(v_hex_z.format_with(&enum_fmt), "0xZ3");
+
+    // --- Part 2: Compressed DigitalTrack RLE deduplication, O(log N) value_at, zero-alloc segments ---
+    let v_idle = LogicValue::from_u64(0, 8).unwrap();
+    let v_read = LogicValue::from_u64(1, 8).unwrap();
+    let v_write = LogicValue::from_u64(2, 8).unwrap();
+    let v_unk = LogicValue::all_unknown(8).unwrap();
+
+    let track = DigitalTrack::new(
+        "bus_cmd",
+        8,
+        vec![
+            DigitalTransition::new(0.0 * nanosecond, v_idle.clone()),
+            DigitalTransition::new(5.0 * nanosecond, v_idle.clone()), // RLE duplicate!
+            DigitalTransition::new(10.0 * nanosecond, v_read.clone()),
+            DigitalTransition::new(15.0 * nanosecond, v_read.clone()), // RLE duplicate!
+            DigitalTransition::new(25.0 * nanosecond, v_write.clone()),
+            DigitalTransition::new(35.0 * nanosecond, v_unk.clone()),
+        ],
+        50.0 * nanosecond,
+    )
+    .unwrap();
+
+    assert_eq!(track.name(), "bus_cmd");
+    assert_eq!(track.width(), 8);
+    assert_eq!(track.len(), 4);
+    assert!(!track.is_empty());
+    assert_eq!(track.domain(), (0.0 * nanosecond, 50.0 * nanosecond));
+
+    // O(log N) point lookups across boundaries and out-of-domain times.
+    assert_eq!(track.value_at(-1.0 * nanosecond), None);
+    assert_eq!(track.value_at(0.0 * nanosecond), Some(&v_idle));
+    assert_eq!(track.value_at(9.9 * nanosecond), Some(&v_idle));
+    assert_eq!(track.value_at(10.0 * nanosecond), Some(&v_read));
+    assert_eq!(track.value_at(24.9 * nanosecond), Some(&v_read));
+    assert_eq!(track.value_at(25.0 * nanosecond), Some(&v_write));
+    assert_eq!(track.value_at(35.0 * nanosecond), Some(&v_unk));
+    assert_eq!(track.value_at(50.0 * nanosecond), Some(&v_unk));
+    assert_eq!(track.value_at(50.1 * nanosecond), None);
+    assert_eq!(track.value_at(f64::NAN * nanosecond), None);
+
+    // Zero-allocation clipped viewport lozenge query.
+    let mut scratch = vec![(0.0 * nanosecond, 0.0 * nanosecond, &v_idle); 8];
+    let scratch_ptr = scratch.as_ptr();
+
+    let count = track
+        .query_segments_into(8.0 * nanosecond, 30.0 * nanosecond, &mut scratch)
+        .unwrap();
+
+    assert_eq!(scratch.as_ptr(), scratch_ptr);
+    assert_eq!(count, 3);
+    assert_eq!(scratch[0], (8.0 * nanosecond, 10.0 * nanosecond, &v_idle));
+    assert_eq!(scratch[1], (10.0 * nanosecond, 25.0 * nanosecond, &v_read));
+    assert_eq!(scratch[2], (25.0 * nanosecond, 30.0 * nanosecond, &v_write));
+
+    assert_eq!(
+        track
+            .query_window_indices(8.0 * nanosecond, 30.0 * nanosecond)
+            .unwrap(),
+        0..3
+    );
+
+    let owned_segs = track
+        .query_segments(10.0 * nanosecond, 25.0 * nanosecond)
+        .unwrap();
+    assert_eq!(owned_segs.len(), 1);
+    assert_eq!(owned_segs[0].start, 10.0 * nanosecond);
+    assert_eq!(owned_segs[0].end, 25.0 * nanosecond);
+    assert_eq!(owned_segs[0].value, v_read);
+
+    let all_segs: Vec<_> = track.segments().collect();
+    assert_eq!(all_segs.len(), 4);
+    assert_eq!(all_segs[3], (35.0 * nanosecond, 50.0 * nanosecond, &v_unk));
+
+    // Insufficient buffer leaves caller scratch untouched.
+    let mut small = vec![(99.0 * nanosecond, 99.0 * nanosecond, &v_idle); 1];
+    assert!(matches!(
+        track.query_segments_into(0.0 * nanosecond, 50.0 * nanosecond, &mut small),
+        Err(TraceError::SampleCount {
+            expected: 4,
+            actual: 1
+        })
+    ));
+    assert_eq!(small[0].0, 99.0 * nanosecond);
+
+    // --- Part 3: Schmitt-trigger analog-to-digital extraction via from_threshold ---
+    let analog = Trace::new(
+        vec![
+            0.0 * nanosecond,
+            2.0 * nanosecond,
+            4.0 * nanosecond,
+            6.0 * nanosecond,
+            8.0 * nanosecond,
+            10.0 * nanosecond,
+            12.0 * nanosecond,
+        ],
+        vec![
+            0.0 * volt,
+            0.5 * volt, // rises into hysteresis band -> stays 0
+            1.0 * volt, // crosses high=0.7 V at t = 2 + (0.2 / 0.5) * 2 = 2.8 ns -> 1
+            0.4 * volt, // dips into hysteresis band -> stays 1 (no bounce!)
+            0.9 * volt, // stays 1
+            0.2 * volt, // crosses low=0.3 V at t = 8 + (0.6 / 0.7) * 2 = 9.714... ns -> 0
+            0.0 * volt,
+        ],
+    )
+    .unwrap();
+
+    let sliced = DigitalTrack::from_threshold("clk", &analog, 0.3 * volt, 0.7 * volt).unwrap();
+    assert_eq!(sliced.name(), "clk");
+    assert_eq!(sliced.width(), 1);
+    assert_eq!(sliced.len(), 3);
+    assert_eq!(sliced.domain(), (0.0 * nanosecond, 12.0 * nanosecond));
+
+    let bit0 = LogicValue::from_bit(LogicBit::Zero);
+    let bit1 = LogicValue::from_bit(LogicBit::One);
+    let bitx = LogicValue::from_bit(LogicBit::Unknown);
+
+    assert_eq!(sliced.transitions()[0].value, bit0);
+    assert_eq!(sliced.transitions()[1].value, bit1);
+    assert!((sliced.transitions()[1].time.in_unit(nanosecond) - 2.8).abs() < 1e-12);
+    assert_eq!(sliced.transitions()[2].value, bit0);
+    assert!((sliced.transitions()[2].time.in_unit(nanosecond) - (8.0 + 12.0 / 7.0)).abs() < 1e-12);
+
+    // Starting inside the hysteresis band initializes to LogicBit::Unknown until first crossing.
+    let mid_start = Trace::new(
+        vec![0.0 * nanosecond, 2.0 * nanosecond, 4.0 * nanosecond],
+        vec![0.5 * volt, 1.0 * volt, 0.0 * volt],
+    )
+    .unwrap();
+    let sliced_mid =
+        DigitalTrack::from_threshold("mid", &mid_start, 0.3 * volt, 0.7 * volt).unwrap();
+    assert_eq!(sliced_mid.len(), 3);
+    assert_eq!(sliced_mid.transitions()[0].value, bitx);
+    assert_eq!(sliced_mid.transitions()[1].value, bit1);
+    assert_eq!(sliced_mid.transitions()[2].value, bit0);
+
+    // Validation errors on DigitalTrack construction & slicing.
+    assert!(matches!(
+        DigitalTrack::from_threshold("bad", &analog, 0.8 * volt, 0.2 * volt),
+        Err(TraceError::Outside)
+    ));
+    assert!(matches!(
+        DigitalTrack::from_threshold("bad", &analog, f64::NAN * volt, 0.7 * volt),
+        Err(TraceError::NonFinite)
+    ));
+    assert!(matches!(
+        DigitalTrack::new(
+            "empty",
+            4,
+            Vec::<DigitalTransition<Time>>::new(),
+            1.0 * nanosecond
+        ),
+        Err(TraceError::TooFewKnots { .. })
+    ));
+    assert!(matches!(
+        DigitalTrack::new(
+            "bad_width",
+            4,
+            vec![DigitalTransition::new(0.0 * nanosecond, v_idle.clone())],
+            1.0 * nanosecond,
+        ),
+        Err(TraceError::Shape)
+    ));
+    assert!(matches!(
+        DigitalTrack::new(
+            "non_inc",
+            8,
+            vec![
+                DigitalTransition::new(5.0 * nanosecond, v_idle.clone()),
+                DigitalTransition::new(5.0 * nanosecond, v_read.clone()),
+            ],
+            10.0 * nanosecond,
+        ),
+        Err(TraceError::NonIncreasing { .. })
+    ));
+    assert!(matches!(
+        DigitalTrack::new(
+            "bad_end",
+            8,
+            vec![DigitalTransition::new(10.0 * nanosecond, v_idle)],
+            5.0 * nanosecond,
+        ),
+        Err(TraceError::Outside)
+    ));
+}
+
 #[cfg(feature = "arrow")]
 mod arrow_tests {
+    use arrow_array::Float64Array;
     use thaum::f64::*;
     use thaum_series::arrow_io::{
         META_AXIS_COLUMN, META_LOD_FANOUT, META_LOD_LEVEL, META_PREFIX, META_QUANTITY_KIND,
@@ -722,6 +1411,7 @@ mod arrow_tests {
         {
             let s = b.schema();
 
+            assert_eq!(b.num_columns(), 8);
             assert_eq!(b.num_rows(), pyramid.level_len(level).unwrap());
             assert_eq!(
                 s.metadata().get(META_LOD_LEVEL).map(String::as_str),
@@ -734,6 +1424,14 @@ mod arrow_tests {
                     .get(META_UNIT)
                     .map(String::as_str),
                 Some("s")
+            );
+            assert_eq!(
+                s.field_with_name("y_first")
+                    .unwrap()
+                    .metadata()
+                    .get(META_UNIT)
+                    .map(String::as_str),
+                Some("V")
             );
             assert_eq!(
                 s.field_with_name("y_min")
@@ -751,7 +1449,80 @@ mod arrow_tests {
                     .map(String::as_str),
                 Some("V")
             );
+            assert_eq!(
+                s.field_with_name("x_end")
+                    .unwrap()
+                    .metadata()
+                    .get(META_UNIT)
+                    .map(String::as_str),
+                Some("s")
+            );
+            assert_eq!(
+                s.field_with_name("y_last")
+                    .unwrap()
+                    .metadata()
+                    .get(META_UNIT)
+                    .map(String::as_str),
+                Some("V")
+            );
         }
+
+        // Verify level-1 Arrow 4-tuple entry/exit columns round-trip through typed Traces.
+        let l1_first_trace =
+            trace_from_record_batch::<Time, Voltage>(&lod_batches[1], "x_start", "y_first")
+                .unwrap();
+        let l1_last_trace =
+            trace_from_record_batch::<Time, Voltage>(&lod_batches[1], "x_end", "y_last").unwrap();
+        assert_eq!(l1_first_trace.values()[0], trace.values()[0]);
+        assert_eq!(l1_last_trace.values()[0], trace.values()[3]);
+        assert_eq!(
+            *l1_last_trace.values().last().unwrap(),
+            trace.values()[n - 1]
+        );
+
+        // Verify the coarse root Arrow batch carries exact 4-tuple y_first / y_last values.
+        let root_batch = lod_batches.last().unwrap();
+        let root_schema = root_batch.schema();
+        let root_y_first_arr = root_batch
+            .column_by_name("y_first")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        let root_y_last_arr = root_batch
+            .column_by_name("y_last")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+
+        let y_first_field = root_schema.field_with_name("y_first").unwrap();
+        let y_last_field = root_schema.field_with_name("y_last").unwrap();
+        let root_first_v = thaum_series::UnitSeries::new(
+            y_first_field
+                .metadata()
+                .get(META_PREFIX)
+                .map_or("", String::as_str),
+            y_first_field.metadata().get(META_UNIT).unwrap(),
+            vec![root_y_first_arr.value(0)],
+        )
+        .unwrap()
+        .to_samples::<Voltage>()
+        .unwrap()[0];
+        let root_last_v = thaum_series::UnitSeries::new(
+            y_last_field
+                .metadata()
+                .get(META_PREFIX)
+                .map_or("", String::as_str),
+            y_last_field.metadata().get(META_UNIT).unwrap(),
+            vec![root_y_last_arr.value(0)],
+        )
+        .unwrap()
+        .to_samples::<Voltage>()
+        .unwrap()[0];
+
+        assert_eq!(root_first_v, trace.values()[0]);
+        assert_eq!(root_last_v, trace.values()[n - 1]);
     }
 }
 
@@ -816,7 +1587,8 @@ mod parquet_tests {
         assert_eq!(root.x_start, axis_series.values()[0]);
         assert_eq!(root.x_end, axis_series.values()[n - 1]);
 
-        // Verify the embedded root bucket captures the exact glitch min/max in vout's stored scale.
+        // Verify the embedded root bucket captures the exact 4-tuple (first, min, max, last)
+        // in vout's stored scale.
         let vout_stored = ds.column("vout").unwrap().values();
         let expected_min = vout_stored.iter().copied().fold(f64::INFINITY, f64::min);
         let expected_max = vout_stored
@@ -824,7 +1596,15 @@ mod parquet_tests {
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
 
+        assert_eq!(root.y_first, vout_stored[0]);
         assert_eq!(root.y_min, expected_min);
         assert_eq!(root.y_max, expected_max);
+        assert_eq!(root.y_last, vout_stored[n - 1]);
+
+        // Verify level-1 embedded buckets also preserve per-bucket entry and exit values.
+        let l1_first = vout_buckets[0];
+        assert_eq!(l1_first.level, 1);
+        assert_eq!(l1_first.y_first, vout_stored[0]);
+        assert_eq!(l1_first.y_last, vout_stored[3]);
     }
 }

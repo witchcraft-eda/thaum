@@ -26,14 +26,18 @@ use thaum::{ParseQuantityError, SiPrefix};
 
 mod corners;
 mod dataset;
+mod digital;
 mod eye;
 mod pyramid;
 mod runtime;
 mod trace;
 pub use corners::{CornerSeries, CornerTag, EnvelopeBand, EnvelopePyramids, TaggedTrace};
 pub use dataset::{Dataset, SharedTrace};
-pub use eye::{EyeGrid, EyeGridOptions};
-pub use pyramid::{PyramidBucket, WaveformPyramid};
+pub use digital::{
+    DigitalFormat, DigitalSegment, DigitalTrack, DigitalTransition, LogicBit, LogicValue,
+};
+pub use eye::{EyeGrid, EyeGridOptions, Pam4EyeGrid, Pam4EyeMetrics, Pam4EyeOptions, Pam4SubEye};
+pub use pyramid::{EnvelopeColumn, PyramidBucket, WaveformPyramid};
 pub use runtime::{SeriesUnit, UnitSeries};
 pub use thaum::Slope;
 pub use trace::{EdgeDirection, Trace, TraceError, TraceRef, align_traces, check_axis};

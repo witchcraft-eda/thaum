@@ -220,6 +220,8 @@ extern crate std;
 
 pub mod accumulation;
 #[cfg(feature = "alloc")]
+pub mod axis;
+#[cfg(feature = "alloc")]
 mod catalog;
 #[cfg(feature = "linear")]
 mod complex;
@@ -309,6 +311,13 @@ pub mod __custom {
 pub use accumulation::{
     Accumulable, Accumulator, BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, SumExt,
     WideNeumaier,
+};
+#[cfg(feature = "alloc")]
+pub use axis::{
+    AxisFormatError, AxisFormatterOptions, AxisScaleFormatter, AxisScaleKind, AxisTick,
+    AxisUnitStyle, DbScaleKind, DimensionGroupKey, FormattedAxis, PhaseAxisMode, PhaseUnit,
+    StripGroup, TickPlacementMode, aligned_spine_chars, group_into_strips,
+    split_wrapped_phase_segments, unwrap_phase_deg, unwrap_phase_rad,
 };
 pub use constants::{ConstantKind, ConstantMetadata};
 #[cfg(feature = "d-si")]

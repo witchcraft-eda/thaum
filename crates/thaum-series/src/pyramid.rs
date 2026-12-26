@@ -1,8 +1,9 @@
-//! Hierarchical min/max level-of-detail (LOD) waveform zoom pyramid.
+//! Hierarchical 4-tuple `(first, min, max, last)` level-of-detail (LOD) waveform zoom pyramid.
 //!
-//! [`WaveformPyramid`] precomputes hierarchical min/max envelope buckets over a validated
-//! [`Trace`] so arbitrary viewport queries execute in $O(\log N + \text{target\_buckets})$ time
-//! with zero heap allocations while preserving exact global and per-bucket extrema.
+//! [`WaveformPyramid`] precomputes hierarchical 4-tuple envelope buckets over a validated
+//! [`Trace`] so arbitrary viewport queries execute in $O(\log N + \text{target\_columns})$ time
+//! with zero heap allocations while preserving exact global extrema, every single-sample glitch,
+//! and continuous inter-column edge transitions (`col[k - 1].y_last` -> `col[k].y_first`).
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -15,13 +16,14 @@ use crate::{Trace, TraceError};
 /// Summary of a contiguous raw-sample span at a coarse pyramid level.
 ///
 /// Each bucket covers raw level-0 indices `start_index..end_index` (axis span
-/// `[x_start, x_end]`) and records the exact minimum and maximum samples within that span.
+/// `[x_start, x_end]`) and records the exact 4-tuple `(first, min, max, last)` envelope
+/// within that span.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PyramidBucket<X, Y> {
     /// Axis coordinate of the first raw sample covered by this bucket.
     pub x_start: X,
-    /// Axis coordinate of the last raw sample covered by this bucket.
-    pub x_end: X,
+    /// Value of the first raw sample covered by this bucket.
+    pub y_first: Y,
     /// Axis coordinate of the minimum sample inside this bucket.
     pub x_min: X,
     /// Minimum sample value inside this bucket.
@@ -30,10 +32,61 @@ pub struct PyramidBucket<X, Y> {
     pub x_max: X,
     /// Maximum sample value inside this bucket.
     pub y_max: Y,
+    /// Axis coordinate of the last raw sample covered by this bucket.
+    pub x_end: X,
+    /// Value of the last raw sample covered by this bucket.
+    pub y_last: Y,
     /// Inclusive start index into level 0 (raw samples).
     pub start_index: usize,
     /// Exclusive end index into level 0 (raw samples).
     pub end_index: usize,
+}
+
+/// Exact 4-tuple `(first, min, max, last)` envelope for one viewport pixel column.
+///
+/// Columns returned by [`WaveformPyramid::query_columns_into`] partition the visible level-0
+/// samples contiguously without gaps or overlap, so connecting `col[k - 1].y_last` to
+/// `col[k].y_first` bridges every fast-slew inter-column edge while `[y_min, y_max]`
+/// encloses every intra-column excursion and single-sample glitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvelopeColumn<X, Y> {
+    /// Axis coordinate of the first raw sample in this column.
+    pub x_first: X,
+    /// Entry sample value of this column.
+    pub y_first: Y,
+    /// Axis coordinate of the minimum sample inside this column.
+    pub x_min: X,
+    /// Minimum sample value inside this column.
+    pub y_min: Y,
+    /// Axis coordinate of the maximum sample inside this column.
+    pub x_max: X,
+    /// Maximum sample value inside this column.
+    pub y_max: Y,
+    /// Axis coordinate of the last raw sample in this column.
+    pub x_last: X,
+    /// Exit sample value of this column.
+    pub y_last: Y,
+    /// Number of raw level-0 samples aggregated into this column.
+    pub sample_count: usize,
+}
+
+impl<X: Copy, Y: Copy> EnvelopeColumn<X, Y> {
+    /// Construct a single-sample envelope column where `first`, `min`, `max`, and `last`
+    /// all equal `(x, y)` and `sample_count == 1`.
+    #[inline]
+    pub const fn single(x: X, y: Y) -> Self {
+        Self {
+            x_first: x,
+            y_first: y,
+            x_min: x,
+            y_min: y,
+            x_max: x,
+            y_max: y,
+            x_last: x,
+            y_last: y,
+            sample_count: 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,12 +166,14 @@ impl<X: SampleValue, Y: SampleValue> Extrema<X, Y> {
     }
 }
 
-/// Multi-level hierarchical min/max zoom pyramid built over a validated waveform.
+/// Multi-level hierarchical 4-tuple `(first, min, max, last)` zoom pyramid built over a
+/// validated waveform.
 ///
 /// Level `0` stores the full-resolution raw samples (`Arc<[X]>`, `Arc<[Y]>`). Each coarser
-/// level `k >= 1` merges `fanout` consecutive elements from level `k - 1` into exact
-/// [`PyramidBucket`] summaries, enabling exact $O(\log N + \text{target\_buckets})$
-/// viewport queries with zero heap allocations via [`Self::query_viewport_into`].
+/// level `k >= 1` merges `fanout` consecutive elements from level `k - 1` into exact 4-tuple
+/// [`PyramidBucket`] summaries, enabling exact $O(\log N + \text{target\_columns})$ viewport
+/// queries with zero heap allocations via [`Self::query_columns_into`],
+/// [`Self::query_polyline_4tuple_into`], and [`Self::query_viewport_into`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaveformPyramid<X, Y> {
     axis: Arc<[X]>,
@@ -151,11 +206,13 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
 
         level1.push(PyramidBucket {
             x_start: axis[start],
-            x_end: axis[end - 1],
+            y_first: values[start],
             x_min: ext.x_min,
             y_min: ext.y_min,
             x_max: ext.x_max,
             y_max: ext.y_max,
+            x_end: axis[end - 1],
+            y_last: values[end - 1],
             start_index: start,
             end_index: end,
         });
@@ -186,11 +243,13 @@ fn build_levels<X: SampleValue, Y: SampleValue>(
 
             next.push(PyramidBucket {
                 x_start: first.x_start,
-                x_end: last.x_end,
+                y_first: first.y_first,
                 x_min: ext.x_min,
                 y_min: ext.y_min,
                 x_max: ext.x_max,
                 y_max: ext.y_max,
+                x_end: last.x_end,
+                y_last: last.y_last,
                 start_index: first.start_index,
                 end_index: last.end_index,
             });
@@ -622,6 +681,309 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
 
         let written =
             self.query_viewport_into(x_min, x_max, target_buckets, &mut out_x, &mut out_y)?;
+        out_x.truncate(written);
+        out_y.truncate(written);
+
+        Ok((out_x, out_y))
+    }
+
+    /// Query exact 4-tuple `(first, min, max, last)` envelope columns over an arbitrary
+    /// viewport `[x_min, x_max]` directly into caller-owned storage with zero heap allocations.
+    ///
+    /// Level-0 samples inside `[x_min, x_max]` are partitioned into
+    /// `raw_count.min(target_columns)` contiguous non-empty columns. Each column records its
+    /// exact entry sample `(x_first, y_first)`, exact extrema `(x_min, y_min)` and
+    /// `(x_max, y_max)` queried in $O(\log N)$ via the precomputed bucket tree, and exact exit
+    /// sample `(x_last, y_last)`. Because adjacent columns partition contiguous raw indices
+    /// without gaps, connecting `col[k - 1].y_last` to `col[k].y_first` preserves every
+    /// fast-slew inter-column edge.
+    ///
+    /// Validation runs before any writes, leaving `out` untouched on error. Returns the exact
+    /// number of [`EnvelopeColumn`] entries written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError::Shape`] if `target_columns == 0`, [`TraceError::NonFinite`] if
+    /// `x_min` or `x_max` is non-finite, [`TraceError::Outside`] if `x_min > x_max`, or
+    /// [`TraceError::SampleCount`] if `out.len() < raw_count.min(target_columns)`.
+    pub fn query_columns_into(
+        &self,
+        x_min: X,
+        x_max: X,
+        target_columns: usize,
+        out: &mut [EnvelopeColumn<X, Y>],
+    ) -> Result<usize, TraceError> {
+        if target_columns == 0 {
+            return Err(TraceError::Shape);
+        }
+
+        let x_lo = x_min.sample_value();
+        let x_hi = x_max.sample_value();
+
+        if !x_lo.is_finite() || !x_hi.is_finite() {
+            return Err(TraceError::NonFinite);
+        }
+
+        if x_lo > x_hi {
+            return Err(TraceError::Outside);
+        }
+
+        let raw_start = self.axis.partition_point(|x| x.sample_value() < x_lo);
+        let raw_end = self.axis.partition_point(|x| x.sample_value() <= x_hi);
+        let raw_count = raw_end.saturating_sub(raw_start);
+        let column_count = raw_count.min(target_columns);
+
+        if out.len() < column_count {
+            return Err(TraceError::SampleCount {
+                expected: column_count,
+                actual: out.len(),
+            });
+        }
+
+        if column_count == 0 {
+            return Ok(0);
+        }
+
+        if raw_count <= target_columns {
+            for (slot, idx) in out[..raw_count].iter_mut().zip(raw_start..raw_end) {
+                *slot = EnvelopeColumn::single(self.axis[idx], self.values[idx]);
+            }
+
+            return Ok(raw_count);
+        }
+
+        let raw_count_u128 = raw_count as u128;
+        let cols_u128 = target_columns as u128;
+
+        for (col, slot) in out[..target_columns].iter_mut().enumerate() {
+            let c_start = raw_start + ((col as u128 * raw_count_u128) / cols_u128) as usize;
+            let c_end = raw_start + (((col + 1) as u128 * raw_count_u128) / cols_u128) as usize;
+
+            let ext = self.range_extrema(c_start, c_end);
+
+            *slot = EnvelopeColumn {
+                x_first: self.axis[c_start],
+                y_first: self.values[c_start],
+                x_min: ext.x_min,
+                y_min: ext.y_min,
+                x_max: ext.x_max,
+                y_max: ext.y_max,
+                x_last: self.axis[c_end - 1],
+                y_last: self.values[c_end - 1],
+                sample_count: c_end - c_start,
+            };
+        }
+
+        Ok(target_columns)
+    }
+
+    /// Convenience wrapper around [`Self::query_columns_into`] that allocates and returns
+    /// owned [`EnvelopeColumn`] values for `[x_min, x_max]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError::Shape`] if `target_columns == 0`, [`TraceError::NonFinite`] if
+    /// `x_min` or `x_max` is non-finite, or [`TraceError::Outside`] if `x_min > x_max`.
+    pub fn query_columns(
+        &self,
+        x_min: X,
+        x_max: X,
+        target_columns: usize,
+    ) -> Result<Vec<EnvelopeColumn<X, Y>>, TraceError> {
+        if target_columns == 0 {
+            return Err(TraceError::Shape);
+        }
+
+        let x_lo = x_min.sample_value();
+        let x_hi = x_max.sample_value();
+
+        if !x_lo.is_finite() || !x_hi.is_finite() {
+            return Err(TraceError::NonFinite);
+        }
+
+        if x_lo > x_hi {
+            return Err(TraceError::Outside);
+        }
+
+        let raw_start = self.axis.partition_point(|x| x.sample_value() < x_lo);
+        let raw_end = self.axis.partition_point(|x| x.sample_value() <= x_hi);
+        let raw_count = raw_end.saturating_sub(raw_start);
+
+        if raw_count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let cap = raw_count.min(target_columns);
+        let mut out =
+            vec![EnvelopeColumn::single(self.axis[raw_start], self.values[raw_start]); cap];
+
+        let written = self.query_columns_into(x_min, x_max, target_columns, &mut out)?;
+        out.truncate(written);
+
+        Ok(out)
+    }
+
+    /// Query a continuous 4-tuple `(first, min/max in axis order, last)` polyline over
+    /// `[x_min, x_max]` into caller-owned slices with zero heap allocations.
+    ///
+    /// When the viewport contains at most `4 * target_buckets` raw samples, every sample in
+    /// `[x_min, x_max]` is copied verbatim. Otherwise `raw_start..raw_end` is partitioned into
+    /// `target_buckets` contiguous buckets and each bucket emits its deduplicated
+    /// `(first, earlier extremum, later extremum, last)` points in strictly ascending axis order
+    /// (at most `4 * target_buckets` points total), joining adjacent buckets seamlessly across
+    /// every fast-slew boundary while preserving exact extrema and glitches.
+    ///
+    /// Validation runs before any writes, leaving `out_x` and `out_y` untouched on error.
+    /// Returns the exact number of `(x, y)` pairs written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError::Shape`] if `target_buckets == 0`, [`TraceError::NonFinite`] if
+    /// `x_min` or `x_max` is non-finite, [`TraceError::Outside`] if `x_min > x_max`, or
+    /// [`TraceError::SampleCount`] if `out_x.len() != out_y.len()` or the output slices are
+    /// smaller than `raw_count.min(4 * target_buckets)`.
+    pub fn query_polyline_4tuple_into(
+        &self,
+        x_min: X,
+        x_max: X,
+        target_buckets: usize,
+        out_x: &mut [X],
+        out_y: &mut [Y],
+    ) -> Result<usize, TraceError> {
+        if target_buckets == 0 {
+            return Err(TraceError::Shape);
+        }
+
+        if out_x.len() != out_y.len() {
+            return Err(TraceError::SampleCount {
+                expected: out_x.len(),
+                actual: out_y.len(),
+            });
+        }
+
+        let x_lo = x_min.sample_value();
+        let x_hi = x_max.sample_value();
+
+        if !x_lo.is_finite() || !x_hi.is_finite() {
+            return Err(TraceError::NonFinite);
+        }
+
+        if x_lo > x_hi {
+            return Err(TraceError::Outside);
+        }
+
+        let raw_start = self.axis.partition_point(|x| x.sample_value() < x_lo);
+        let raw_end = self.axis.partition_point(|x| x.sample_value() <= x_hi);
+        let raw_count = raw_end.saturating_sub(raw_start);
+
+        let max_points = target_buckets.saturating_mul(4);
+        let capacity_needed = raw_count.min(max_points);
+
+        if out_x.len() < capacity_needed {
+            return Err(TraceError::SampleCount {
+                expected: capacity_needed,
+                actual: out_x.len(),
+            });
+        }
+
+        if raw_count == 0 {
+            return Ok(0);
+        }
+
+        if raw_count <= max_points {
+            out_x[..raw_count].copy_from_slice(&self.axis[raw_start..raw_end]);
+            out_y[..raw_count].copy_from_slice(&self.values[raw_start..raw_end]);
+
+            return Ok(raw_count);
+        }
+
+        let raw_count_u128 = raw_count as u128;
+        let buckets_u128 = target_buckets as u128;
+        let mut written = 0usize;
+
+        for b in 0..target_buckets {
+            let s_b = raw_start + ((b as u128 * raw_count_u128) / buckets_u128) as usize;
+            let e_b = raw_start + (((b + 1) as u128 * raw_count_u128) / buckets_u128) as usize;
+
+            let ext = self.range_extrema(s_b, e_b);
+            let x_first = self.axis[s_b];
+            let y_first = self.values[s_b];
+            let x_last = self.axis[e_b - 1];
+            let y_last = self.values[e_b - 1];
+
+            let (mid1_x, mid1_y, mid2_x, mid2_y) =
+                if ext.x_min.sample_value() <= ext.x_max.sample_value() {
+                    (ext.x_min, ext.y_min, ext.x_max, ext.y_max)
+                } else {
+                    (ext.x_max, ext.y_max, ext.x_min, ext.y_min)
+                };
+
+            let candidates = [
+                (x_first, y_first),
+                (mid1_x, mid1_y),
+                (mid2_x, mid2_y),
+                (x_last, y_last),
+            ];
+
+            let mut prev_x = f64::NEG_INFINITY;
+
+            for (cx, cy) in candidates {
+                let cx_v = cx.sample_value();
+
+                if cx_v > prev_x {
+                    out_x[written] = cx;
+                    out_y[written] = cy;
+                    written += 1;
+                    prev_x = cx_v;
+                }
+            }
+        }
+
+        Ok(written)
+    }
+
+    /// Convenience wrapper around [`Self::query_polyline_4tuple_into`] that allocates and
+    /// returns owned `(xs, ys)` vectors sized to the exact number of emitted points.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError::Shape`] if `target_buckets == 0`, [`TraceError::NonFinite`] if
+    /// `x_min` or `x_max` is non-finite, or [`TraceError::Outside`] if `x_min > x_max`.
+    pub fn query_polyline_4tuple(
+        &self,
+        x_min: X,
+        x_max: X,
+        target_buckets: usize,
+    ) -> Result<(Vec<X>, Vec<Y>), TraceError> {
+        if target_buckets == 0 {
+            return Err(TraceError::Shape);
+        }
+
+        let x_lo = x_min.sample_value();
+        let x_hi = x_max.sample_value();
+
+        if !x_lo.is_finite() || !x_hi.is_finite() {
+            return Err(TraceError::NonFinite);
+        }
+
+        if x_lo > x_hi {
+            return Err(TraceError::Outside);
+        }
+
+        let raw_start = self.axis.partition_point(|x| x.sample_value() < x_lo);
+        let raw_end = self.axis.partition_point(|x| x.sample_value() <= x_hi);
+        let raw_count = raw_end.saturating_sub(raw_start);
+
+        if raw_count == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let cap = raw_count.min(target_buckets.saturating_mul(4));
+        let mut out_x = vec![self.axis[raw_start]; cap];
+        let mut out_y = vec![self.values[raw_start]; cap];
+
+        let written =
+            self.query_polyline_4tuple_into(x_min, x_max, target_buckets, &mut out_x, &mut out_y)?;
         out_x.truncate(written);
         out_y.truncate(written);
 

@@ -62,19 +62,20 @@ pub enum ArrowSeriesError {
     InvalidSchema(String),
 }
 
-/// Compact numeric summary of a single coarse LOD pyramid bucket stored in Parquet footer
-/// metadata.
+/// Compact numeric 4-tuple `(first, min, max, last)` summary of a single coarse LOD pyramid
+/// bucket stored in Parquet footer metadata.
 ///
-/// Coordinates `x_start`, `x_end`, `x_min`, and `x_max` use the axis column's stored
-/// `(prefix, unit)` scale; `y_min` and `y_max` use the signal column's stored scale.
+/// Coordinates `x_start`, `x_min`, `x_max`, and `x_end` use the axis column's stored
+/// `(prefix, unit)` scale; `y_first`, `y_min`, `y_max`, and `y_last` use the signal column's
+/// stored scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LodBucketSummary {
     /// Coarse pyramid level index (`1` for the first coarse level, `2` for the next, etc.).
     pub level: usize,
     /// Axis coordinate of the first raw sample covered by this bucket.
     pub x_start: f64,
-    /// Axis coordinate of the last raw sample covered by this bucket.
-    pub x_end: f64,
+    /// Value of the first raw sample covered by this bucket.
+    pub y_first: f64,
     /// Axis coordinate of the minimum value inside this bucket.
     pub x_min: f64,
     /// Minimum value inside this bucket.
@@ -83,6 +84,10 @@ pub struct LodBucketSummary {
     pub x_max: f64,
     /// Maximum value inside this bucket.
     pub y_max: f64,
+    /// Axis coordinate of the last raw sample covered by this bucket.
+    pub x_end: f64,
+    /// Value of the last raw sample covered by this bucket.
+    pub y_last: f64,
 }
 
 fn unit_series_to_field(name: &str, series: &UnitSeries) -> Field {
@@ -343,9 +348,10 @@ pub fn trace_from_record_batch<X: SeriesSample, Y: SeriesSample>(
 /// Export all levels of a [`WaveformPyramid`] as a vector of typed Arrow [`RecordBatch`]es.
 ///
 /// Batch `0` holds the full-resolution level-0 waveform (`axis_name`, `value_name`). Each
-/// subsequent batch `level >= 1` holds the coarse [`crate::PyramidBucket`] table with columns
-/// `x_start`, `x_end`, `x_min`, `y_min`, `x_max`, and `y_max`, each carrying explicit unit
-/// metadata and schema-level [`META_LOD_LEVEL`] and [`META_LOD_FANOUT`] annotations.
+/// subsequent batch `level >= 1` holds the coarse 4-tuple [`crate::PyramidBucket`] table with
+/// columns `x_start`, `y_first`, `x_min`, `y_min`, `x_max`, `y_max`, `x_end`, and `y_last`,
+/// each carrying explicit unit metadata and schema-level [`META_LOD_LEVEL`] and
+/// [`META_LOD_FANOUT`] annotations.
 ///
 /// # Errors
 ///
@@ -401,44 +407,54 @@ pub fn pyramid_to_record_batches<X: SeriesSample, Y: SeriesSample>(
             .expect("coarse level index within level_count");
 
         let mut x_start = Vec::with_capacity(buckets.len());
-        let mut x_end = Vec::with_capacity(buckets.len());
+        let mut y_first = Vec::with_capacity(buckets.len());
         let mut x_min = Vec::with_capacity(buckets.len());
         let mut y_min = Vec::with_capacity(buckets.len());
         let mut x_max = Vec::with_capacity(buckets.len());
         let mut y_max = Vec::with_capacity(buckets.len());
+        let mut x_end = Vec::with_capacity(buckets.len());
+        let mut y_last = Vec::with_capacity(buckets.len());
 
         for bucket in buckets {
             x_start.push(bucket.x_start);
-            x_end.push(bucket.x_end);
+            y_first.push(bucket.y_first);
             x_min.push(bucket.x_min);
             y_min.push(bucket.y_min);
             x_max.push(bucket.x_max);
             y_max.push(bucket.y_max);
+            x_end.push(bucket.x_end);
+            y_last.push(bucket.y_last);
         }
 
         let s_x_start = UnitSeries::from_samples(&x_start)?;
-        let s_x_end = UnitSeries::from_samples(&x_end)?;
+        let s_y_first = UnitSeries::from_samples(&y_first)?;
         let s_x_min = UnitSeries::from_samples(&x_min)?;
         let s_y_min = UnitSeries::from_samples(&y_min)?;
         let s_x_max = UnitSeries::from_samples(&x_max)?;
         let s_y_max = UnitSeries::from_samples(&y_max)?;
+        let s_x_end = UnitSeries::from_samples(&x_end)?;
+        let s_y_last = UnitSeries::from_samples(&y_last)?;
 
         let fields = alloc::vec![
             unit_series_to_field("x_start", &s_x_start),
-            unit_series_to_field("x_end", &s_x_end),
+            unit_series_to_field("y_first", &s_y_first),
             unit_series_to_field("x_min", &s_x_min),
             unit_series_to_field("y_min", &s_y_min),
             unit_series_to_field("x_max", &s_x_max),
             unit_series_to_field("y_max", &s_y_max),
+            unit_series_to_field("x_end", &s_x_end),
+            unit_series_to_field("y_last", &s_y_last),
         ];
 
         let arrays: Vec<ArrayRef> = alloc::vec![
             Arc::new(Float64Array::from(s_x_start.into_values())),
-            Arc::new(Float64Array::from(s_x_end.into_values())),
+            Arc::new(Float64Array::from(s_y_first.into_values())),
             Arc::new(Float64Array::from(s_x_min.into_values())),
             Arc::new(Float64Array::from(s_y_min.into_values())),
             Arc::new(Float64Array::from(s_x_max.into_values())),
             Arc::new(Float64Array::from(s_y_max.into_values())),
+            Arc::new(Float64Array::from(s_x_end.into_values())),
+            Arc::new(Float64Array::from(s_y_last.into_values())),
         ];
 
         let mut meta = BTreeMap::new();
@@ -541,7 +557,7 @@ mod parquet_support {
                 let _ = write!(out, "[{},", bucket.level);
                 write_json_f64(&mut out, bucket.x_start)?;
                 out.push(',');
-                write_json_f64(&mut out, bucket.x_end)?;
+                write_json_f64(&mut out, bucket.y_first)?;
                 out.push(',');
                 write_json_f64(&mut out, bucket.x_min)?;
                 out.push(',');
@@ -550,6 +566,10 @@ mod parquet_support {
                 write_json_f64(&mut out, bucket.x_max)?;
                 out.push(',');
                 write_json_f64(&mut out, bucket.y_max)?;
+                out.push(',');
+                write_json_f64(&mut out, bucket.x_end)?;
+                out.push(',');
+                write_json_f64(&mut out, bucket.y_last)?;
                 out.push(']');
             }
 
@@ -725,7 +745,7 @@ mod parquet_support {
             self.expect_byte(b',')?;
             let x_start = self.parse_f64()?;
             self.expect_byte(b',')?;
-            let x_end = self.parse_f64()?;
+            let y_first = self.parse_f64()?;
             self.expect_byte(b',')?;
             let x_min = self.parse_f64()?;
             self.expect_byte(b',')?;
@@ -734,16 +754,22 @@ mod parquet_support {
             let x_max = self.parse_f64()?;
             self.expect_byte(b',')?;
             let y_max = self.parse_f64()?;
+            self.expect_byte(b',')?;
+            let x_end = self.parse_f64()?;
+            self.expect_byte(b',')?;
+            let y_last = self.parse_f64()?;
             self.expect_byte(b']')?;
 
             Ok(LodBucketSummary {
                 level,
                 x_start,
-                x_end,
+                y_first,
                 x_min,
                 y_min,
                 x_max,
                 y_max,
+                x_end,
+                y_last,
             })
         }
 
@@ -1022,11 +1048,13 @@ mod parquet_support {
                     summaries.push(LodBucketSummary {
                         level,
                         x_start: bucket.x_start,
-                        x_end: bucket.x_end,
+                        y_first: bucket.y_first,
                         x_min: bucket.x_min,
                         y_min: bucket.y_min,
                         x_max: bucket.x_max,
                         y_max: bucket.y_max,
+                        x_end: bucket.x_end,
+                        y_last: bucket.y_last,
                     });
                 }
             }

@@ -1,8 +1,10 @@
-//! Typed 2D eye-diagram density histogram and physical eye-opening metrics.
+//! Typed 2D eye-diagram density histograms and physical eye-opening metrics for NRZ and PAM-4.
 //!
 //! [`EyeGrid`] folds a time-domain [`Trace`] modulo a symbol unit interval (`UI`) into a
 //! row-major 2D density grid and extracts typed physical [`EyeGrid::eye_height`],
-//! [`EyeGrid::eye_width`], and [`EyeGrid::eye_center`] measurements.
+//! [`EyeGrid::eye_width`], and [`EyeGrid::eye_center`] measurements. [`Pam4EyeGrid`] extends
+//! this analysis to 4-level PAM-4 signaling with three independently measured stacked sub-eyes,
+//! decision slicer thresholds, and IEEE 802.3 Ratio of Level Mismatch (RLM).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -590,5 +592,655 @@ impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> EyeGrid<X, Y> {
             X::from_si(X::Scalar::from_f64(t_si)),
             Y::from_si(Y::Scalar::from_f64(v_si)),
         ))
+    }
+}
+
+/// Configuration for building a [`Pam4EyeGrid`] (3-eye stacked PAM-4 diagram) from a [`Trace`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pam4EyeOptions<X, Y> {
+    /// Underlying 2D eye-diagram histogram parameters.
+    pub grid: EyeGridOptions<X, Y>,
+    /// Optional explicit nominal PAM-4 symbol levels `[L0, L1, L2, L3]` ordered strictly
+    /// ascending (`L0 < L1 < L2 < L3`). When `None`, the four rail levels are estimated
+    /// automatically from the trace's vertical density distribution.
+    pub nominal_levels: Option<[Y; 4]>,
+    /// Optional explicit decision slicer thresholds `[T0, T1, T2]` strictly interleaved between
+    /// adjacent nominal levels (`L0 < T0 < L1 < T1 < L2 < T2 < L3`). When `None`, exact
+    /// midpoints `[(L0 + L1) / 2, (L1 + L2) / 2, (L2 + L3) / 2]` are used.
+    pub slice_thresholds: Option<[Y; 3]>,
+}
+
+impl<X: Coordinate, Y> Pam4EyeOptions<X, Y> {
+    /// Create PAM-4 eye-diagram options with default [`EyeGridOptions`] and automatic
+    /// nominal-level and slicer-threshold estimation.
+    pub fn new(unit_interval: X, time_bins: usize, value_bins: usize) -> Self {
+        Self {
+            grid: EyeGridOptions::new(unit_interval, time_bins, value_bins),
+            nominal_levels: None,
+            slice_thresholds: None,
+        }
+    }
+}
+
+/// Physical eye-opening measurements for one of the three stacked PAM-4 sub-eyes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pam4SubEye<X, Y> {
+    /// Sub-eye index: `0` = lower (`[L0, L1]`), `1` = middle (`[L1, L2]`), `2` = upper (`[L2, L3]`).
+    pub index: usize,
+    /// Decision slicer threshold for this sub-eye.
+    pub threshold: Y,
+    /// Vertical eye opening around the central phase aperture, or `None` if closed.
+    pub height: Option<Y>,
+    /// Horizontal eye opening along the slicer threshold bin, or `None` if closed.
+    pub width: Option<X>,
+    /// Physical `(t_center, v_center)` coordinates of the sub-eye opening, or `None` if closed.
+    pub center: Option<(X, Y)>,
+}
+
+/// Summary of PAM-4 nominal levels, decision slicer thresholds, stacked sub-eye openings,
+/// worst-case opening, and IEEE 802.3 Ratio of Level Mismatch (RLM).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pam4EyeMetrics<X, Y> {
+    /// Nominal PAM-4 rail levels `[L0, L1, L2, L3]`.
+    pub nominal_levels: [Y; 4],
+    /// Decision slicer thresholds `[T0, T1, T2]` separating adjacent nominal levels.
+    pub slice_thresholds: [Y; 3],
+    /// Measured openings for the lower (`0`), middle (`1`), and upper (`2`) sub-eyes.
+    pub sub_eyes: [Pam4SubEye<X, Y>; 3],
+    /// IEEE 802.3 Ratio of Level Mismatch (`1.0` for equally spaced levels).
+    pub rlm: f64,
+    /// Minimum vertical opening across the three sub-eyes, or `None` if any sub-eye is closed.
+    pub worst_eye_height: Option<Y>,
+    /// Minimum horizontal opening across the three sub-eyes, or `None` if any sub-eye is closed.
+    pub worst_eye_width: Option<X>,
+}
+
+/// Multi-level PAM-4 (3-eye stacked) 2D eye-diagram density histogram with per-sub-eye
+/// opening metrics, slicer thresholds, and IEEE 802.3 RLM.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pam4EyeGrid<X, Y> {
+    inner: EyeGrid<X, Y>,
+    nominal_levels: [Y; 4],
+    slice_thresholds: [Y; 3],
+    sub_eyes: [Pam4SubEye<X, Y>; 3],
+    rlm: f64,
+}
+
+fn compute_pam4_rlm(levels: [f64; 4]) -> f64 {
+    let v_mid = f64::midpoint(levels[0], levels[3]);
+    let v_peak = 0.5 * (levels[3] - levels[0]);
+    let es1 = (levels[1] - v_mid) / v_peak;
+    let es2 = (levels[2] - v_mid) / v_peak;
+
+    (3.0 * es2)
+        .min(3.0 * (-es1))
+        .min(2.0 - 3.0 * es2)
+        .min(2.0 + 3.0 * es1)
+}
+
+impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
+    fn value_to_v_bin(&self, y_val: f64) -> Option<usize> {
+        let y_lo = self.value_bounds.0.sample_value();
+        let y_hi = self.value_bounds.1.sample_value();
+        let y_span = y_hi - y_lo;
+
+        if !y_val.is_finite() || y_val < y_lo || y_val > y_hi || y_span <= 0.0 {
+            return None;
+        }
+
+        let v_norm = (y_val - y_lo) / y_span;
+        let v_bin =
+            (Float::floor(v_norm * (self.value_bins as f64)) as usize).min(self.value_bins - 1);
+
+        Some(v_bin)
+    }
+
+    /// Find the contiguous zero-hit vertical gap `(v_lo, v_hi)` containing `thresh_bin` and
+    /// bounded below by a hit in `search_lo..thresh_bin` and above by a hit in
+    /// `(thresh_bin + 1)..=search_hi`.
+    fn enclosed_vertical_gap_around(
+        &self,
+        t_bin: usize,
+        thresh_bin: usize,
+        search_lo: usize,
+        search_hi: usize,
+    ) -> Option<(usize, usize)> {
+        let col = &self.counts[(t_bin * self.value_bins)..((t_bin + 1) * self.value_bins)];
+
+        if col[thresh_bin] != 0 {
+            return None;
+        }
+
+        let mut hit_below: Option<usize> = None;
+
+        if thresh_bin > search_lo {
+            for v in (search_lo..thresh_bin).rev() {
+                if col[v] > 0 {
+                    hit_below = Some(v);
+                    break;
+                }
+            }
+        }
+
+        let v_lo = hit_below? + 1;
+
+        let mut hit_above: Option<usize> = None;
+
+        if thresh_bin < search_hi {
+            for (offset, &count) in col[(thresh_bin + 1)..=search_hi].iter().enumerate() {
+                if count > 0 {
+                    hit_above = Some(thresh_bin + 1 + offset);
+                    break;
+                }
+            }
+        }
+
+        let v_hi = hit_above?;
+
+        if v_lo < v_hi {
+            Some((v_lo, v_hi))
+        } else {
+            None
+        }
+    }
+
+    fn detect_sub_eye_opening(
+        &self,
+        thresh_bin: usize,
+        search_lo: usize,
+        search_hi: usize,
+    ) -> Option<EyeOpening> {
+        if self.total_hits == 0 {
+            return None;
+        }
+
+        // Measure horizontal eye opening directly along the decision slicer threshold bin.
+        let (width_bins, center_t_bins) = self.horizontal_gap_at(thresh_bin)?;
+
+        // Intersect enclosed vertical openings around `thresh_bin` across the central 10%
+        // phase aperture of the sub-eye.
+        let center_col = (Float::floor(center_t_bins) as usize).min(self.time_bins - 1);
+        let half_window = width_bins / 20;
+
+        let mut common_lo = search_lo;
+        let mut common_hi = search_hi + 1;
+
+        for delta in 0..=half_window {
+            let left_col = (center_col + self.time_bins - delta) % self.time_bins;
+            let right_col = (center_col + delta) % self.time_bins;
+
+            for col_idx in [left_col, right_col] {
+                let (v_lo, v_hi) =
+                    self.enclosed_vertical_gap_around(col_idx, thresh_bin, search_lo, search_hi)?;
+                common_lo = common_lo.max(v_lo);
+                common_hi = common_hi.min(v_hi);
+
+                if common_lo >= common_hi {
+                    return None;
+                }
+            }
+        }
+
+        let height_bins = common_hi - common_lo;
+        let center_v_bins = f64::midpoint(common_lo as f64, common_hi as f64);
+
+        Some(EyeOpening {
+            width_bins,
+            center_t_bins,
+            height_bins,
+            center_v_bins,
+        })
+    }
+}
+
+fn estimate_pam4_levels<X: SampleValue + Coordinate, Y: SampleValue + Coordinate>(
+    grid: &EyeGrid<X, Y>,
+    raw_lo: f64,
+    raw_hi: f64,
+) -> Result<[Y; 4], TraceError> {
+    let y_lo = grid.value_bounds.0.into_si().to_f64();
+    let y_hi = grid.value_bounds.1.into_si().to_f64();
+    let y_span = y_hi - y_lo;
+    let vb = grid.value_bins;
+    let vb_f = vb as f64;
+
+    let mut row_hits = vec![0u64; vb];
+
+    for t_bin in 0..grid.time_bins {
+        let col = &grid.counts[(t_bin * vb)..((t_bin + 1) * vb)];
+
+        for (v_bin, &count) in col.iter().enumerate() {
+            row_hits[v_bin] = row_hits[v_bin].saturating_add(count);
+        }
+    }
+
+    let (base_lo, base_hi) = if raw_hi > raw_lo {
+        (raw_lo, raw_hi)
+    } else {
+        (
+            Arithmetic::mul_add(0.1, y_span, y_lo),
+            Arithmetic::mul_add(0.9, y_span, y_lo),
+        )
+    };
+    let base_step = (base_hi - base_lo) / 3.0;
+    let mut centers = [
+        base_lo,
+        Arithmetic::mul_add(1.0, base_step, base_lo),
+        Arithmetic::mul_add(2.0, base_step, base_lo),
+        base_hi,
+    ];
+
+    if raw_hi > raw_lo && grid.total_hits > 0 {
+        for _iter in 0..4 {
+            let bounds = [
+                f64::midpoint(centers[0], centers[1]),
+                f64::midpoint(centers[1], centers[2]),
+                f64::midpoint(centers[2], centers[3]),
+            ];
+
+            let mut next_centers = centers;
+            let mut all_valid = true;
+
+            for k in 0..4 {
+                let lo_v = if k == 0 {
+                    0
+                } else {
+                    let norm = ((bounds[k - 1] - y_lo) / y_span).clamp(0.0, 1.0);
+                    (Float::floor(norm * vb_f) as usize).min(vb)
+                };
+                let hi_v = if k == 3 {
+                    vb
+                } else {
+                    let norm = ((bounds[k] - y_lo) / y_span).clamp(0.0, 1.0);
+                    (Float::floor(norm * vb_f) as usize).min(vb)
+                };
+
+                if lo_v >= hi_v {
+                    all_valid = false;
+                    break;
+                }
+
+                let mut peak_bin = lo_v;
+                let mut peak_hits = 0u64;
+
+                for (offset, &hits) in row_hits[lo_v..hi_v].iter().enumerate() {
+                    if hits > peak_hits {
+                        peak_hits = hits;
+                        peak_bin = lo_v + offset;
+                    }
+                }
+
+                if peak_hits == 0 {
+                    all_valid = false;
+                    break;
+                }
+
+                // Average contiguous bins at >= 25% of the local rail peak so symmetric rail
+                // noise cancels while asymmetric transition tails are excluded.
+                let cutoff = (peak_hits / 4).max(1);
+                let mut win_lo = peak_bin;
+
+                while win_lo > lo_v && row_hits[win_lo - 1] >= cutoff {
+                    win_lo -= 1;
+                }
+
+                let mut win_hi = peak_bin + 1;
+
+                while win_hi < hi_v && row_hits[win_hi] >= cutoff {
+                    win_hi += 1;
+                }
+
+                let mut weighted_sum = 0.0_f64;
+                let mut total_w = 0.0_f64;
+
+                for (offset, &hits) in row_hits[win_lo..win_hi].iter().enumerate() {
+                    let v_bin = win_lo + offset;
+                    let frac = ((v_bin as f64) + 0.5) / vb_f;
+                    let y_center = Arithmetic::mul_add(frac, y_span, y_lo);
+                    let w = hits as f64;
+
+                    weighted_sum = Arithmetic::mul_add(w, y_center, weighted_sum);
+                    total_w += w;
+                }
+
+                if total_w > 0.0 {
+                    next_centers[k] = weighted_sum / total_w;
+                } else {
+                    all_valid = false;
+                    break;
+                }
+            }
+
+            if all_valid
+                && next_centers[0] < next_centers[1]
+                && next_centers[1] < next_centers[2]
+                && next_centers[2] < next_centers[3]
+            {
+                centers = next_centers;
+            } else {
+                break;
+            }
+        }
+    }
+
+    let levels = [
+        Y::from_si(Y::Scalar::from_f64(centers[0])),
+        Y::from_si(Y::Scalar::from_f64(centers[1])),
+        Y::from_si(Y::Scalar::from_f64(centers[2])),
+        Y::from_si(Y::Scalar::from_f64(centers[3])),
+    ];
+
+    let l0 = levels[0].into_si().to_f64();
+    let l1 = levels[1].into_si().to_f64();
+    let l2 = levels[2].into_si().to_f64();
+    let l3 = levels[3].into_si().to_f64();
+
+    if !l0.is_finite() || !l1.is_finite() || !l2.is_finite() || !l3.is_finite() {
+        return Err(TraceError::NonFinite);
+    }
+
+    if !(l0 < l1 && l1 < l2 && l2 < l3) {
+        return Err(TraceError::Outside);
+    }
+
+    Ok(levels)
+}
+
+impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> Pam4EyeGrid<X, Y> {
+    /// Fold a [`Trace`] into a 3-eye stacked PAM-4 eye diagram using `options` and measure
+    /// all three sub-eye openings and the IEEE 802.3 Ratio of Level Mismatch (RLM).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceError`] if the underlying [`EyeGrid`] options fail validation, if any
+    /// supplied `nominal_levels` or `slice_thresholds` entry is non-finite, if
+    /// `nominal_levels` are not strictly ascending (`L0 < L1 < L2 < L3`), or if
+    /// `slice_thresholds` do not lie strictly between adjacent nominal levels
+    /// (`L0 < T0 < L1 < T1 < L2 < T2 < L3`).
+    pub fn from_trace<A, B>(
+        trace: &Trace<X, Y, A, B>,
+        options: Pam4EyeOptions<X, Y>,
+    ) -> Result<Self, TraceError>
+    where
+        A: AsRef<[X]>,
+        B: AsRef<[Y]>,
+    {
+        let inner = EyeGrid::from_trace(trace, options.grid)?;
+
+        let nominal_levels = match options.nominal_levels {
+            Some(levels) => {
+                let vals = [
+                    levels[0].into_si().to_f64(),
+                    levels[1].into_si().to_f64(),
+                    levels[2].into_si().to_f64(),
+                    levels[3].into_si().to_f64(),
+                ];
+
+                if vals.iter().any(|v| !v.is_finite()) {
+                    return Err(TraceError::NonFinite);
+                }
+
+                if !(vals[0] < vals[1] && vals[1] < vals[2] && vals[2] < vals[3]) {
+                    return Err(TraceError::Outside);
+                }
+
+                if !(vals[3] - vals[0]).is_finite() {
+                    return Err(TraceError::NonFinite);
+                }
+
+                levels
+            }
+            None => {
+                let (min_y, max_y) = trace.min_max();
+                let raw_lo = min_y.into_si().to_f64();
+                let raw_hi = max_y.into_si().to_f64();
+
+                estimate_pam4_levels(&inner, raw_lo, raw_hi)?
+            }
+        };
+
+        let level_si = [
+            nominal_levels[0].into_si().to_f64(),
+            nominal_levels[1].into_si().to_f64(),
+            nominal_levels[2].into_si().to_f64(),
+            nominal_levels[3].into_si().to_f64(),
+        ];
+
+        let slice_thresholds = match options.slice_thresholds {
+            Some(thresholds) => {
+                let t_si = [
+                    thresholds[0].into_si().to_f64(),
+                    thresholds[1].into_si().to_f64(),
+                    thresholds[2].into_si().to_f64(),
+                ];
+
+                if t_si.iter().any(|v| !v.is_finite()) {
+                    return Err(TraceError::NonFinite);
+                }
+
+                if !(level_si[0] < t_si[0]
+                    && t_si[0] < level_si[1]
+                    && level_si[1] < t_si[1]
+                    && t_si[1] < level_si[2]
+                    && level_si[2] < t_si[2]
+                    && t_si[2] < level_si[3])
+                {
+                    return Err(TraceError::Outside);
+                }
+
+                thresholds
+            }
+            None => {
+                let t0 = Y::from_si(Y::Scalar::from_f64(f64::midpoint(level_si[0], level_si[1])));
+                let t1 = Y::from_si(Y::Scalar::from_f64(f64::midpoint(level_si[1], level_si[2])));
+                let t2 = Y::from_si(Y::Scalar::from_f64(f64::midpoint(level_si[2], level_si[3])));
+
+                let t_si = [
+                    t0.into_si().to_f64(),
+                    t1.into_si().to_f64(),
+                    t2.into_si().to_f64(),
+                ];
+
+                if !(level_si[0] < t_si[0]
+                    && t_si[0] < level_si[1]
+                    && level_si[1] < t_si[1]
+                    && t_si[1] < level_si[2]
+                    && level_si[2] < t_si[2]
+                    && t_si[2] < level_si[3])
+                {
+                    return Err(TraceError::Outside);
+                }
+
+                [t0, t1, t2]
+            }
+        };
+
+        let rlm = compute_pam4_rlm(level_si);
+
+        let thresh_bins = [
+            inner.value_to_v_bin(slice_thresholds[0].sample_value()),
+            inner.value_to_v_bin(slice_thresholds[1].sample_value()),
+            inner.value_to_v_bin(slice_thresholds[2].sample_value()),
+        ];
+
+        let ui_si = inner.unit_interval.into_si().to_f64();
+        let span_x_si = ui_si * inner.span_uis;
+        let y_lo_si = inner.value_bounds.0.into_si().to_f64();
+        let y_hi_si = inner.value_bounds.1.into_si().to_f64();
+        let y_span_si = y_hi_si - y_lo_si;
+        let tb_f = inner.time_bins as f64;
+        let vb_f = inner.value_bins as f64;
+
+        let measure_sub_eye = |index: usize| -> Pam4SubEye<X, Y> {
+            let threshold = slice_thresholds[index];
+
+            let Some(thresh_bin) = thresh_bins[index] else {
+                return Pam4SubEye {
+                    index,
+                    threshold,
+                    height: None,
+                    width: None,
+                    center: None,
+                };
+            };
+
+            let search_lo = if index == 0 {
+                0
+            } else {
+                thresh_bins[index - 1].unwrap_or(0)
+            };
+            let search_hi = if index == 2 {
+                inner.value_bins - 1
+            } else {
+                thresh_bins[index + 1].unwrap_or(inner.value_bins - 1)
+            };
+
+            let Some(opening) = inner.detect_sub_eye_opening(thresh_bin, search_lo, search_hi)
+            else {
+                return Pam4SubEye {
+                    index,
+                    threshold,
+                    height: None,
+                    width: None,
+                    center: None,
+                };
+            };
+
+            let height_si = ((opening.height_bins as f64) / vb_f) * y_span_si;
+            let width_si = (((opening.width_bins as f64) / tb_f) * span_x_si).min(ui_si);
+            let t_si = (opening.center_t_bins / tb_f) * span_x_si;
+            let v_si = Arithmetic::mul_add(opening.center_v_bins / vb_f, y_span_si, y_lo_si);
+
+            let height = if height_si.is_finite() && height_si > 0.0 {
+                Some(Y::from_si(Y::Scalar::from_f64(height_si)))
+            } else {
+                None
+            };
+
+            let width = if width_si.is_finite() && width_si > 0.0 {
+                Some(X::from_si(X::Scalar::from_f64(width_si)))
+            } else {
+                None
+            };
+
+            let center = if t_si.is_finite() && v_si.is_finite() {
+                Some((
+                    X::from_si(X::Scalar::from_f64(t_si)),
+                    Y::from_si(Y::Scalar::from_f64(v_si)),
+                ))
+            } else {
+                None
+            };
+
+            Pam4SubEye {
+                index,
+                threshold,
+                height,
+                width,
+                center,
+            }
+        };
+
+        let sub_eyes = [measure_sub_eye(0), measure_sub_eye(1), measure_sub_eye(2)];
+
+        Ok(Self {
+            inner,
+            nominal_levels,
+            slice_thresholds,
+            sub_eyes,
+            rlm,
+        })
+    }
+}
+
+impl<X: SampleValue, Y: SampleValue> Pam4EyeGrid<X, Y> {
+    /// Borrow the underlying 2D [`EyeGrid`] density histogram.
+    #[inline]
+    pub fn grid(&self) -> &EyeGrid<X, Y> {
+        &self.inner
+    }
+
+    /// Nominal PAM-4 rail levels `[L0, L1, L2, L3]`.
+    #[inline]
+    pub fn nominal_levels(&self) -> [Y; 4] {
+        self.nominal_levels
+    }
+
+    /// Decision slicer thresholds `[T0, T1, T2]`.
+    #[inline]
+    pub fn slice_thresholds(&self) -> [Y; 3] {
+        self.slice_thresholds
+    }
+
+    /// Return the measured [`Pam4SubEye`] for `index` (`0` = lower, `1` = middle, `2` = upper),
+    /// or `None` if `index >= 3`.
+    #[inline]
+    pub fn sub_eye(&self, index: usize) -> Option<Pam4SubEye<X, Y>> {
+        self.sub_eyes.get(index).copied()
+    }
+
+    /// Borrow all three stacked sub-eye measurements `[lower, middle, upper]`.
+    #[inline]
+    pub fn sub_eyes(&self) -> &[Pam4SubEye<X, Y>; 3] {
+        &self.sub_eyes
+    }
+
+    /// IEEE 802.3 Ratio of Level Mismatch (`1.0` for equally spaced levels).
+    #[inline]
+    pub fn rlm(&self) -> f64 {
+        self.rlm
+    }
+
+    /// Minimum vertical eye opening across all three stacked sub-eyes, or `None` if any
+    /// sub-eye is closed.
+    pub fn worst_eye_height(&self) -> Option<Y> {
+        let h0 = self.sub_eyes[0].height?;
+        let h1 = self.sub_eyes[1].height?;
+        let h2 = self.sub_eyes[2].height?;
+
+        let mut worst = h0;
+
+        if h1.sample_value() < worst.sample_value() {
+            worst = h1;
+        }
+
+        if h2.sample_value() < worst.sample_value() {
+            worst = h2;
+        }
+
+        Some(worst)
+    }
+
+    /// Minimum horizontal eye opening across all three stacked sub-eyes, or `None` if any
+    /// sub-eye is closed.
+    pub fn worst_eye_width(&self) -> Option<X> {
+        let w0 = self.sub_eyes[0].width?;
+        let w1 = self.sub_eyes[1].width?;
+        let w2 = self.sub_eyes[2].width?;
+
+        let mut worst = w0;
+
+        if w1.sample_value() < worst.sample_value() {
+            worst = w1;
+        }
+
+        if w2.sample_value() < worst.sample_value() {
+            worst = w2;
+        }
+
+        Some(worst)
+    }
+
+    /// Bundle all PAM-4 levels, slicer thresholds, sub-eye measurements, worst-case openings,
+    /// and RLM into a copyable [`Pam4EyeMetrics`] summary.
+    pub fn metrics(&self) -> Pam4EyeMetrics<X, Y> {
+        Pam4EyeMetrics {
+            nominal_levels: self.nominal_levels,
+            slice_thresholds: self.slice_thresholds,
+            sub_eyes: self.sub_eyes,
+            rlm: self.rlm,
+            worst_eye_height: self.worst_eye_height(),
+            worst_eye_width: self.worst_eye_width(),
+        }
     }
 }
