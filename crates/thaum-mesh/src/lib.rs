@@ -29,6 +29,10 @@
 //!   [`mesh_pdk_layer_stack_3d`], [`exude_slivers_3d`], [`refine_triangles_rivara`], and
 //!   [`refine_tetrahedra_rivara`]) with exact Shewchuk geometric predicates and zero external
 //!   meshing binaries.
+//! - **Discrete Exterior Calculus & 3D `H^1` / `H(curl)` / `H(div)` finite elements** ([`fem`],
+//!   [`H1Order`], [`NedelecOrder`], [`DecHodgeStars`], [`AmsOperatorData`], [`SparseCsrMatrix`],
+//!   and Hiptmair–Xu `AMS` discrete gradient/prolongation export) for spurious-mode-free 3D
+//!   Maxwell EM and electro-thermal FEM.
 //!
 //! # Quick start
 //!
@@ -214,6 +218,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod extrude;
+pub mod fem;
 pub mod generate;
 mod mesh;
 mod operators;
@@ -222,6 +227,13 @@ pub use extrude::{
     BoundaryTopologyReport, LayerExtrusionSpec, Polygon2D, RectMaskBox, StackLayerSpec,
     check_watertight_surface, extrude_polygon_to_tetrahedra, extrude_rectilinear_stack,
     triangulate_polygon_2d,
+};
+pub use fem::{
+    AmsOperatorData, CgReport, CooBuilder, DecHodgeStars, H1Order, NedelecOrder, SparseCsrMatrix,
+    TetGeometry, TetQuadPoint, TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load,
+    assemble_h1_stiffness_and_mass, assemble_nedelec_curl_curl_and_mass, assemble_nedelec_load,
+    assemble_raviart_thomas_div_and_mass, assemble_raviart_thomas_load, build_ams_operator_data,
+    solve_generalized_spd_eigen, solve_spd_cg,
 };
 pub use generate::{
     Cdt2dDomain, Cdt2dOptions, Cdt2dResult, PdkStackLayer3D, RefinementOptions, RefinementReport,
