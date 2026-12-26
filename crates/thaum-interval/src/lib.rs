@@ -18,6 +18,7 @@ pub use broomstick_interval::Interval;
 use broomstick_interval::conversion::{Endpoint, Rounding};
 #[cfg(feature = "linalg")]
 mod linalg_enclosure;
+mod newton;
 mod parsing;
 pub(crate) mod scale;
 pub use functions::EnclosureRoot;
@@ -25,6 +26,9 @@ pub use functions::EnclosureRoot;
 pub use linalg_enclosure::{
     EnclosureSolveError, KrawczykScalar, krawczyk_solve, krawczyk_solve_fixed,
     krawczyk_solve_with_exec,
+};
+pub use newton::{
+    IntervalNewtonOptions, RootCertification, RootEnclosure, interval_newton, interval_newton_all,
 };
 mod serialization;
 use alloc::borrow::ToOwned;
@@ -434,6 +438,30 @@ impl<Q: EnclosureValue> Enclosure<Q> {
     /// Only finite real values can belong to the represented set.
     pub fn contains(self, value: Q) -> bool {
         self.inner.contains(value.into_endpoint())
+    }
+
+    /// Return `true` if zero belongs to this linear quantity enclosure.
+    pub fn contains_zero(self) -> bool
+    where
+        Q: thaum::Coordinate<Scalar = <Q as EnclosureValue>::Scalar>,
+    {
+        self.contains(Q::from_endpoint(
+            Endpoint::<<Q as EnclosureValue>::Scalar>::ZERO.to_float(),
+        ))
+    }
+
+    /// Split a finite nonempty enclosure at its [`midpoint`](Self::midpoint) into
+    /// `(lower_half, upper_half)`.
+    ///
+    /// Returns `None` for empty or unbounded enclosures.
+    pub fn bisect(self) -> Option<(Self, Self)> {
+        let (lo, hi) = self.bounds()?;
+        let mid = self.midpoint()?;
+
+        let left = Self::from_bounds(lo, mid).ok()?;
+        let right = Self::from_bounds(mid, hi).ok()?;
+
+        Some((left, right))
     }
     /// Compare the represented sets, including any outward rounding.
     /// Empty is a subset of every set, including itself. For exact decimal

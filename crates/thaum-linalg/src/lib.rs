@@ -11,6 +11,8 @@
 mod dynamic;
 mod error;
 #[cfg(feature = "dense")]
+mod least_squares;
+#[cfg(feature = "dense")]
 mod linear_map;
 pub mod operator;
 pub mod solver;
@@ -19,7 +21,10 @@ mod storage;
 /// Solver extensions and the types used to assemble and factor physical systems.
 pub mod prelude {
     #[cfg(feature = "dense")]
-    pub use crate::{DynamicSolve, LinearMapExt, LinearMapFactorizationExt, MapScales};
+    pub use crate::{
+        DynamicLeastSquares, DynamicQr, DynamicSolve, DynamicSvd, LeastSquaresReport, LinearMapExt,
+        LinearMapFactorizationExt, MapScales,
+    };
     pub use crate::{
         IntoQuantityMatrix, IntoSiMatrix, LinearMap, Operator, PartitionedSpace, ScaleDescriptor,
     };
@@ -30,6 +35,8 @@ pub mod prelude {
 #[cfg(feature = "dense")]
 pub use dynamic::{DynamicLu, DynamicSolve};
 pub use error::SolveError;
+#[cfg(feature = "dense")]
+pub use least_squares::{DynamicLeastSquares, DynamicQr, DynamicSvd, LeastSquaresReport};
 #[cfg(feature = "dense")]
 pub use linear_map::{
     DenseLuOptions, LinearMapExt, LinearMapFactorizationExt, MapScales, NormalizedLinearMapLu,

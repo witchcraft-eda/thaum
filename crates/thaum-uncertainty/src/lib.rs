@@ -66,12 +66,17 @@
 #![forbid(unsafe_code)]
 
 pub use ops::UncertainArg;
+pub use quantiles::{coverage_factor, normal_inv_cdf, student_t_inv_cdf};
+pub use second_order::SecondOrderResult;
 
 mod input;
 mod ops;
 mod propagation;
 mod psd;
+pub mod quantiles;
+mod second_order;
 mod sensitivities;
+mod signals;
 
 use std::any::TypeId;
 use std::fmt;
@@ -162,6 +167,17 @@ pub enum UncertaintyError {
     /// An untyped source registered via [`UncertaintyModel::correlated_sources`] requires [`UncertaintyModel::bind_source_si`].
     #[error("untyped covariance data requires an explicit SI binding")]
     UntypedSource,
+    /// Degrees of freedom must be strictly positive (finite or `+∞`).
+    #[error("degrees of freedom must be strictly positive (finite or infinite)")]
+    InvalidDegreesOfFreedom,
+    /// A confidence level or probability was outside the open interval `(0, 1)`.
+    #[error("confidence level and probability must lie strictly in (0, 1)")]
+    InvalidConfidence,
+    /// Second-order curvature propagation produced a non-finite value, gradient, Hessian, or variance.
+    #[error(
+        "second-order curvature evaluation produced a non-finite value, gradient, Hessian, or variance"
+    )]
+    NonFiniteCurvature,
 }
 
 pub use thaum::{LocalValue, UncertainValue};
@@ -224,12 +240,21 @@ enum SourceBlockRef {
     Group { group_index: usize, offset: usize },
 }
 
+fn validate_dof(dof: Option<f64>) -> Result<f64, UncertaintyError> {
+    match dof {
+        None => Ok(f64::INFINITY),
+        Some(v) if v > 0.0 => Ok(v),
+        Some(_) => Err(UncertaintyError::InvalidDegreesOfFreedom),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SourceRecord {
     quantity: Option<TypeId>,
     registration: u64,
     label: String,
     std_uncertainty_si: f64,
+    dof: f64,
     block: SourceBlockRef,
 }
 
@@ -290,6 +315,12 @@ impl UncertaintyModel {
             .filter(|s| s.registration == id.registration)
     }
 
+    fn source_mut(&mut self, id: SourceId) -> Option<&mut SourceRecord> {
+        self.sources
+            .get_mut(id.index)
+            .filter(|s| s.registration == id.registration)
+    }
+
     /// Human-readable label of `source`, if it belongs to this model.
     pub fn source_label(&self, source: SourceId) -> Option<&str> {
         self.source(source).map(|s| s.label.as_str())
@@ -298,6 +329,34 @@ impl UncertaintyModel {
     /// Marginal standard uncertainty of `source` in canonical SI units, if it belongs to this model.
     pub fn source_standard_uncertainty_si(&self, source: SourceId) -> Option<f64> {
         self.source(source).map(|s| s.std_uncertainty_si)
+    }
+
+    /// Registered degrees of freedom `ν` of `source` (`f64::INFINITY` for infinite
+    /// degrees of freedom), or `None` if `source` does not belong to this model.
+    pub fn source_dof(&self, source: SourceId) -> Option<f64> {
+        self.source(source).map(|s| s.dof)
+    }
+
+    /// Update the degrees of freedom `ν` stored for `source` (`None` sets `+∞`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::InvalidDegreesOfFreedom`] if `dof` is `Some(v)` with
+    /// `v <= 0.0` or `v.is_nan()`, or [`UncertaintyError::UnknownSource`] if `source` does
+    /// not belong to this model.
+    pub fn set_source_dof(
+        &mut self,
+        source: SourceId,
+        dof: Option<f64>,
+    ) -> Result<(), UncertaintyError> {
+        let validated_dof = validate_dof(dof)?;
+        let record = self
+            .source_mut(source)
+            .ok_or(UncertaintyError::UnknownSource)?;
+
+        record.dof = validated_dof;
+
+        Ok(())
     }
 
     /// Covariance `C_in[a, b]` between two registered sources in canonical SI units.
@@ -330,8 +389,8 @@ impl UncertaintyModel {
         })
     }
 
-    /// Register an independent uncertain quantity with nominal value `nominal` and
-    /// non-negative standard uncertainty `std_uncertainty`.
+    /// Register an independent uncertain quantity with nominal value `nominal`,
+    /// non-negative standard uncertainty `std_uncertainty`, and infinite degrees of freedom.
     ///
     /// # Errors
     ///
@@ -343,25 +402,53 @@ impl UncertaintyModel {
         nominal: Q,
         std_uncertainty: Q::Difference,
     ) -> Result<Uncertain<Q>, UncertaintyError> {
+        self.independent_with_dof(label, nominal, std_uncertainty, None)
+    }
+
+    /// Register an independent uncertain quantity with nominal value `nominal`,
+    /// non-negative standard uncertainty `std_uncertainty`, and explicit degrees of freedom
+    /// `dof` (`None` or `Some(f64::INFINITY)` for infinite degrees of freedom).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::NonFinite`] if `nominal` or `std_uncertainty` is not
+    /// finite, [`UncertaintyError::NegativeUncertainty`] if `std_uncertainty` is negative,
+    /// or [`UncertaintyError::InvalidDegreesOfFreedom`] if `dof` is `Some(v)` with
+    /// `v <= 0.0` or `v.is_nan()`.
+    pub fn independent_with_dof<Q: UncertainValue + 'static>(
+        &mut self,
+        label: impl Into<String>,
+        nominal: Q,
+        std_uncertainty: Q::Difference,
+        dof: Option<f64>,
+    ) -> Result<Uncertain<Q>, UncertaintyError> {
         let nom_si = nominal.nominal_si_f64();
         let std_si = std_uncertainty.into_si().to_f64();
+
         if !nom_si.is_finite() || !std_si.is_finite() {
             return Err(UncertaintyError::NonFinite);
         }
+
         if std_si < 0.0 {
             return Err(UncertaintyError::NegativeUncertainty);
         }
+
+        let validated_dof = validate_dof(dof)?;
+
         let id = SourceId {
             registration: next_registration(),
             index: self.sources.len(),
         };
+
         self.sources.push(SourceRecord {
             quantity: Some(TypeId::of::<Q>()),
             registration: id.registration,
             label: label.into(),
             std_uncertainty_si: std_si,
+            dof: validated_dof,
             block: SourceBlockRef::Independent,
         });
+
         Ok(Uncertain {
             nominal,
             sensitivities: Sensitivities::single(id, 1.0),
@@ -473,6 +560,7 @@ impl UncertaintyModel {
                 registration,
                 label: label.as_ref().to_owned(),
                 std_uncertainty_si: validated.std_devs[offset],
+                dof: f64::INFINITY,
                 block: SourceBlockRef::Group {
                     group_index,
                     offset,
@@ -638,6 +726,7 @@ impl UncertaintyModel {
             registration: id.registration,
             label: label.into(),
             std_uncertainty_si: std_si,
+            dof: f64::INFINITY,
             block: SourceBlockRef::Independent,
         });
         Ok(Uncertain {
@@ -685,7 +774,7 @@ impl UncertaintyModel {
         }
         let nominal = Q::from_nominal_si_f64(mean);
         let std_unc = Q::Difference::from_si(<Q::Scalar as RealScalar>::from_f64(u_mean_si));
-        let uncertain = self.independent(label, nominal, std_unc)?;
+        let uncertain = self.independent_with_dof(label, nominal, std_unc, Some(dof))?;
         Ok((uncertain, dof))
     }
 
@@ -844,6 +933,78 @@ impl VarianceBudget {
             .binary_search_by_key(&source, |e| e.source)
             .map(|idx| self.entries[idx].fraction)
             .unwrap_or(0.0)
+    }
+}
+
+/// Symmetric GUM confidence interval returned by [`Uncertain::confidence_interval`].
+#[must_use]
+pub struct ConfidenceInterval<Q: UncertainValue> {
+    /// Lower confidence bound `nominal - expanded_uncertainty`.
+    pub lower: Q,
+    /// Upper confidence bound `nominal + expanded_uncertainty`.
+    pub upper: Q,
+    /// Nominal value at the center of the interval.
+    pub nominal: Q,
+    /// Expanded uncertainty `U = k_p * u_c(y)`.
+    pub expanded_uncertainty: Q::Difference,
+    /// Two-sided Student-*t* coverage factor `k_p = t_{(1 + confidence) / 2, ν_eff}`.
+    pub coverage_factor: f64,
+    /// Welch–Satterthwaite effective degrees of freedom `ν_eff` (`f64::INFINITY` for normal).
+    pub effective_dof: f64,
+    /// Two-sided coverage probability `confidence ∈ (0, 1)`.
+    pub confidence: f64,
+}
+
+impl<Q: UncertainValue> Clone for ConfidenceInterval<Q> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Q: UncertainValue> Copy for ConfidenceInterval<Q> {}
+
+impl<Q: UncertainValue + fmt::Debug> fmt::Debug for ConfidenceInterval<Q>
+where
+    Q::Difference: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfidenceInterval")
+            .field("lower", &self.lower)
+            .field("upper", &self.upper)
+            .field("nominal", &self.nominal)
+            .field("expanded_uncertainty", &self.expanded_uncertainty)
+            .field("coverage_factor", &self.coverage_factor)
+            .field("effective_dof", &self.effective_dof)
+            .field("confidence", &self.confidence)
+            .finish()
+    }
+}
+
+impl<Q: UncertainValue + PartialEq> PartialEq for ConfidenceInterval<Q>
+where
+    Q::Difference: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.lower == other.lower
+            && self.upper == other.upper
+            && self.nominal == other.nominal
+            && self.expanded_uncertainty == other.expanded_uncertainty
+            && self.coverage_factor == other.coverage_factor
+            && self.effective_dof == other.effective_dof
+            && self.confidence == other.confidence
+    }
+}
+
+impl<Q: UncertainValue> ConfidenceInterval<Q> {
+    /// Return `true` if `value` lies within the closed confidence interval `[lower, upper]`.
+    #[inline]
+    #[must_use]
+    pub fn contains(&self, value: Q) -> bool
+    where
+        Q: PartialOrd,
+    {
+        value >= self.lower && value <= self.upper
     }
 }
 
@@ -1122,6 +1283,152 @@ impl<Q: UncertainValue> Uncertain<Q> {
             .is_finite()
             .then_some(value)
             .ok_or(UncertaintyError::NonFinite)
+    }
+
+    /// NIST GUM Welch–Satterthwaite effective degrees of freedom (JCGM 100:2008 Eq. G.2b):
+    /// `ν_eff = u_c⁴ / Σᵢ (uᵢ(y)⁴ / νᵢ)` where `uᵢ(y) = cᵢ u(xᵢ)` and `νᵢ` is the degrees
+    /// of freedom registered on each source in `model` (`+∞` contributes `0`).
+    ///
+    /// Returns `Ok(f64::INFINITY)` when the combined uncertainty `u_c` is zero or when
+    /// every active contributing source has infinite degrees of freedom.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::UnknownSource`] if any active sensitivity references a
+    /// source not belonging to `model`, [`UncertaintyError::NonFinite`] if any sensitivity,
+    /// combined standard uncertainty, or Welch–Satterthwaite denominator term is not finite,
+    /// or [`UncertaintyError::InvalidDegreesOfFreedom`] if a source carries invalid degrees
+    /// of freedom.
+    pub fn effective_dof(&self, model: &UncertaintyModel) -> Result<f64, UncertaintyError> {
+        self.check_sources(model)?;
+
+        let u_c = self.standard_uncertainty_si(model);
+
+        if !u_c.is_finite() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        if u_c == 0.0 {
+            return Ok(f64::INFINITY);
+        }
+
+        let [inv, adjust] = reciprocal_factors(u_c);
+        let mut denom = 0.0_f64;
+
+        for &(id, coeff) in self.sensitivities.as_slice() {
+            let rec = model.source(id).ok_or(UncertaintyError::UnknownSource)?;
+
+            if coeff == 0.0 || rec.std_uncertainty_si == 0.0 {
+                continue;
+            }
+
+            let nu = rec.dof;
+
+            if nu.is_nan() || nu <= 0.0 {
+                return Err(UncertaintyError::InvalidDegreesOfFreedom);
+            }
+
+            if nu.is_infinite() {
+                continue;
+            }
+
+            let ratio = thaum::sum_products([[coeff.abs(), rec.std_uncertainty_si, inv, adjust]]);
+            let r2 = ratio * ratio;
+            let term = (r2 * r2) / nu;
+
+            if !term.is_finite() {
+                return Err(UncertaintyError::NonFinite);
+            }
+
+            denom += term;
+        }
+
+        if !denom.is_finite() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        if denom == 0.0 {
+            return Ok(f64::INFINITY);
+        }
+
+        let eff = 1.0 / denom;
+
+        if eff.is_nan() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        Ok(eff)
+    }
+
+    /// Symmetric GUM confidence interval `[nominal - U, nominal + U]` at two-sided coverage
+    /// probability `confidence ∈ (0, 1)`, using the Welch–Satterthwaite effective degrees
+    /// of freedom [`Self::effective_dof`] and exact Student-*t* coverage factor
+    /// [`coverage_factor`].
+    ///
+    /// Supports both linear quantities and affine points such as
+    /// [`thaum::f64::Temperature`] and [`thaum_signals::Dbm`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UncertaintyError::InvalidConfidence`] if `confidence` is not finite or
+    /// outside `(0, 1)`, [`UncertaintyError::UnknownSource`] if any active sensitivity
+    /// references a source not belonging to `model`, [`UncertaintyError::NonFinite`] if the
+    /// nominal value, any sensitivity, the combined uncertainty, the coverage factor, or
+    /// either interval endpoint is not finite, or
+    /// [`UncertaintyError::InvalidDegreesOfFreedom`] if a source carries invalid degrees of
+    /// freedom.
+    pub fn confidence_interval(
+        &self,
+        model: &UncertaintyModel,
+        confidence: f64,
+    ) -> Result<ConfidenceInterval<Q>, UncertaintyError> {
+        if !confidence.is_finite() || confidence <= 0.0 || confidence >= 1.0 {
+            return Err(UncertaintyError::InvalidConfidence);
+        }
+
+        let nom_si = self.nominal.nominal_si_f64();
+
+        if !nom_si.is_finite() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        let effective_dof = self.effective_dof(model)?;
+        let k = quantiles::coverage_factor(confidence, effective_dof)?;
+        let std_si = self.standard_uncertainty_si(model);
+        let expanded_si = k * std_si;
+
+        if !expanded_si.is_finite() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        let lower_si = nom_si - expanded_si;
+        let upper_si = nom_si + expanded_si;
+
+        if !lower_si.is_finite() || !upper_si.is_finite() {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        let lower = Q::from_nominal_si_f64(lower_si);
+        let upper = Q::from_nominal_si_f64(upper_si);
+        let expanded_uncertainty =
+            Q::Difference::from_si(<Q::Scalar as RealScalar>::from_f64(expanded_si));
+
+        if !lower.nominal_si_f64().is_finite()
+            || !upper.nominal_si_f64().is_finite()
+            || !expanded_uncertainty.into_si().to_f64().is_finite()
+        {
+            return Err(UncertaintyError::NonFinite);
+        }
+
+        Ok(ConfidenceInterval {
+            lower,
+            upper,
+            nominal: self.nominal,
+            expanded_uncertainty,
+            coverage_factor: k,
+            effective_dof,
+            confidence,
+        })
     }
 
     /// GUM Welch-Satterthwaite effective degrees of freedom:

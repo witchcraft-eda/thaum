@@ -23,6 +23,8 @@ serde = ["dep:serde", "thaum/serde"]
 [dependencies]
 thiserror = { workspace = true, features = ["std"] }
 thaum-arrays = { workspace = true, features = ["std", "model"] }
+thaum-autodiff = { workspace = true, features = ["std"] }
+thaum-signals = { workspace = true, features = ["std"] }
 thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", features = ["std", "model"] }
 serde = { workspace = true, optional = true }
 
