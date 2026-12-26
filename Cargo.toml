@@ -32,23 +32,23 @@ thaum-signals = { path = "crates/thaum-signals", version = "0.2.0", default-feat
 thaum-simd = { path = "crates/thaum-simd", version = "0.2.0", default-features = false }
 thaum-tables = { path = "crates/thaum-tables", version = "0.2.0", default-features = false }
 thaum-uncertainty = { path = "crates/thaum-uncertainty", version = "0.2.0", default-features = false }
-broomstick-core = { version = "0.3.0", default-features = false }
-broomstick-sum = { version = "0.3.0", default-features = false }
-broomstick-complex = { version = "0.3.0", default-features = false }
-broomstick-views = { version = "0.3.0", default-features = false }
-broomstick-differentiation = { version = "0.3.0", default-features = false }
-broomstick-interpolation = { version = "0.3.0", default-features = false }
-broomstick-interval = { version = "0.3.0", default-features = false }
-broomstick-quadrature = { version = "0.3.0", default-features = false }
-broomstick-simd = { version = "0.3.0", default-features = false }
-broomstick-stats = { version = "0.3.0", default-features = false }
-cauldrun = { version = "0.2.0", default-features = false }
-gemmstone = { version = "0.3.0", default-features = false }
-gemmstone-core = { version = "0.3.0", default-features = false }
-gemmstone-fixed = { version = "0.3.0", default-features = false }
-gemmstone-dense = { version = "0.3.0", default-features = false }
-gemmstone-kernels = { version = "0.3.0", default-features = false }
-furrier = { version = "0.2.0", default-features = false, features = ["spectral"] }
+broomstick-core = { version = "0.5.0", default-features = false }
+broomstick-sum = { version = "0.5.0", default-features = false }
+broomstick-complex = { version = "0.5.0", default-features = false }
+broomstick-views = { version = "0.5.0", default-features = false }
+broomstick-differentiation = { version = "0.5.0", default-features = false }
+broomstick-interpolation = { version = "0.5.0", default-features = false }
+broomstick-interval = { version = "0.5.0", default-features = false }
+broomstick-quadrature = { version = "0.5.0", default-features = false }
+broomstick-simd = { version = "0.5.0", default-features = false }
+broomstick-stats = { version = "0.5.0", default-features = false }
+cauldrun = { version = "0.3.0", default-features = false }
+gemmstone = { version = "0.4.0", default-features = false }
+gemmstone-core = { version = "0.4.0", default-features = false }
+gemmstone-fixed = { version = "0.4.0", default-features = false }
+gemmstone-dense = { version = "0.4.0", default-features = false }
+gemmstone-kernels = { version = "0.4.0", default-features = false }
+furrier = { version = "0.3.0", default-features = false, features = ["spectral"] }
 arrow-schema = { version = "60.3.0", default-features = false }
 arrow-array = { version = "60.3.0", default-features = false }
 parquet = { version = "60.3.0", default-features = false, features = ["arrow"] }
