@@ -36,6 +36,8 @@ std = [
 tables = ["dep:thaum-tables"]
 spectral = ["std", "dep:furrier", "thaum/linear"]
 serde = ["alloc", "dep:serde", "thaum/serde", "thaum-signals/serde"]
+arrow = ["std", "dep:arrow-schema", "dep:arrow-array"]
+parquet = ["std", "arrow", "dep:parquet", "dep:bytes"]
 
 [dependencies]
 broomstick-core = { workspace = true, default-features = false }
@@ -51,6 +53,10 @@ thaum-signals = { workspace = true, default-features = false }
 thaum-simd = { path = "../thaum-simd", version = "0.1.0", default-features = false }
 furrier = { workspace = true, optional = true }
 serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
+arrow-schema = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+parquet = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

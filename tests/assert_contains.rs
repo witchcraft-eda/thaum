@@ -85,9 +85,18 @@ fn evaluates_arguments_once_and_formats_context_only_on_failure() {
 
 #[test]
 fn borrows_noncopy_values_and_ranges_for_reuse() {
+    #[derive(Debug, PartialEq, PartialOrd)]
+    struct NonCopy(u32);
+
     let range = String::from("a")..=String::from("z");
     let value = String::from("m");
     assert_contains!(range, value);
-    assert_contains!(&range, &value);
+    assert_contains!(&range, value);
     assert!(range.contains(&value));
+
+    let nc_range = NonCopy(1)..=NonCopy(10);
+    let nc_value = NonCopy(5);
+    assert_contains!(nc_range, nc_value);
+    assert_contains!(&nc_range, &nc_value);
+    assert!(nc_range.contains(&nc_value));
 }

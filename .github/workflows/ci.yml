@@ -55,7 +55,7 @@ jobs:
           cargo check -p thaum-model --target wasm32-unknown-unknown --no-default-features
           cargo check -p thaum-signals --target wasm32-unknown-unknown --no-default-features
           cargo check -p thaum-simd --target wasm32-unknown-unknown --no-default-features
-          cargo check -p thaum --target wasm32-unknown-unknown --no-default-features --features "alloc,signals,simd,geometry,mesh,arrays,tables,series,autodiff,interval"
+          cargo check -p thaum --target wasm32-unknown-unknown --no-default-features --features "alloc,d-si,signals,simd,geometry,mesh,arrays,tables,series,autodiff,interval"
 
   msrv:
     name: MSRV check (1.100.1)

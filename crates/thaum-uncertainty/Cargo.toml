@@ -19,6 +19,7 @@ workspace = true
 [features]
 default = []
 serde = ["dep:serde", "thaum/serde"]
+d-si = ["thaum/d-si"]
 
 [dependencies]
 broomstick-core = { workspace = true, features = ["std"] }

@@ -75,6 +75,8 @@ pub use ops::UncertainArg;
 pub use quantiles::{coverage_factor, normal_inv_cdf, student_t_inv_cdf};
 pub use second_order::SecondOrderResult;
 
+#[cfg(feature = "d-si")]
+pub mod dsi;
 mod input;
 pub mod monte_carlo;
 mod ops;

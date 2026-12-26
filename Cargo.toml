@@ -46,10 +46,14 @@ gemmstone-fixed = { version = "0.3.0", default-features = false }
 gemmstone-dense = { version = "0.3.0", default-features = false }
 gemmstone-kernels = { version = "0.3.0", default-features = false }
 furrier = { version = "0.2.0", default-features = false, features = ["spectral"] }
+arrow-schema = { version = "60.3.0", default-features = false }
+arrow-array = { version = "60.3.0", default-features = false }
+parquet = { version = "60.3.0", default-features = false, features = ["arrow"] }
+bytes = { version = "1", default-features = false, features = ["std"] }
 thiserror = { version = "2", default-features = false }
 num-traits = { version = "0.2", default-features = false }
 serde = { version = "1", default-features = false }
-serde_json = "1"
+serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip"] }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "3", features = ["full", "visit"] }
@@ -122,6 +126,9 @@ linear = ["thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex",
 exact = ["thaum-core/exact"]
 num-traits = ["thaum-core/num-traits"]
 serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-geometry?/serde", "thaum-mesh?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
+d-si = ["alloc", "thaum-core/d-si", "thaum-uncertainty?/d-si"]
+arrow = ["std", "series", "thaum-series/arrow"]
+parquet = ["std", "series", "arrow", "thaum-series/parquet"]
 arrays = ["dep:thaum-arrays", "alloc", "linear"]
 autodiff = ["dep:thaum-autodiff", "alloc", "model", "thaum-core/autodiff", "thaum-geometry?/autodiff", "thaum-tables?/autodiff"]
 geometry = ["dep:thaum-geometry", "model"]

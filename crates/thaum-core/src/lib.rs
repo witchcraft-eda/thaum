@@ -227,6 +227,8 @@ mod constants;
 #[cfg(feature = "model")]
 pub mod differentiation;
 mod dimension;
+#[cfg(feature = "d-si")]
+pub mod dsi;
 #[cfg(feature = "alloc")]
 mod dyn_quantity;
 #[cfg(feature = "exact")]
@@ -237,6 +239,8 @@ pub mod format;
 #[cfg(feature = "linear")]
 mod frame;
 mod grid;
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(feature = "model")]
 mod linear_map;
 #[cfg(feature = "linear")]
@@ -307,6 +311,11 @@ pub use accumulation::{
     WideNeumaier,
 };
 pub use constants::{ConstantKind, ConstantMetadata};
+#[cfg(feature = "d-si")]
+pub use dsi::{
+    DsiCoverageInterval, DsiDistribution, DsiError, DsiExpandedUncertainty, DsiReal, DsiRealDyn,
+    DsiRealList,
+};
 #[cfg(feature = "alloc")]
 pub use dyn_quantity::DynQuantity;
 pub use format::{

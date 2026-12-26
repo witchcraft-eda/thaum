@@ -24,10 +24,16 @@ use thaum::{
 };
 use thaum::{ParseQuantityError, SiPrefix};
 
+mod corners;
 mod dataset;
+mod eye;
+mod pyramid;
 mod runtime;
 mod trace;
+pub use corners::{CornerSeries, CornerTag, EnvelopeBand, EnvelopePyramids, TaggedTrace};
 pub use dataset::{Dataset, SharedTrace};
+pub use eye::{EyeGrid, EyeGridOptions};
+pub use pyramid::{PyramidBucket, WaveformPyramid};
 pub use runtime::{SeriesUnit, UnitSeries};
 pub use thaum::Slope;
 pub use trace::{EdgeDirection, Trace, TraceError, TraceRef, align_traces, check_axis};
@@ -924,6 +930,9 @@ impl<'de, Q: PrefixedUnit> serde::Deserialize<'de> for PrefixedSeries<Q> {
         Self::from_wire(&raw.prefix, &raw.unit, raw.values).map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(feature = "arrow")]
+pub mod arrow_io;
 
 #[cfg(feature = "spectral")]
 pub mod spectral;

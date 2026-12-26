@@ -23,29 +23,33 @@ assert_eq!(format!("{:.2}", heat.display_si()), "4.95 mW");
 
 ## Features
 
-Only `std` is enabled by default to keep the dependency footprint small. Disable default features for `#![no_std]` support (adding `alloc` when needed), enable `full` for the core companion suite, or pick individual modules. Optional external-ecosystem bridges (`spectral` via `furrier`, `euclid`, `nalgebra`, and `serde`) are opt-in and not enabled by `full`.
+Only `std` is enabled by default to keep the dependency footprint small. Disable default features for `#![no_std]` support (adding `alloc` when needed), enable `full` for the core companion suite, or pick individual modules. Optional external-ecosystem and interchange bridges (`spectral` via `furrier`, `d-si`, `arrow`, `parquet`, `euclid`, `nalgebra`, and `serde`) are opt-in and not enabled by `full`.
 
 | Feature | What it provides |
 | :--- | :--- |
-| `std` | *(default)* Core quantities, parsing, readings, grids, and CODATA 2022 constants |
-| `alloc` | Allocation-backed parsing, catalogs, and formatting without `std` |
+| `std` | *(default)* Core quantities, SPICE/SI/UCUM parsing, engineering packs, `DynQuantity`, readings, grids, and CODATA 2022 constants |
+| `alloc` | Allocation-backed parsing, UCUM, catalogs, and Unicode/LaTeX/engineering formatting without `std` |
 | `exact` | Exact rational/decimal/π unit-scale metadata for deferred rounding |
 | `num-traits` | `num-traits` implementations on core quantities |
 | `linear` | Complex quantities, frames, fixed-size vectors, matrices, and small solves |
 | `model` | `QuantitySpace`, `StateSpace`, `LinearMap`, and their derive/declarative macros |
 | `arrays` | Runtime vectors, matrices, and strided views |
-| `autodiff` | First- and second-order forward-mode AD (`Dual`, `Jet`, `HyperDual`, Jacobians, Hessians, Lie-group `SO(3)`/`SE(3)` seeding) and finite differences |
-| `geometry` | Frame-checked 2D/3D points, active rotations (`SO(2)`/`SO(3)`), and rigid transforms (`SE(2)`/`SE(3)`) |
-| `interval` | Outward-rounded enclosures, certified 1D Interval Newton root isolation, interval batch arithmetic, and Krawczyk linear bounds (with `linalg-dense`) |
+| `autodiff` | Forward-mode (`Dual`, `Jet`, `HyperDual`, Jacobians, Hessians, Lie-group `SO(3)`/`SE(3)` seeding), typed reverse-mode (`TypedReverseTape`, `ReverseWorkspace`), and finite differences |
+| `geometry` | Frame-checked 2D/3D points, `SO(2)`/`SO(3)`/`SE(2)`/`SE(3)` `exp`/`log`/BCH/splines, dual quaternions, spatial twists/wrenches, and `FrameTree` |
+| `interval` | Outward-rounded enclosures, certified univariate/multivariate Taylor Models (`TypedTaylorModel`, `MultiTaylorModel`), 1D Interval Newton, batch arithmetic, and Krawczyk linear bounds (with `linalg-dense`) |
 | `linalg-dense` | Typed dense LU, QR, SVD, least-squares solvers, and residual reports (`std`) |
 | `linalg-sparse` | Typed sparse and iterative linear solvers, partitioned operators, and residual reports (`std`) |
 | `linalg` | Both `linalg-dense` and `linalg-sparse` |
-| `series` | Typed waveforms (`Trace`), min/max LOD decimation, alignment, datasets, and shared-header series |
-| `signals` | Decibels, noise spectral densities (`V/√Hz`, `V²/Hz`), and temperature coefficients |
+| `mesh` | Typed 1D/2D/3D continuum meshes (segments, triangles, quads, tetrahedra, hexahedra), `SimplicialComplex` DEC, P₁ FEM, and staggered Yee-grid `grad`/`div`/`curl` operators |
+| `series` | Typed waveforms (`Trace`), `CornerSeries` PVT/Monte Carlo bands, `WaveformPyramid` LOD zoom queries, `EyeGrid` eye diagrams, alignment, datasets, and shared-header series |
+| `signals` | RF arbitrary-$Z_0$ decibels (`dBm`, `dBV`, `dBµV`, `dBc/Hz`), noise spectral densities (`V/√Hz`, `V²/Hz`), IC semiconductor units (`Ω/□`, `gm/Id`, `fF/µm`, `mS/mm`), and temperature coefficients |
 | `simd` | Bulk unit and temperature conversions, scans, typed `axpy_into`, prefix sums, and compensated reductions/norms |
 | `tables` | Unit-aware curves (`Linear`, PCHIP, `Makima`, cubic splines, `ChebyshevCurve`) and rectilinear lookup maps with derivatives |
-| `uncertainty` | JCGM 100:2008 GUM correlated uncertainty propagation, Welch–Satterthwaite confidence intervals, second-order curvature propagation, and variance budgets (`std`) |
-| `full` | Core companion suite (`arrays`, `autodiff`, `geometry`, `interval`, `linalg`, `model`, `series`, `signals`, `simd`, `tables`, `uncertainty`) |
+| `uncertainty` | JCGM 100:2008 GUM correlated propagation, Welch–Satterthwaite confidence intervals, second-order curvature, and JCGM 101/102 GUM Supplement 1/2 adaptive & multivariate Monte Carlo (`std`) |
+| `full` | Core companion suite (`arrays`, `autodiff`, `geometry`, `interval`, `linalg`, `mesh`, `model`, `series`, `signals`, `simd`, `tables`, `uncertainty`) |
+| `d-si` | *(opt-in)* PTB/BIPM Digital SI (`D-SI` v2.2) JSON and XML interchange carrying value, unit, and GUM uncertainty (`no_std` + `alloc`) |
+| `arrow` | *(opt-in)* Typed Apache Arrow `RecordBatch` export/import with explicit unit metadata and LOD pyramid batches (`std`) |
+| `parquet` | *(opt-in)* Typed Apache Parquet dataset read/write with embedded LOD zoom pyramid metadata (`std`) |
 | `spectral` | *(opt-in)* Typed FFT, Welch/periodogram PSD and ASD, STFT spectrograms, and IEEE-1241 tone metrics via `furrier` (`std`) |
 | `euclid` | *(opt-in)* Typed `euclid` rigid-transform adapter in `thaum::geometry::backends` (`std`) |
 | `nalgebra` | *(opt-in)* Typed `nalgebra` rigid-transform adapter in `thaum::geometry::backends` and `num-traits` matrix interop (`std`) |
@@ -58,6 +62,7 @@ Core invariants are checked by the [compile-fail type-safety matrix](https://git
 - [Dimensional and affine soundness](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/dimensional_and_affine_soundness.md) — SI dimension algebra, nominal kind separation, and affine torsor laws for temperatures, pressures, and spatial points.
 - [Lie-group geometry and automatic differentiation](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/lie_group_geometry_and_ad.md) — `SO(3)` / `SE(3)` tangent charts, dual-quaternion seeding, and first-/second-order forward-mode AD exactness.
 - [Krawczyk and GUM bounds](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/krawczyk_and_gum_bounds.md) — Outward-rounded enclosure contraction, Interval Newton root certification, and GUM first-/second-order uncertainty propagation.
+- [Mesh operators, SE(3) kinematics, reverse AD, Taylor models, and GUM supplements](https://github.com/witchcraft-eda/thaum/blob/main/docs/proofs/mesh_operators_and_gum_supplements.md) — Discrete de Rham cochain exactness, `SE(3)` adjoint power invariance and splines, reverse-mode AD adjoint invariance, certified Taylor model containment, and JCGM 101/102 coverage soundness.
 
 ## Development
 
