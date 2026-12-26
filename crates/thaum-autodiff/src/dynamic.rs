@@ -128,8 +128,9 @@ where
     let unit_q = Q::from_si(S::<Q>::one());
     let mut seeded: Vec<Q::Seeded> = state.iter().map(|&x| x.seed(zero_q)).collect();
 
-    let mut primal: Option<Vec<O::Values>> = None;
+    let mut primal: Vec<O::Values> = Vec::new();
     let mut jacobian_si: Vec<S<Q>> = Vec::new();
+    let mut col_derivs: Vec<S<Q>> = Vec::new();
 
     for col in 0..ncols {
         seeded[col] = state[col].seed(unit_q);
@@ -137,37 +138,47 @@ where
         seeded[col] = state[col].seed(zero_q);
 
         let nrows = raw_out.len();
-        let mut vals = Vec::with_capacity(nrows);
-        let mut col_derivs = Vec::with_capacity(nrows);
-        for item in raw_out {
-            let (v, d) = item.split();
-            check(v)?;
-            check(d)?;
-            vals.push(v);
-            col_derivs.push(d.into_si());
-        }
+        col_derivs.clear();
 
-        if let Some(prev) = &primal {
-            if prev.len() != nrows {
-                return Err(Error::InconsistentModel.into());
-            }
-            for (&a, &b) in prev.iter().zip(&vals) {
-                if a.into_si() != b.into_si() {
-                    return Err(Error::InconsistentModel.into());
-                }
+        if col == 0 {
+            primal.reserve_exact(nrows);
+            col_derivs.reserve_exact(nrows);
+            jacobian_si.resize(nrows * ncols, S::<Q>::zero());
+
+            for item in raw_out {
+                let (v, d) = item.split();
+                check(v)?;
+                check(d)?;
+                primal.push(v);
+                col_derivs.push(d.into_si());
             }
         } else {
-            jacobian_si.resize(nrows * ncols, S::<Q>::zero());
-            primal = Some(vals);
+            let mut consistent = primal.len() == nrows;
+
+            for (row, item) in raw_out.into_iter().enumerate() {
+                let (v, d) = item.split();
+                check(v)?;
+                check(d)?;
+
+                if consistent && primal[row].into_si() != v.into_si() {
+                    consistent = false;
+                }
+
+                col_derivs.push(d.into_si());
+            }
+
+            if !consistent {
+                return Err(Error::InconsistentModel.into());
+            }
         }
 
-        for (row, deriv) in col_derivs.into_iter().enumerate() {
+        for (row, &deriv) in col_derivs.iter().enumerate() {
             jacobian_si[row * ncols + col] = deriv;
         }
     }
 
     Ok(DynamicLinearization {
-        value: primal.expect("ncols > 0"),
+        value: primal,
         jacobian_si,
         evaluations: ncols,
         ncols,

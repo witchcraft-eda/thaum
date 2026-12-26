@@ -36,7 +36,9 @@ pub use dataset::{Dataset, SharedTrace};
 pub use digital::{
     DigitalFormat, DigitalSegment, DigitalTrack, DigitalTransition, LogicBit, LogicValue,
 };
-pub use eye::{EyeGrid, EyeGridOptions, Pam4EyeGrid, Pam4EyeMetrics, Pam4EyeOptions, Pam4SubEye};
+pub use eye::{
+    EyeGrid, EyeGridOptions, EyeOpening, Pam4EyeGrid, Pam4EyeMetrics, Pam4EyeOptions, Pam4SubEye,
+};
 pub use pyramid::{EnvelopeColumn, PyramidBucket, WaveformPyramid};
 pub use runtime::{SeriesUnit, UnitSeries};
 pub use thaum::Slope;

@@ -26,6 +26,7 @@ pub use basis::{
     simplex_monomial_integral, tet_quadrature_rule,
 };
 pub use sparse::{
-    CgReport, CooBuilder, SparseCsrMatrix, jacobi_symmetric_eigen, solve_generalized_spd_eigen,
-    solve_spd_cg,
+    CgReport, CooBuilder, LobpcgOptions, LobpcgReport, SparseCsrMatrix, SpdPreconditioner,
+    jacobi_symmetric_eigen, solve_generalized_spd_eigen, solve_generalized_spd_lobpcg,
+    solve_spd_cg, solve_spd_pcg, symmetric_tridiag_eigen,
 };

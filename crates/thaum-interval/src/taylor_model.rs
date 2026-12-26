@@ -21,6 +21,7 @@ use core::marker::PhantomData;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use broomstick_interval::TaylorModel as RawTaylorModel;
+use broomstick_interval::conversion::Endpoint;
 
 use crate::{Enclosure, EnclosureError, EnclosureRoot, EnclosureScalar, EnclosureValue, Interval};
 
@@ -100,6 +101,16 @@ fn point_or_entire<F: EnclosureScalar>(value: F) -> Interval<F> {
 fn neg_scalar<F: EnclosureScalar>(value: F) -> F {
     let neg_iv = -point_or_entire(value);
     neg_iv.lower().unwrap_or_else(zero_scalar)
+}
+
+#[inline]
+fn is_zero_scalar<F: EnclosureScalar>(value: F) -> bool {
+    Endpoint::from_float(value).is_zero()
+}
+
+#[inline]
+fn is_point_interval<F: EnclosureScalar>(iv: Interval<F>) -> bool {
+    iv.endpoints().is_some_and(|(lo, hi)| lo == hi)
 }
 
 #[inline]
@@ -796,6 +807,14 @@ fn eval_diag_quadratic<F: EnclosureScalar>(
     qii: Interval<F>,
     ti: Interval<F>,
 ) -> Interval<F> {
+    if qii == Interval::ZERO {
+        return li * ti;
+    }
+
+    if li == Interval::ZERO {
+        return qii * ti.square();
+    }
+
     let direct = li * ti + qii * ti.square();
 
     let Some((lo, hi)) = ti.bounds() else {
@@ -904,23 +923,8 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
 
     fn poly_enclosure(&self) -> Interval<F> {
         let unit = unit_interval::<F>();
-        let sq = unit_square_interval::<F>();
-        let c0 = point_or_entire(self.c0);
 
-        let mut direct = c0;
-
-        for i in 0..V {
-            direct += point_or_entire(self.linear[i]) * unit;
-            direct += point_or_entire(self.quad[i][i]) * sq;
-
-            for &qij in self.quad[i].iter().skip(i + 1) {
-                direct += point_or_entire(qij) * unit;
-            }
-        }
-
-        let refined = self.eval_poly_on_box(&[unit; V]);
-
-        refined.intersection(direct)
+        self.eval_poly_on_box(&[unit; V])
     }
 
     #[inline]
@@ -928,40 +932,271 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         self.poly_enclosure() + self.remainder
     }
 
+    /// Fold a sorted list of pinned (point-interval) axes into `(c0_iv, lin_iv)`,
+    /// eliminating all cross-terms involving those axes.
+    fn fold_pinned_axes(
+        &self,
+        pinned: &[usize],
+        rem_active: &[usize],
+        pin_val: &[Interval<F>; V],
+        mut c0_iv: Interval<F>,
+        mut lin_iv: [Interval<F>; V],
+    ) -> (Interval<F>, [Interval<F>; V]) {
+        for (ip, &p) in pinned.iter().enumerate() {
+            let tp = pin_val[p];
+            let mut inner = lin_iv[p];
+
+            if !is_zero_scalar(self.quad[p][p]) {
+                inner += point_or_entire(self.quad[p][p]) * tp;
+            }
+
+            for &p2 in &pinned[(ip + 1)..] {
+                if !is_zero_scalar(self.quad[p][p2]) {
+                    inner += point_or_entire(self.quad[p][p2]) * pin_val[p2];
+                }
+            }
+
+            if inner != Interval::ZERO {
+                c0_iv += tp * inner;
+            }
+
+            for &r in rem_active {
+                let (lo_idx, hi_idx) = if p < r { (p, r) } else { (r, p) };
+
+                if !is_zero_scalar(self.quad[lo_idx][hi_idx]) {
+                    lin_iv[r] += point_or_entire(self.quad[lo_idx][hi_idx]) * tp;
+                }
+            }
+        }
+
+        (c0_iv, lin_iv)
+    }
+
+    /// Compute rigorous directed-rounding interval enclosures of
+    /// `dp/dt_i = lin_iv[i] + 2 * q_ii * t_i + sum_{j != i, j in active} q_ij * t_j`
+    /// for all `i` in `active`.
+    fn partial_derivative_bounds(
+        &self,
+        active: &[usize],
+        lin_iv: &[Interval<F>; V],
+        t: &[Interval<F>; V],
+    ) -> [Interval<F>; V] {
+        let two = int_interval::<F>(2);
+        let mut dp = [Interval::<F>::ZERO; V];
+
+        for &i in active {
+            let mut acc = lin_iv[i];
+
+            if !is_zero_scalar(self.quad[i][i]) {
+                acc += (two * point_or_entire(self.quad[i][i])) * t[i];
+            }
+
+            dp[i] = acc;
+        }
+
+        for (ia, &i) in active.iter().enumerate() {
+            for &j in &active[(ia + 1)..] {
+                if !is_zero_scalar(self.quad[i][j]) {
+                    let qij = point_or_entire(self.quad[i][j]);
+                    dp[i] += qij * t[j];
+                    dp[j] += qij * t[i];
+                }
+            }
+        }
+
+        dp
+    }
+
+    /// Enclose the reduced quadratic over `active` using exact 1D diagonal bounds
+    /// intersected with bilinear factorization (without monotonicity reduction).
+    fn eval_active_poly_basic(
+        &self,
+        active: &[usize],
+        c0_iv: Interval<F>,
+        lin_iv: &[Interval<F>; V],
+        t: &[Interval<F>; V],
+    ) -> Interval<F> {
+        if active.is_empty() {
+            return c0_iv;
+        }
+
+        // Form 1: exact 1D diagonal quadratic bounds + direct off-diagonal products.
+        let mut diag_form = c0_iv;
+
+        for (ia, &i) in active.iter().enumerate() {
+            let ti = t[i];
+            let li = lin_iv[i];
+            let qii = if is_zero_scalar(self.quad[i][i]) {
+                Interval::ZERO
+            } else {
+                point_or_entire(self.quad[i][i])
+            };
+
+            if li != Interval::ZERO || qii != Interval::ZERO {
+                diag_form += eval_diag_quadratic(li, qii, ti);
+            }
+
+            for &j in &active[(ia + 1)..] {
+                if !is_zero_scalar(self.quad[i][j]) {
+                    diag_form += point_or_entire(self.quad[i][j]) * ti * t[j];
+                }
+            }
+        }
+
+        // Form 2: bilinearly factored evaluation c0 + sum_i t_i * (l_i + q_ii * t_i + sum_{j>i} q_ij * t_j).
+        let mut factored = c0_iv;
+
+        for (ia, &i) in active.iter().enumerate() {
+            let ti = t[i];
+            let mut inner = lin_iv[i];
+
+            if !is_zero_scalar(self.quad[i][i]) {
+                inner += point_or_entire(self.quad[i][i]) * ti;
+            }
+
+            for &j in &active[(ia + 1)..] {
+                if !is_zero_scalar(self.quad[i][j]) {
+                    inner += point_or_entire(self.quad[i][j]) * t[j];
+                }
+            }
+
+            if inner != Interval::ZERO {
+                factored += ti * inner;
+            }
+        }
+
+        diag_form.intersection(factored)
+    }
+
+    /// Enclose the reduced quadratic over `active`, applying up to `mono_depth`
+    /// passes of certified `O(V^2)` partial-derivative monotonicity reduction
+    /// intersected with the basic enclosure forms.
+    fn eval_active_poly(
+        &self,
+        active: &[usize],
+        c0_iv: Interval<F>,
+        lin_iv: &[Interval<F>; V],
+        t: &[Interval<F>; V],
+        mono_depth: u8,
+    ) -> Interval<F> {
+        let base = self.eval_active_poly_basic(active, c0_iv, lin_iv, t);
+
+        if mono_depth == 0 || active.is_empty() {
+            return base;
+        }
+
+        let dp = self.partial_derivative_bounds(active, lin_iv, t);
+
+        let mut pinned = [0usize; V];
+        let mut p_len = 0usize;
+        let mut rem_active = [0usize; V];
+        let mut r_len = 0usize;
+        let mut min_pin = [Interval::<F>::ZERO; V];
+        let mut max_pin = [Interval::<F>::ZERO; V];
+
+        for &i in active {
+            if let Some((dp_lo, dp_hi)) = dp[i].endpoints()
+                && let Some((lo, hi)) = t[i].bounds()
+                && let (Ok(lo_pt), Ok(hi_pt)) = (Interval::point(lo), Interval::point(hi))
+            {
+                if dp_lo >= Endpoint::ZERO {
+                    pinned[p_len] = i;
+                    p_len += 1;
+                    min_pin[i] = lo_pt;
+                    max_pin[i] = hi_pt;
+                    continue;
+                }
+
+                if dp_hi <= Endpoint::ZERO {
+                    pinned[p_len] = i;
+                    p_len += 1;
+                    min_pin[i] = hi_pt;
+                    max_pin[i] = lo_pt;
+                    continue;
+                }
+            }
+
+            rem_active[r_len] = i;
+            r_len += 1;
+        }
+
+        if p_len == 0 {
+            return base;
+        }
+
+        let (min_c0, min_lin) = self.fold_pinned_axes(
+            &pinned[..p_len],
+            &rem_active[..r_len],
+            &min_pin,
+            c0_iv,
+            *lin_iv,
+        );
+        let min_enc =
+            self.eval_active_poly(&rem_active[..r_len], min_c0, &min_lin, t, mono_depth - 1);
+
+        let (max_c0, max_lin) = self.fold_pinned_axes(
+            &pinned[..p_len],
+            &rem_active[..r_len],
+            &max_pin,
+            c0_iv,
+            *lin_iv,
+        );
+        let max_enc =
+            self.eval_active_poly(&rem_active[..r_len], max_c0, &max_lin, t, mono_depth - 1);
+
+        if let (Some((lo_ep, _)), Some((_, hi_ep))) = (min_enc.endpoints(), max_enc.endpoints())
+            && let Ok(mono_enc) = Interval::from_endpoints(Some((lo_ep, hi_ep)))
+        {
+            base.intersection(mono_enc)
+        } else {
+            base
+        }
+    }
+
     fn eval_poly_on_box(&self, t: &[Interval<F>; V]) -> Interval<F> {
         if t.iter().any(|ti| ti.is_empty()) {
             return Interval::empty();
         }
 
-        let c0 = point_or_entire(self.c0);
+        let c0_iv = if is_zero_scalar(self.c0) {
+            Interval::ZERO
+        } else {
+            point_or_entire(self.c0)
+        };
 
-        // Form 1: exact 1D diagonal quadratic bounds + direct off-diagonal products.
-        let mut diag_form = c0;
+        let mut lin_iv = [Interval::<F>::ZERO; V];
+        let mut point_axes = [0usize; V];
+        let mut p_len = 0usize;
+        let mut wide_axes = [0usize; V];
+        let mut w_len = 0usize;
 
         for (i, &ti) in t.iter().enumerate() {
-            let li = point_or_entire(self.linear[i]);
-            let qii = point_or_entire(self.quad[i][i]);
-            diag_form += eval_diag_quadratic(li, qii, ti);
+            if !is_zero_scalar(self.linear[i]) {
+                lin_iv[i] = point_or_entire(self.linear[i]);
+            }
 
-            for (j, &tj) in t.iter().enumerate().skip(i + 1) {
-                diag_form += point_or_entire(self.quad[i][j]) * ti * tj;
+            if is_point_interval(ti) {
+                point_axes[p_len] = i;
+                p_len += 1;
+            } else {
+                wide_axes[w_len] = i;
+                w_len += 1;
             }
         }
 
-        // Form 2: bilinearly factored evaluation c0 + sum_i t_i * (l_i + q_ii * t_i + sum_{j>i} q_ij * t_j).
-        let mut factored = c0;
-
-        for (i, &ti) in t.iter().enumerate() {
-            let mut inner = point_or_entire(self.linear[i]) + point_or_entire(self.quad[i][i]) * ti;
-
-            for (j, &tj) in t.iter().enumerate().skip(i + 1) {
-                inner += point_or_entire(self.quad[i][j]) * tj;
-            }
-
-            factored += ti * inner;
+        // Fast single-pass factored evaluation when every axis is a point interval.
+        if w_len == 0 {
+            let (folded_c0, _) = self.fold_pinned_axes(&point_axes[..p_len], &[], t, c0_iv, lin_iv);
+            return folded_c0;
         }
 
-        diag_form.intersection(factored)
+        let (eff_c0, eff_lin) = if p_len > 0 {
+            self.fold_pinned_axes(&point_axes[..p_len], &wide_axes[..w_len], t, c0_iv, lin_iv)
+        } else {
+            (c0_iv, lin_iv)
+        };
+
+        self.eval_active_poly(&wide_axes[..w_len], eff_c0, &eff_lin, t, 2)
     }
 
     fn eval_normalized(&self, t: &[Interval<F>; V]) -> Interval<F> {
@@ -969,18 +1204,12 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
             return Interval::empty();
         }
 
-        let evaluated = self.eval_poly_on_box(t) + self.remainder;
-        let unit = unit_interval::<F>();
-
-        if t.iter().all(|ti| ti.is_subset_of(unit)) {
-            evaluated.intersection(self.enclosure())
-        } else {
-            evaluated
-        }
+        self.eval_poly_on_box(t) + self.remainder
     }
 
     fn enclosure_subdivided(&self, subdivisions_per_axis: usize) -> Interval<F> {
         const MAX_CELLS: usize = 4096;
+        const MAX_PRECOMP_K: usize = 64;
 
         let base = self.enclosure();
 
@@ -988,11 +1217,70 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
             return base;
         }
 
-        let Ok(v_u32) = u32::try_from(V) else {
+        let unit = unit_interval::<F>();
+        let unit_box = [unit; V];
+        let c0_iv = if is_zero_scalar(self.c0) {
+            Interval::ZERO
+        } else {
+            point_or_entire(self.c0)
+        };
+
+        let mut lin_iv = [Interval::<F>::ZERO; V];
+        let mut all_axes = [0usize; V];
+
+        for i in 0..V {
+            all_axes[i] = i;
+
+            if !is_zero_scalar(self.linear[i]) {
+                lin_iv[i] = point_or_entire(self.linear[i]);
+            }
+        }
+
+        // Pin certified monotone axes to their exact endpoints and only subdivide
+        // non-monotone axes.
+        let dp = self.partial_derivative_bounds(&all_axes, &lin_iv, &unit_box);
+        let neg_one = -Interval::ONE;
+        let pos_one = Interval::ONE;
+
+        let mut mono_axes = [0usize; V];
+        let mut m_len = 0usize;
+        let mut non_mono_axes = [0usize; V];
+        let mut nm_len = 0usize;
+        let mut min_pin = [Interval::<F>::ZERO; V];
+        let mut max_pin = [Interval::<F>::ZERO; V];
+
+        for i in 0..V {
+            if let Some((dp_lo, dp_hi)) = dp[i].endpoints() {
+                if dp_lo >= Endpoint::ZERO {
+                    mono_axes[m_len] = i;
+                    m_len += 1;
+                    min_pin[i] = neg_one;
+                    max_pin[i] = pos_one;
+                    continue;
+                }
+
+                if dp_hi <= Endpoint::ZERO {
+                    mono_axes[m_len] = i;
+                    m_len += 1;
+                    min_pin[i] = pos_one;
+                    max_pin[i] = neg_one;
+                    continue;
+                }
+            }
+
+            non_mono_axes[nm_len] = i;
+            nm_len += 1;
+        }
+
+        if nm_len == 0 {
+            return base;
+        }
+
+        let Ok(nm_u32) = u32::try_from(nm_len) else {
             return base;
         };
 
-        let Some(total_cells) = subdivisions_per_axis.checked_pow(v_u32) else {
+        let Some(total_cells) = subdivisions_per_axis.checked_pow(nm_u32) else {
             return base;
         };
 
@@ -1000,37 +1288,154 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
             return base;
         }
 
-        let unit = unit_interval::<F>();
-        let k_iv = int_interval::<F>(subdivisions_per_axis);
+        let (min_c0, min_lin, max_c0, max_lin) = if m_len > 0 {
+            let (mc0, mlin) = self.fold_pinned_axes(
+                &mono_axes[..m_len],
+                &non_mono_axes[..nm_len],
+                &min_pin,
+                c0_iv,
+                lin_iv,
+            );
+            let (xc0, xlin) = self.fold_pinned_axes(
+                &mono_axes[..m_len],
+                &non_mono_axes[..nm_len],
+                &max_pin,
+                c0_iv,
+                lin_iv,
+            );
+            (mc0, mlin, xc0, xlin)
+        } else {
+            (c0_iv, lin_iv, c0_iv, lin_iv)
+        };
+
+        let k = subdivisions_per_axis;
+        let k_iv = int_interval::<F>(k);
         let two = int_interval::<F>(2);
-        let mut hull = Interval::empty();
-        let mut t_box = [unit; V];
+        let mut t_box = unit_box;
+        let mut min_hull = Interval::empty();
+        let mut max_hull = Interval::empty();
 
-        for cell in 0..total_cells {
-            let mut rem_idx = cell;
+        if nm_len == 1 {
+            let axis = non_mono_axes[0];
+            let mut prev_edge = neg_one;
 
-            for slot in &mut t_box {
-                let axis_idx = rem_idx % subdivisions_per_axis;
-                rem_idx /= subdivisions_per_axis;
+            for idx in 0..k {
+                let next_edge = if idx + 1 == k {
+                    pos_one
+                } else {
+                    (two * int_interval::<F>(idx + 1))
+                        .checked_div(k_iv)
+                        .unwrap_or_else(|_| Interval::entire())
+                        - pos_one
+                };
 
-                let i0 = int_interval::<F>(axis_idx);
-                let i1 = int_interval::<F>(axis_idx + 1);
-                let lo = (two * i0)
-                    .checked_div(k_iv)
-                    .unwrap_or_else(|_| Interval::entire())
-                    - Interval::ONE;
-                let hi = (two * i1)
-                    .checked_div(k_iv)
-                    .unwrap_or_else(|_| Interval::entire())
-                    - Interval::ONE;
+                t_box[axis] = prev_edge.hull(next_edge).intersection(unit);
+                prev_edge = next_edge;
 
-                *slot = lo.hull(hi).intersection(unit);
+                if m_len == 0 {
+                    min_hull = min_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..1],
+                        min_c0,
+                        &min_lin,
+                        &t_box,
+                        1,
+                    ));
+                } else {
+                    min_hull = min_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..1],
+                        min_c0,
+                        &min_lin,
+                        &t_box,
+                        1,
+                    ));
+                    max_hull = max_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..1],
+                        max_c0,
+                        &max_lin,
+                        &t_box,
+                        1,
+                    ));
+                }
+            }
+        } else {
+            // Since k^nm_len <= 4096 and nm_len >= 2, k <= 64 always holds.
+            debug_assert!(k <= MAX_PRECOMP_K);
+
+            let mut sub_ivs = [unit; MAX_PRECOMP_K];
+            let mut prev_edge = neg_one;
+
+            for (idx, slot) in sub_ivs.iter_mut().take(k).enumerate() {
+                let next_edge = if idx + 1 == k {
+                    pos_one
+                } else {
+                    (two * int_interval::<F>(idx + 1))
+                        .checked_div(k_iv)
+                        .unwrap_or_else(|_| Interval::entire())
+                        - pos_one
+                };
+
+                *slot = prev_edge.hull(next_edge).intersection(unit);
+                prev_edge = next_edge;
             }
 
-            hull = hull.hull(self.eval_poly_on_box(&t_box));
+            let mut digits = [0usize; V];
+
+            for &axis in &non_mono_axes[..nm_len] {
+                t_box[axis] = sub_ivs[0];
+            }
+
+            for _ in 0..total_cells {
+                if m_len == 0 {
+                    min_hull = min_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..nm_len],
+                        min_c0,
+                        &min_lin,
+                        &t_box,
+                        1,
+                    ));
+                } else {
+                    min_hull = min_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..nm_len],
+                        min_c0,
+                        &min_lin,
+                        &t_box,
+                        1,
+                    ));
+                    max_hull = max_hull.hull(self.eval_active_poly(
+                        &non_mono_axes[..nm_len],
+                        max_c0,
+                        &max_lin,
+                        &t_box,
+                        1,
+                    ));
+                }
+
+                for d in 0..nm_len {
+                    digits[d] += 1;
+
+                    if digits[d] < k {
+                        t_box[non_mono_axes[d]] = sub_ivs[digits[d]];
+                        break;
+                    }
+
+                    digits[d] = 0;
+                    t_box[non_mono_axes[d]] = sub_ivs[0];
+                }
+            }
         }
 
-        (hull + self.remainder).intersection(base)
+        let poly_hull = if m_len == 0 {
+            min_hull
+        } else if let (Some((lo_ep, _)), Some((_, hi_ep))) =
+            (min_hull.endpoints(), max_hull.endpoints())
+            && let Ok(combined) = Interval::from_endpoints(Some((lo_ep, hi_ep)))
+        {
+            combined
+        } else {
+            min_hull.hull(max_hull)
+        };
+
+        (poly_hull + self.remainder).intersection(base)
     }
 
     fn neg(self) -> Self {
@@ -1038,12 +1443,16 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         let mut quad = [[zero_scalar(); V]; V];
 
         for (i, slot) in linear.iter_mut().enumerate() {
-            *slot = neg_scalar(self.linear[i]);
+            if !is_zero_scalar(self.linear[i]) {
+                *slot = neg_scalar(self.linear[i]);
+            }
         }
 
         for (i, row) in quad.iter_mut().enumerate() {
             for (j, slot) in row.iter_mut().enumerate().skip(i) {
-                *slot = neg_scalar(self.quad[i][j]);
+                if !is_zero_scalar(self.quad[i][j]) {
+                    *slot = neg_scalar(self.quad[i][j]);
+                }
             }
         }
 
@@ -1069,6 +1478,23 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         let mut quad = [[zero_scalar(); V]; V];
 
         for (i, slot) in linear.iter_mut().enumerate() {
+            let az = is_zero_scalar(self.linear[i]);
+            let bz = is_zero_scalar(rhs.linear[i]);
+
+            if az && bz {
+                continue;
+            }
+
+            if az {
+                *slot = rhs.linear[i];
+                continue;
+            }
+
+            if bz {
+                *slot = self.linear[i];
+                continue;
+            }
+
             let sum = point_or_entire(self.linear[i]) + point_or_entire(rhs.linear[i]);
             let (mid, delta) = split_coeff(sum);
             *slot = mid;
@@ -1077,6 +1503,23 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
 
         for (i, row) in quad.iter_mut().enumerate() {
             for (j, slot) in row.iter_mut().enumerate().skip(i) {
+                let az = is_zero_scalar(self.quad[i][j]);
+                let bz = is_zero_scalar(rhs.quad[i][j]);
+
+                if az && bz {
+                    continue;
+                }
+
+                if az {
+                    *slot = rhs.quad[i][j];
+                    continue;
+                }
+
+                if bz {
+                    *slot = self.quad[i][j];
+                    continue;
+                }
+
                 let sum = point_or_entire(self.quad[i][j]) + point_or_entire(rhs.quad[i][j]);
                 let (mid, delta) = split_coeff(sum);
                 *slot = mid;
@@ -1106,6 +1549,23 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         let mut quad = [[zero_scalar(); V]; V];
 
         for (i, slot) in linear.iter_mut().enumerate() {
+            let az = is_zero_scalar(self.linear[i]);
+            let bz = is_zero_scalar(rhs.linear[i]);
+
+            if az && bz {
+                continue;
+            }
+
+            if bz {
+                *slot = self.linear[i];
+                continue;
+            }
+
+            if az {
+                *slot = neg_scalar(rhs.linear[i]);
+                continue;
+            }
+
             let diff = point_or_entire(self.linear[i]) - point_or_entire(rhs.linear[i]);
             let (mid, delta) = split_coeff(diff);
             *slot = mid;
@@ -1114,6 +1574,23 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
 
         for (i, row) in quad.iter_mut().enumerate() {
             for (j, slot) in row.iter_mut().enumerate().skip(i) {
+                let az = is_zero_scalar(self.quad[i][j]);
+                let bz = is_zero_scalar(rhs.quad[i][j]);
+
+                if az && bz {
+                    continue;
+                }
+
+                if bz {
+                    *slot = self.quad[i][j];
+                    continue;
+                }
+
+                if az {
+                    *slot = neg_scalar(rhs.quad[i][j]);
+                    continue;
+                }
+
                 let diff = point_or_entire(self.quad[i][j]) - point_or_entire(rhs.quad[i][j]);
                 let (mid, delta) = split_coeff(diff);
                 *slot = mid;
@@ -1143,6 +1620,10 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         let mut quad = [[zero_scalar(); V]; V];
 
         for (i, slot) in linear.iter_mut().enumerate() {
+            if is_zero_scalar(self.linear[i]) {
+                continue;
+            }
+
             let prod = point_or_entire(self.linear[i]) * factor;
             let (mid, delta) = split_coeff(prod);
             *slot = mid;
@@ -1151,6 +1632,10 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
 
         for (i, row) in quad.iter_mut().enumerate() {
             for (j, slot) in row.iter_mut().enumerate().skip(i) {
+                if is_zero_scalar(self.quad[i][j]) {
+                    continue;
+                }
+
                 let prod = point_or_entire(self.quad[i][j]) * factor;
                 let (mid, delta) = split_coeff(prod);
                 *slot = mid;
@@ -1174,73 +1659,370 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         let unit = unit_interval::<F>();
         let sq = unit_square_interval::<F>();
 
-        let a0 = point_or_entire(self.c0);
-        let b0 = point_or_entire(rhs.c0);
-        let a_lin = |i: usize| point_or_entire(self.linear[i]);
-        let b_lin = |i: usize| point_or_entire(rhs.linear[i]);
+        let a0_nz = !is_zero_scalar(self.c0);
+        let b0_nz = !is_zero_scalar(rhs.c0);
+        let a0 = if a0_nz {
+            point_or_entire(self.c0)
+        } else {
+            Interval::ZERO
+        };
+        let b0 = if b0_nz {
+            point_or_entire(rhs.c0)
+        } else {
+            Interval::ZERO
+        };
+
+        // O(V^2) sparsity scan into stack-resident flags/indices.
+        let mut a_lin_nz = [false; V];
+        let mut b_lin_nz = [false; V];
+        let mut a_lin_iv = [Interval::<F>::ZERO; V];
+        let mut b_lin_iv = [Interval::<F>::ZERO; V];
+        let mut a_has_lin = false;
+        let mut b_has_lin = false;
+        let mut a_lin_max_p1 = 0usize;
+        let mut b_lin_max_p1 = 0usize;
+
+        for i in 0..V {
+            if !is_zero_scalar(self.linear[i]) {
+                a_lin_nz[i] = true;
+                a_lin_iv[i] = point_or_entire(self.linear[i]);
+                a_has_lin = true;
+                a_lin_max_p1 = i + 1;
+            }
+
+            if !is_zero_scalar(rhs.linear[i]) {
+                b_lin_nz[i] = true;
+                b_lin_iv[i] = point_or_entire(rhs.linear[i]);
+                b_has_lin = true;
+                b_lin_max_p1 = i + 1;
+            }
+        }
+
+        let mut a_quad_var_nz = [false; V];
+        let mut b_quad_var_nz = [false; V];
+        let mut a_quad_max_col = [0usize; V];
+        let mut b_quad_max_col = [0usize; V];
+        let mut a_has_quad = false;
+        let mut b_has_quad = false;
+
+        for i in 0..V {
+            if !is_zero_scalar(self.quad[i][i]) {
+                a_quad_var_nz[i] = true;
+                a_has_quad = true;
+            }
+
+            if !is_zero_scalar(rhs.quad[i][i]) {
+                b_quad_var_nz[i] = true;
+                b_has_quad = true;
+            }
+
+            for j in (i + 1)..V {
+                if !is_zero_scalar(self.quad[i][j]) {
+                    a_quad_var_nz[i] = true;
+                    a_quad_var_nz[j] = true;
+                    a_quad_max_col[i] = j;
+                    a_has_quad = true;
+                }
+
+                if !is_zero_scalar(rhs.quad[i][j]) {
+                    b_quad_var_nz[i] = true;
+                    b_quad_var_nz[j] = true;
+                    b_quad_max_col[i] = j;
+                    b_has_quad = true;
+                }
+            }
+        }
+
         let a_q = |i: usize, j: usize| point_or_entire(self.quad[i][j]);
         let b_q = |i: usize, j: usize| point_or_entire(rhs.quad[i][j]);
 
         // Degree 0.
-        let (c0, d0) = split_coeff(a0 * b0);
-        let mut rem = d0;
+        let (c0, mut rem) = if a0_nz && b0_nz {
+            split_coeff(a0 * b0)
+        } else {
+            (zero_scalar(), Interval::ZERO)
+        };
 
         // Degree 1.
         let mut linear = [zero_scalar(); V];
 
-        for (i, slot) in linear.iter_mut().enumerate() {
-            let sum = a0 * b_lin(i) + b0 * a_lin(i);
-            let (mid, delta) = split_coeff(sum);
-            *slot = mid;
-            rem += delta * unit;
+        if (a0_nz && b_has_lin) || (b0_nz && a_has_lin) {
+            for (i, slot) in linear.iter_mut().enumerate() {
+                let t1 = a0_nz && b_lin_nz[i];
+                let t2 = b0_nz && a_lin_nz[i];
+
+                if !t1 && !t2 {
+                    continue;
+                }
+
+                let mut sum = Interval::ZERO;
+
+                if t1 {
+                    sum += a0 * b_lin_iv[i];
+                }
+
+                if t2 {
+                    sum += b0 * a_lin_iv[i];
+                }
+
+                let (mid, delta) = split_coeff(sum);
+                *slot = mid;
+                rem += delta * unit;
+            }
         }
 
         // Degree 2 (upper triangle i <= j).
         let mut quad = [[zero_scalar(); V]; V];
 
-        for (i, quad_row) in quad.iter_mut().enumerate() {
-            let diag_sum = a0 * b_q(i, i) + b0 * a_q(i, i) + a_lin(i) * b_lin(i);
-            let (mid, delta) = split_coeff(diag_sum);
-            quad_row[i] = mid;
-            rem += delta * sq;
+        if (a0_nz && b_has_quad) || (b0_nz && a_has_quad) || (a_has_lin && b_has_lin) {
+            for (i, quad_row) in quad.iter_mut().enumerate() {
+                let d1 = a0_nz && !is_zero_scalar(rhs.quad[i][i]);
+                let d2 = b0_nz && !is_zero_scalar(self.quad[i][i]);
+                let d3 = a_lin_nz[i] && b_lin_nz[i];
 
-            for (j, slot) in quad_row.iter_mut().enumerate().skip(i + 1) {
-                let off_sum =
-                    a0 * b_q(i, j) + b0 * a_q(i, j) + a_lin(i) * b_lin(j) + a_lin(j) * b_lin(i);
-                let (mid, delta) = split_coeff(off_sum);
-                *slot = mid;
-                rem += delta * unit;
+                if d1 || d2 || d3 {
+                    let mut diag_sum = Interval::ZERO;
+
+                    if d1 {
+                        diag_sum += a0 * b_q(i, i);
+                    }
+
+                    if d2 {
+                        diag_sum += b0 * a_q(i, i);
+                    }
+
+                    if d3 {
+                        diag_sum += a_lin_iv[i] * b_lin_iv[i];
+                    }
+
+                    let (mid, delta) = split_coeff(diag_sum);
+                    quad_row[i] = mid;
+                    rem += delta * sq;
+                }
+
+                let row_active = (a0_nz && b_quad_max_col[i] > i)
+                    || (b0_nz && a_quad_max_col[i] > i)
+                    || (a_lin_nz[i] && b_lin_max_p1 > i + 1)
+                    || (b_lin_nz[i] && a_lin_max_p1 > i + 1);
+
+                if !row_active {
+                    continue;
+                }
+
+                for (j, slot) in quad_row.iter_mut().enumerate().skip(i + 1) {
+                    let o1 = a0_nz && !is_zero_scalar(rhs.quad[i][j]);
+                    let o2 = b0_nz && !is_zero_scalar(self.quad[i][j]);
+                    let o3 = a_lin_nz[i] && b_lin_nz[j];
+                    let o4 = a_lin_nz[j] && b_lin_nz[i];
+
+                    if !(o1 || o2 || o3 || o4) {
+                        continue;
+                    }
+
+                    let mut off_sum = Interval::ZERO;
+
+                    if o1 {
+                        off_sum += a0 * b_q(i, j);
+                    }
+
+                    if o2 {
+                        off_sum += b0 * a_q(i, j);
+                    }
+
+                    if o3 {
+                        off_sum += a_lin_iv[i] * b_lin_iv[j];
+                    }
+
+                    if o4 {
+                        off_sum += a_lin_iv[j] * b_lin_iv[i];
+                    }
+
+                    let (mid, delta) = split_coeff(off_sum);
+                    *slot = mid;
+                    rem += delta * unit;
+                }
             }
         }
 
         // Degree 3 cross-terms (L_A * Q_B + L_B * Q_A), grouped by distinct sorted
         // monomial triple (a <= b <= c) so cancelling terms cancel before sweeping
         // each distinct monomial independently into `rem`.
-        // Every degree-3 monomial on [-1, 1]^V has exact range [-1, 1].
-        for a in 0..V {
-            let coeff_aaa = a_lin(a) * b_q(a, a) + b_lin(a) * a_q(a, a);
-            rem += coeff_aaa * unit;
+        // Bypassed completely when no linear-quadratic pair exists.
+        if (a_has_lin && b_has_quad) || (b_has_lin && a_has_quad) {
+            let mut deg3_vars = [0usize; V];
+            let mut n3 = 0usize;
+            let mut lin_vars = [0usize; V];
+            let mut n_lin = 0usize;
 
-            for b in (a + 1)..V {
-                let coeff_aab = a_lin(b) * b_q(a, a)
-                    + b_lin(b) * a_q(a, a)
-                    + a_lin(a) * b_q(a, b)
-                    + b_lin(a) * a_q(a, b);
-                let coeff_abb = a_lin(a) * b_q(b, b)
-                    + b_lin(a) * a_q(b, b)
-                    + a_lin(b) * b_q(a, b)
-                    + b_lin(b) * a_q(a, b);
-                rem += coeff_aab * unit;
-                rem += coeff_abb * unit;
+            for k in 0..V {
+                let lin_active = (b_has_quad && a_lin_nz[k]) || (a_has_quad && b_lin_nz[k]);
 
-                for c in (b + 1)..V {
-                    let coeff_abc = a_lin(a) * b_q(b, c)
-                        + b_lin(a) * a_q(b, c)
-                        + a_lin(b) * b_q(a, c)
-                        + b_lin(b) * a_q(a, c)
-                        + a_lin(c) * b_q(a, b)
-                        + b_lin(c) * a_q(a, b);
-                    rem += coeff_abc * unit;
+                if lin_active {
+                    lin_vars[n_lin] = k;
+                    n_lin += 1;
+                }
+
+                let quad_active =
+                    (a_has_lin && b_quad_var_nz[k]) || (b_has_lin && a_quad_var_nz[k]);
+
+                if lin_active || quad_active {
+                    deg3_vars[n3] = k;
+                    n3 += 1;
+                }
+            }
+
+            for ia in 0..n3 {
+                let a = deg3_vars[ia];
+                let a_qaa_nz = !is_zero_scalar(self.quad[a][a]);
+                let b_qaa_nz = !is_zero_scalar(rhs.quad[a][a]);
+
+                if (a_lin_nz[a] && b_qaa_nz) || (b_lin_nz[a] && a_qaa_nz) {
+                    let mut coeff_aaa = Interval::ZERO;
+
+                    if a_lin_nz[a] && b_qaa_nz {
+                        coeff_aaa += a_lin_iv[a] * b_q(a, a);
+                    }
+
+                    if b_lin_nz[a] && a_qaa_nz {
+                        coeff_aaa += b_lin_iv[a] * a_q(a, a);
+                    }
+
+                    rem += coeff_aaa * unit;
+                }
+
+                for ib in (ia + 1)..n3 {
+                    let b = deg3_vars[ib];
+                    let a_qab_nz = !is_zero_scalar(self.quad[a][b]);
+                    let b_qab_nz = !is_zero_scalar(rhs.quad[a][b]);
+                    let a_qbb_nz = !is_zero_scalar(self.quad[b][b]);
+                    let b_qbb_nz = !is_zero_scalar(rhs.quad[b][b]);
+
+                    if (a_lin_nz[b] && b_qaa_nz)
+                        || (b_lin_nz[b] && a_qaa_nz)
+                        || (a_lin_nz[a] && b_qab_nz)
+                        || (b_lin_nz[a] && a_qab_nz)
+                    {
+                        let mut coeff_aab = Interval::ZERO;
+
+                        if a_lin_nz[b] && b_qaa_nz {
+                            coeff_aab += a_lin_iv[b] * b_q(a, a);
+                        }
+
+                        if b_lin_nz[b] && a_qaa_nz {
+                            coeff_aab += b_lin_iv[b] * a_q(a, a);
+                        }
+
+                        if a_lin_nz[a] && b_qab_nz {
+                            coeff_aab += a_lin_iv[a] * b_q(a, b);
+                        }
+
+                        if b_lin_nz[a] && a_qab_nz {
+                            coeff_aab += b_lin_iv[a] * a_q(a, b);
+                        }
+
+                        rem += coeff_aab * unit;
+                    }
+
+                    if (a_lin_nz[a] && b_qbb_nz)
+                        || (b_lin_nz[a] && a_qbb_nz)
+                        || (a_lin_nz[b] && b_qab_nz)
+                        || (b_lin_nz[b] && a_qab_nz)
+                    {
+                        let mut coeff_abb = Interval::ZERO;
+
+                        if a_lin_nz[a] && b_qbb_nz {
+                            coeff_abb += a_lin_iv[a] * b_q(b, b);
+                        }
+
+                        if b_lin_nz[a] && a_qbb_nz {
+                            coeff_abb += b_lin_iv[a] * a_q(b, b);
+                        }
+
+                        if a_lin_nz[b] && b_qab_nz {
+                            coeff_abb += a_lin_iv[b] * b_q(a, b);
+                        }
+
+                        if b_lin_nz[b] && a_qab_nz {
+                            coeff_abb += b_lin_iv[b] * a_q(a, b);
+                        }
+
+                        rem += coeff_abb * unit;
+                    }
+
+                    let has_a_bc = a_lin_nz[a] && b_quad_max_col[b] > b;
+                    let has_b_bc = b_lin_nz[a] && a_quad_max_col[b] > b;
+                    let has_a_ac = a_lin_nz[b] && b_quad_max_col[a] > b;
+                    let has_b_ac = b_lin_nz[b] && a_quad_max_col[a] > b;
+                    let has_c_ab =
+                        (b_qab_nz && a_lin_max_p1 > b + 1) || (a_qab_nz && b_lin_max_p1 > b + 1);
+
+                    if has_a_bc || has_b_bc || has_a_ac || has_b_ac {
+                        for &c in &deg3_vars[(ib + 1)..n3] {
+                            let t1 = has_a_bc && !is_zero_scalar(rhs.quad[b][c]);
+                            let t2 = has_b_bc && !is_zero_scalar(self.quad[b][c]);
+                            let t3 = has_a_ac && !is_zero_scalar(rhs.quad[a][c]);
+                            let t4 = has_b_ac && !is_zero_scalar(self.quad[a][c]);
+                            let t5 = b_qab_nz && a_lin_nz[c];
+                            let t6 = a_qab_nz && b_lin_nz[c];
+
+                            if !(t1 || t2 || t3 || t4 || t5 || t6) {
+                                continue;
+                            }
+
+                            let mut coeff_abc = Interval::ZERO;
+
+                            if t1 {
+                                coeff_abc += a_lin_iv[a] * b_q(b, c);
+                            }
+
+                            if t2 {
+                                coeff_abc += b_lin_iv[a] * a_q(b, c);
+                            }
+
+                            if t3 {
+                                coeff_abc += a_lin_iv[b] * b_q(a, c);
+                            }
+
+                            if t4 {
+                                coeff_abc += b_lin_iv[b] * a_q(a, c);
+                            }
+
+                            if t5 {
+                                coeff_abc += a_lin_iv[c] * b_q(a, b);
+                            }
+
+                            if t6 {
+                                coeff_abc += b_lin_iv[c] * a_q(a, b);
+                            }
+
+                            rem += coeff_abc * unit;
+                        }
+                    } else if has_c_ab {
+                        for &c in &lin_vars[..n_lin] {
+                            if c <= b {
+                                continue;
+                            }
+
+                            let t5 = b_qab_nz && a_lin_nz[c];
+                            let t6 = a_qab_nz && b_lin_nz[c];
+
+                            if !t5 && !t6 {
+                                continue;
+                            }
+
+                            let mut coeff_abc = Interval::ZERO;
+
+                            if t5 {
+                                coeff_abc += a_lin_iv[c] * b_q(a, b);
+                            }
+
+                            if t6 {
+                                coeff_abc += b_lin_iv[c] * a_q(a, b);
+                            }
+
+                            rem += coeff_abc * unit;
+                        }
+                    }
                 }
             }
         }
@@ -1248,43 +2030,259 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         // Degree 4 cross-terms (Q_A * Q_B), grouped by distinct sorted 4-tuple
         // (a <= b <= c <= d), sweeping each distinct monomial independently.
         // Even monomials t_a^4 and t_a^2 t_b^2 lie in [0, 1]; all others lie in [-1, 1].
-        for a in 0..V {
-            rem += (a_q(a, a) * b_q(a, a)) * sq;
+        // Bypassed completely when either operand has a zero quadratic block.
+        if a_has_quad && b_has_quad {
+            let mut deg4_vars = [0usize; V];
+            let mut n4 = 0usize;
 
-            for b in (a + 1)..V {
-                let coeff_aabb =
-                    a_q(a, a) * b_q(b, b) + a_q(b, b) * b_q(a, a) + a_q(a, b) * b_q(a, b);
-                let coeff_aaab = a_q(a, a) * b_q(a, b) + a_q(a, b) * b_q(a, a);
-                let coeff_abbb = a_q(a, b) * b_q(b, b) + a_q(b, b) * b_q(a, b);
-                rem += coeff_aabb * sq;
-                rem += coeff_aaab * unit;
-                rem += coeff_abbb * unit;
+            for k in 0..V {
+                if a_quad_var_nz[k] || b_quad_var_nz[k] {
+                    deg4_vars[n4] = k;
+                    n4 += 1;
+                }
+            }
 
-                for c in (b + 1)..V {
-                    let coeff_aabc = a_q(a, a) * b_q(b, c)
-                        + a_q(b, c) * b_q(a, a)
-                        + a_q(a, b) * b_q(a, c)
-                        + a_q(a, c) * b_q(a, b);
-                    let coeff_abbc = a_q(b, b) * b_q(a, c)
-                        + a_q(a, c) * b_q(b, b)
-                        + a_q(a, b) * b_q(b, c)
-                        + a_q(b, c) * b_q(a, b);
-                    let coeff_abcc = a_q(c, c) * b_q(a, b)
-                        + a_q(a, b) * b_q(c, c)
-                        + a_q(a, c) * b_q(b, c)
-                        + a_q(b, c) * b_q(a, c);
-                    rem += coeff_aabc * unit;
-                    rem += coeff_abbc * unit;
-                    rem += coeff_abcc * unit;
+            for ia in 0..n4 {
+                let a = deg4_vars[ia];
+                let a_qaa_nz = !is_zero_scalar(self.quad[a][a]);
+                let b_qaa_nz = !is_zero_scalar(rhs.quad[a][a]);
 
-                    for d in (c + 1)..V {
-                        let coeff_abcd = a_q(a, b) * b_q(c, d)
-                            + a_q(c, d) * b_q(a, b)
-                            + a_q(a, c) * b_q(b, d)
-                            + a_q(b, d) * b_q(a, c)
-                            + a_q(a, d) * b_q(b, c)
-                            + a_q(b, c) * b_q(a, d);
-                        rem += coeff_abcd * unit;
+                if a_qaa_nz && b_qaa_nz {
+                    rem += (a_q(a, a) * b_q(a, a)) * sq;
+                }
+
+                for ib in (ia + 1)..n4 {
+                    let b = deg4_vars[ib];
+                    let a_qab_nz = !is_zero_scalar(self.quad[a][b]);
+                    let b_qab_nz = !is_zero_scalar(rhs.quad[a][b]);
+                    let a_qbb_nz = !is_zero_scalar(self.quad[b][b]);
+                    let b_qbb_nz = !is_zero_scalar(rhs.quad[b][b]);
+
+                    if (a_qaa_nz && b_qbb_nz) || (a_qbb_nz && b_qaa_nz) || (a_qab_nz && b_qab_nz) {
+                        let mut coeff_aabb = Interval::ZERO;
+
+                        if a_qaa_nz && b_qbb_nz {
+                            coeff_aabb += a_q(a, a) * b_q(b, b);
+                        }
+
+                        if a_qbb_nz && b_qaa_nz {
+                            coeff_aabb += a_q(b, b) * b_q(a, a);
+                        }
+
+                        if a_qab_nz && b_qab_nz {
+                            coeff_aabb += a_q(a, b) * b_q(a, b);
+                        }
+
+                        rem += coeff_aabb * sq;
+                    }
+
+                    if (a_qaa_nz && b_qab_nz) || (a_qab_nz && b_qaa_nz) {
+                        let mut coeff_aaab = Interval::ZERO;
+
+                        if a_qaa_nz && b_qab_nz {
+                            coeff_aaab += a_q(a, a) * b_q(a, b);
+                        }
+
+                        if a_qab_nz && b_qaa_nz {
+                            coeff_aaab += a_q(a, b) * b_q(a, a);
+                        }
+
+                        rem += coeff_aaab * unit;
+                    }
+
+                    if (a_qab_nz && b_qbb_nz) || (a_qbb_nz && b_qab_nz) {
+                        let mut coeff_abbb = Interval::ZERO;
+
+                        if a_qab_nz && b_qbb_nz {
+                            coeff_abbb += a_q(a, b) * b_q(b, b);
+                        }
+
+                        if a_qbb_nz && b_qab_nz {
+                            coeff_abbb += a_q(b, b) * b_q(a, b);
+                        }
+
+                        rem += coeff_abbb * unit;
+                    }
+
+                    let c_active = a_qab_nz
+                        || b_qab_nz
+                        || a_quad_max_col[a] > b
+                        || b_quad_max_col[a] > b
+                        || a_quad_max_col[b] > b
+                        || b_quad_max_col[b] > b;
+
+                    if !c_active {
+                        continue;
+                    }
+
+                    for ic in (ib + 1)..n4 {
+                        let c = deg4_vars[ic];
+                        let a_qac_nz = !is_zero_scalar(self.quad[a][c]);
+                        let b_qac_nz = !is_zero_scalar(rhs.quad[a][c]);
+                        let a_qbc_nz = !is_zero_scalar(self.quad[b][c]);
+                        let b_qbc_nz = !is_zero_scalar(rhs.quad[b][c]);
+                        let a_qcc_nz = !is_zero_scalar(self.quad[c][c]);
+                        let b_qcc_nz = !is_zero_scalar(rhs.quad[c][c]);
+
+                        if (a_qaa_nz && b_qbc_nz)
+                            || (a_qbc_nz && b_qaa_nz)
+                            || (a_qab_nz && b_qac_nz)
+                            || (a_qac_nz && b_qab_nz)
+                        {
+                            let mut coeff_aabc = Interval::ZERO;
+
+                            if a_qaa_nz && b_qbc_nz {
+                                coeff_aabc += a_q(a, a) * b_q(b, c);
+                            }
+
+                            if a_qbc_nz && b_qaa_nz {
+                                coeff_aabc += a_q(b, c) * b_q(a, a);
+                            }
+
+                            if a_qab_nz && b_qac_nz {
+                                coeff_aabc += a_q(a, b) * b_q(a, c);
+                            }
+
+                            if a_qac_nz && b_qab_nz {
+                                coeff_aabc += a_q(a, c) * b_q(a, b);
+                            }
+
+                            rem += coeff_aabc * unit;
+                        }
+
+                        if (a_qbb_nz && b_qac_nz)
+                            || (a_qac_nz && b_qbb_nz)
+                            || (a_qab_nz && b_qbc_nz)
+                            || (a_qbc_nz && b_qab_nz)
+                        {
+                            let mut coeff_abbc = Interval::ZERO;
+
+                            if a_qbb_nz && b_qac_nz {
+                                coeff_abbc += a_q(b, b) * b_q(a, c);
+                            }
+
+                            if a_qac_nz && b_qbb_nz {
+                                coeff_abbc += a_q(a, c) * b_q(b, b);
+                            }
+
+                            if a_qab_nz && b_qbc_nz {
+                                coeff_abbc += a_q(a, b) * b_q(b, c);
+                            }
+
+                            if a_qbc_nz && b_qab_nz {
+                                coeff_abbc += a_q(b, c) * b_q(a, b);
+                            }
+
+                            rem += coeff_abbc * unit;
+                        }
+
+                        if (a_qcc_nz && b_qab_nz)
+                            || (a_qab_nz && b_qcc_nz)
+                            || (a_qac_nz && b_qbc_nz)
+                            || (a_qbc_nz && b_qac_nz)
+                        {
+                            let mut coeff_abcc = Interval::ZERO;
+
+                            if a_qcc_nz && b_qab_nz {
+                                coeff_abcc += a_q(c, c) * b_q(a, b);
+                            }
+
+                            if a_qab_nz && b_qcc_nz {
+                                coeff_abcc += a_q(a, b) * b_q(c, c);
+                            }
+
+                            if a_qac_nz && b_qbc_nz {
+                                coeff_abcc += a_q(a, c) * b_q(b, c);
+                            }
+
+                            if a_qbc_nz && b_qac_nz {
+                                coeff_abcc += a_q(b, c) * b_q(a, c);
+                            }
+
+                            rem += coeff_abcc * unit;
+                        }
+
+                        let d_ab_b = a_qab_nz && b_quad_max_col[c] > c;
+                        let d_ab_a = b_qab_nz && a_quad_max_col[c] > c;
+                        let d_ac_b = a_qac_nz && b_quad_max_col[b] > c;
+                        let d_ac_a = b_qac_nz && a_quad_max_col[b] > c;
+                        let d_bc_b = a_qbc_nz && b_quad_max_col[a] > c;
+                        let d_bc_a = b_qbc_nz && a_quad_max_col[a] > c;
+
+                        if !(d_ab_b || d_ab_a || d_ac_b || d_ac_a || d_bc_b || d_bc_a) {
+                            continue;
+                        }
+
+                        let mut max_d = 0usize;
+
+                        if d_ab_b {
+                            max_d = max_d.max(b_quad_max_col[c]);
+                        }
+
+                        if d_ab_a {
+                            max_d = max_d.max(a_quad_max_col[c]);
+                        }
+
+                        if d_ac_b {
+                            max_d = max_d.max(b_quad_max_col[b]);
+                        }
+
+                        if d_ac_a {
+                            max_d = max_d.max(a_quad_max_col[b]);
+                        }
+
+                        if d_bc_b {
+                            max_d = max_d.max(b_quad_max_col[a]);
+                        }
+
+                        if d_bc_a {
+                            max_d = max_d.max(a_quad_max_col[a]);
+                        }
+
+                        for &d in &deg4_vars[(ic + 1)..n4] {
+                            if d > max_d {
+                                break;
+                            }
+
+                            let t1 = d_ab_b && !is_zero_scalar(rhs.quad[c][d]);
+                            let t2 = d_ab_a && !is_zero_scalar(self.quad[c][d]);
+                            let t3 = d_ac_b && !is_zero_scalar(rhs.quad[b][d]);
+                            let t4 = d_ac_a && !is_zero_scalar(self.quad[b][d]);
+                            let t5 = d_bc_b && !is_zero_scalar(rhs.quad[a][d]);
+                            let t6 = d_bc_a && !is_zero_scalar(self.quad[a][d]);
+
+                            if !(t1 || t2 || t3 || t4 || t5 || t6) {
+                                continue;
+                            }
+
+                            let mut coeff_abcd = Interval::ZERO;
+
+                            if t1 {
+                                coeff_abcd += a_q(a, b) * b_q(c, d);
+                            }
+
+                            if t2 {
+                                coeff_abcd += a_q(c, d) * b_q(a, b);
+                            }
+
+                            if t3 {
+                                coeff_abcd += a_q(a, c) * b_q(b, d);
+                            }
+
+                            if t4 {
+                                coeff_abcd += a_q(b, d) * b_q(a, c);
+                            }
+
+                            if t5 {
+                                coeff_abcd += a_q(a, d) * b_q(b, c);
+                            }
+
+                            if t6 {
+                                coeff_abcd += a_q(b, c) * b_q(a, d);
+                            }
+
+                            rem += coeff_abcd * unit;
+                        }
                     }
                 }
             }
@@ -1308,9 +2306,414 @@ impl<F: EnclosureScalar, const V: usize> MultiCore<F, V> {
         }
     }
 
-    #[inline]
     fn square(self) -> Self {
-        self.mul(self)
+        if self.remainder.is_empty() {
+            return Self::empty();
+        }
+
+        let unit = unit_interval::<F>();
+        let sq = unit_square_interval::<F>();
+        let two = int_interval::<F>(2);
+
+        let a0_nz = !is_zero_scalar(self.c0);
+        let a0 = if a0_nz {
+            point_or_entire(self.c0)
+        } else {
+            Interval::ZERO
+        };
+        let two_a0 = two * a0;
+
+        let mut lin_nz = [false; V];
+        let mut lin_iv = [Interval::<F>::ZERO; V];
+        let mut lin_vars = [0usize; V];
+        let mut n_lin = 0usize;
+        let mut lin_max_p1 = 0usize;
+
+        for i in 0..V {
+            if !is_zero_scalar(self.linear[i]) {
+                lin_nz[i] = true;
+                lin_iv[i] = point_or_entire(self.linear[i]);
+                lin_vars[n_lin] = i;
+                n_lin += 1;
+                lin_max_p1 = i + 1;
+            }
+        }
+
+        let has_lin = n_lin > 0;
+        let mut quad_var_nz = [false; V];
+        let mut quad_max_col = [0usize; V];
+        let mut has_quad = false;
+        let mut quad_direct_enc = Interval::ZERO;
+
+        for i in 0..V {
+            if !is_zero_scalar(self.quad[i][i]) {
+                quad_var_nz[i] = true;
+                has_quad = true;
+                quad_direct_enc += point_or_entire(self.quad[i][i]) * sq;
+            }
+
+            for j in (i + 1)..V {
+                if !is_zero_scalar(self.quad[i][j]) {
+                    quad_var_nz[i] = true;
+                    quad_var_nz[j] = true;
+                    quad_max_col[i] = j;
+                    has_quad = true;
+                    quad_direct_enc += point_or_entire(self.quad[i][j]) * unit;
+                }
+            }
+        }
+
+        let q = |i: usize, j: usize| point_or_entire(self.quad[i][j]);
+
+        // Degree 0: a0^2 >= 0.
+        let (c0, mut rem) = if a0_nz {
+            split_coeff(a0.square())
+        } else {
+            (zero_scalar(), Interval::ZERO)
+        };
+
+        // Degree 1: 2 * a0 * L.
+        let mut linear = [zero_scalar(); V];
+
+        if a0_nz && has_lin {
+            for &i in &lin_vars[..n_lin] {
+                let (mid, delta) = split_coeff(two_a0 * lin_iv[i]);
+                linear[i] = mid;
+                rem += delta * unit;
+            }
+        }
+
+        // Degree 2: 2 * a0 * Q + L^2.
+        let mut quad = [[zero_scalar(); V]; V];
+
+        if (a0_nz && has_quad) || has_lin {
+            for (i, quad_row) in quad.iter_mut().enumerate() {
+                let d1 = a0_nz && !is_zero_scalar(self.quad[i][i]);
+                let d2 = lin_nz[i];
+
+                if d1 || d2 {
+                    let mut diag_sum = Interval::ZERO;
+
+                    if d1 {
+                        diag_sum += two_a0 * q(i, i);
+                    }
+
+                    if d2 {
+                        diag_sum += lin_iv[i].square();
+                    }
+
+                    let (mid, delta) = split_coeff(diag_sum);
+                    quad_row[i] = mid;
+                    rem += delta * sq;
+                }
+
+                let row_active =
+                    (a0_nz && quad_max_col[i] > i) || (lin_nz[i] && lin_max_p1 > i + 1);
+
+                if !row_active {
+                    continue;
+                }
+
+                for (j, slot) in quad_row.iter_mut().enumerate().skip(i + 1) {
+                    let o1 = a0_nz && !is_zero_scalar(self.quad[i][j]);
+                    let o2 = lin_nz[i] && lin_nz[j];
+
+                    if !o1 && !o2 {
+                        continue;
+                    }
+
+                    let mut off_sum = Interval::ZERO;
+
+                    if o1 {
+                        off_sum += two_a0 * q(i, j);
+                    }
+
+                    if o2 {
+                        off_sum += two * (lin_iv[i] * lin_iv[j]);
+                    }
+
+                    let (mid, delta) = split_coeff(off_sum);
+                    *slot = mid;
+                    rem += delta * unit;
+                }
+            }
+        }
+
+        // Degree 3: 2 * L * Q, exploiting symmetry (half the cross terms of `mul`).
+        if has_lin && has_quad {
+            let mut deg3_vars = [0usize; V];
+            let mut n3 = 0usize;
+
+            for k in 0..V {
+                if lin_nz[k] || quad_var_nz[k] {
+                    deg3_vars[n3] = k;
+                    n3 += 1;
+                }
+            }
+
+            let mut deg3_rem = Interval::ZERO;
+
+            for ia in 0..n3 {
+                let a = deg3_vars[ia];
+                let qaa_nz = !is_zero_scalar(self.quad[a][a]);
+
+                if lin_nz[a] && qaa_nz {
+                    deg3_rem += (lin_iv[a] * q(a, a)) * unit;
+                }
+
+                for ib in (ia + 1)..n3 {
+                    let b = deg3_vars[ib];
+                    let qab_nz = !is_zero_scalar(self.quad[a][b]);
+                    let qbb_nz = !is_zero_scalar(self.quad[b][b]);
+
+                    if (lin_nz[b] && qaa_nz) || (lin_nz[a] && qab_nz) {
+                        let mut coeff_aab = Interval::ZERO;
+
+                        if lin_nz[b] && qaa_nz {
+                            coeff_aab += lin_iv[b] * q(a, a);
+                        }
+
+                        if lin_nz[a] && qab_nz {
+                            coeff_aab += lin_iv[a] * q(a, b);
+                        }
+
+                        deg3_rem += coeff_aab * unit;
+                    }
+
+                    if (lin_nz[a] && qbb_nz) || (lin_nz[b] && qab_nz) {
+                        let mut coeff_abb = Interval::ZERO;
+
+                        if lin_nz[a] && qbb_nz {
+                            coeff_abb += lin_iv[a] * q(b, b);
+                        }
+
+                        if lin_nz[b] && qab_nz {
+                            coeff_abb += lin_iv[b] * q(a, b);
+                        }
+
+                        deg3_rem += coeff_abb * unit;
+                    }
+
+                    let has_a_bc = lin_nz[a] && quad_max_col[b] > b;
+                    let has_b_ac = lin_nz[b] && quad_max_col[a] > b;
+                    let has_c_ab = qab_nz && lin_max_p1 > b + 1;
+
+                    if has_a_bc || has_b_ac {
+                        for &c in &deg3_vars[(ib + 1)..n3] {
+                            let t1 = has_a_bc && !is_zero_scalar(self.quad[b][c]);
+                            let t2 = has_b_ac && !is_zero_scalar(self.quad[a][c]);
+                            let t3 = qab_nz && lin_nz[c];
+
+                            if !(t1 || t2 || t3) {
+                                continue;
+                            }
+
+                            let mut coeff_abc = Interval::ZERO;
+
+                            if t1 {
+                                coeff_abc += lin_iv[a] * q(b, c);
+                            }
+
+                            if t2 {
+                                coeff_abc += lin_iv[b] * q(a, c);
+                            }
+
+                            if t3 {
+                                coeff_abc += lin_iv[c] * q(a, b);
+                            }
+
+                            deg3_rem += coeff_abc * unit;
+                        }
+                    } else if has_c_ab {
+                        for &c in &lin_vars[..n_lin] {
+                            if c > b {
+                                deg3_rem += (lin_iv[c] * q(a, b)) * unit;
+                            }
+                        }
+                    }
+                }
+            }
+
+            rem += two * deg3_rem;
+        }
+
+        // Degree 4: Q(t)^2 >= 0 for all t in [-1, 1]^V.
+        // Exploits symmetry (half the cross terms, diagonal squares >= 0) and
+        // intersects with Q([-1, 1]^V)^2 subset [0, +inf).
+        if has_quad {
+            let mut deg4_vars = [0usize; V];
+            let mut n4 = 0usize;
+
+            for (k, &nz) in quad_var_nz.iter().enumerate() {
+                if nz {
+                    deg4_vars[n4] = k;
+                    n4 += 1;
+                }
+            }
+
+            let mut deg4_rem = Interval::ZERO;
+
+            for ia in 0..n4 {
+                let a = deg4_vars[ia];
+                let qaa_nz = !is_zero_scalar(self.quad[a][a]);
+
+                if qaa_nz {
+                    deg4_rem += q(a, a).square() * sq;
+                }
+
+                for ib in (ia + 1)..n4 {
+                    let b = deg4_vars[ib];
+                    let qab_nz = !is_zero_scalar(self.quad[a][b]);
+                    let qbb_nz = !is_zero_scalar(self.quad[b][b]);
+
+                    if (qaa_nz && qbb_nz) || qab_nz {
+                        let mut coeff_aabb = Interval::ZERO;
+
+                        if qaa_nz && qbb_nz {
+                            coeff_aabb += two * (q(a, a) * q(b, b));
+                        }
+
+                        if qab_nz {
+                            coeff_aabb += q(a, b).square();
+                        }
+
+                        deg4_rem += coeff_aabb * sq;
+                    }
+
+                    if qaa_nz && qab_nz {
+                        deg4_rem += (two * (q(a, a) * q(a, b))) * unit;
+                    }
+
+                    if qab_nz && qbb_nz {
+                        deg4_rem += (two * (q(a, b) * q(b, b))) * unit;
+                    }
+
+                    let c_active = qab_nz || quad_max_col[a] > b || quad_max_col[b] > b;
+
+                    if !c_active {
+                        continue;
+                    }
+
+                    for ic in (ib + 1)..n4 {
+                        let c = deg4_vars[ic];
+                        let qac_nz = !is_zero_scalar(self.quad[a][c]);
+                        let qbc_nz = !is_zero_scalar(self.quad[b][c]);
+                        let qcc_nz = !is_zero_scalar(self.quad[c][c]);
+
+                        if (qaa_nz && qbc_nz) || (qab_nz && qac_nz) {
+                            let mut half_aabc = Interval::ZERO;
+
+                            if qaa_nz && qbc_nz {
+                                half_aabc += q(a, a) * q(b, c);
+                            }
+
+                            if qab_nz && qac_nz {
+                                half_aabc += q(a, b) * q(a, c);
+                            }
+
+                            deg4_rem += (two * half_aabc) * unit;
+                        }
+
+                        if (qbb_nz && qac_nz) || (qab_nz && qbc_nz) {
+                            let mut half_abbc = Interval::ZERO;
+
+                            if qbb_nz && qac_nz {
+                                half_abbc += q(b, b) * q(a, c);
+                            }
+
+                            if qab_nz && qbc_nz {
+                                half_abbc += q(a, b) * q(b, c);
+                            }
+
+                            deg4_rem += (two * half_abbc) * unit;
+                        }
+
+                        if (qcc_nz && qab_nz) || (qac_nz && qbc_nz) {
+                            let mut half_abcc = Interval::ZERO;
+
+                            if qcc_nz && qab_nz {
+                                half_abcc += q(c, c) * q(a, b);
+                            }
+
+                            if qac_nz && qbc_nz {
+                                half_abcc += q(a, c) * q(b, c);
+                            }
+
+                            deg4_rem += (two * half_abcc) * unit;
+                        }
+
+                        let d_ab = qab_nz && quad_max_col[c] > c;
+                        let d_ac = qac_nz && quad_max_col[b] > c;
+                        let d_bc = qbc_nz && quad_max_col[a] > c;
+
+                        if !(d_ab || d_ac || d_bc) {
+                            continue;
+                        }
+
+                        let mut max_d = 0usize;
+
+                        if d_ab {
+                            max_d = max_d.max(quad_max_col[c]);
+                        }
+
+                        if d_ac {
+                            max_d = max_d.max(quad_max_col[b]);
+                        }
+
+                        if d_bc {
+                            max_d = max_d.max(quad_max_col[a]);
+                        }
+
+                        for &d in &deg4_vars[(ic + 1)..n4] {
+                            if d > max_d {
+                                break;
+                            }
+
+                            let t1 = d_ab && !is_zero_scalar(self.quad[c][d]);
+                            let t2 = d_ac && !is_zero_scalar(self.quad[b][d]);
+                            let t3 = d_bc && !is_zero_scalar(self.quad[a][d]);
+
+                            if !(t1 || t2 || t3) {
+                                continue;
+                            }
+
+                            let mut half_abcd = Interval::ZERO;
+
+                            if t1 {
+                                half_abcd += q(a, b) * q(c, d);
+                            }
+
+                            if t2 {
+                                half_abcd += q(a, c) * q(b, d);
+                            }
+
+                            if t3 {
+                                half_abcd += q(a, d) * q(b, c);
+                            }
+
+                            deg4_rem += (two * half_abcd) * unit;
+                        }
+                    }
+                }
+            }
+
+            // Because Q(t)^2 >= 0 and Q(t) in quad_direct_enc for all t in [-1, 1]^V,
+            // intersecting with quad_direct_enc.square() enforces both Q(t)^2 >= 0
+            // and the quadratic range bound without breaking soundness.
+            rem += deg4_rem.intersection(quad_direct_enc.square());
+        }
+
+        // Remainder cross-terms: 2 * P(t) * I + I^2 (with I^2 >= 0 via Interval::square).
+        if self.remainder != Interval::ZERO {
+            rem += two * self.poly_enclosure() * self.remainder + self.remainder.square();
+        }
+
+        Self {
+            c0,
+            linear,
+            quad,
+            remainder: rem,
+        }
     }
 
     fn powi(self, mut exp: u32) -> Self {
@@ -1813,7 +3216,8 @@ impl<Y: EnclosureValue, const V: usize> MultiTaylorModel<Y, V> {
 
     /// Certified range enclosure over the full normalized hypercube
     /// $t \in [-1, 1]^V$, combining exact 1D diagonal quadratic extrema,
-    /// bilinear factorization, and direct monomial bounds.
+    /// bilinear factorization, and certified $O(V^2)$ partial-derivative
+    /// monotonicity reduction.
     #[inline]
     pub fn enclosure(&self) -> Enclosure<Y> {
         Enclosure::from_interval(self.core.enclosure())
@@ -1826,10 +3230,11 @@ impl<Y: EnclosureValue, const V: usize> MultiTaylorModel<Y, V> {
         Enclosure::from_interval(self.core.eval_normalized(t))
     }
 
-    /// Tighter certified range enclosure obtained by subdividing each axis of
-    /// $[-1, 1]^V$ into `subdivisions_per_axis` equal pieces when
-    /// $\text{subdivisions\_per\_axis}^V \le 4096$, falling back to
-    /// [`Self::enclosure`] otherwise.
+    /// Tighter certified range enclosure obtained by pinning certified monotone
+    /// axes to their extremal endpoints and subdividing each remaining non-monotone
+    /// axis of $[-1, 1]^V$ into `subdivisions_per_axis` equal pieces when
+    /// $\text{subdivisions\_per\_axis}^{V_{\text{non-mono}}} \le 4096$, falling
+    /// back to [`Self::enclosure`] otherwise.
     #[inline]
     pub fn enclosure_subdivided(&self, subdivisions_per_axis: usize) -> Enclosure<Y> {
         Enclosure::from_interval(self.core.enclosure_subdivided(subdivisions_per_axis))

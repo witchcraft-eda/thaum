@@ -77,6 +77,9 @@ fn hot_paths_do_not_allocate() {
     #[cfg(feature = "materials")]
     check_materials_allocations();
 
+    #[cfg(feature = "mesh")]
+    check_mesh_predicate_allocations();
+
     check_dbu_allocations();
 }
 
@@ -642,6 +645,55 @@ mod autodiff_hot_path {
         assert_eq!(d2.second_si, 4.0);
         assert_eq!(h.evaluations, 3);
         assert!(h.value.is_finite());
+
+        // Warm ReverseWorkspace::gradient_dynamic_into must perform zero heap allocations.
+        let mut ws = thaum::autodiff::ReverseWorkspace::with_capacity(2048);
+        let inputs: Vec<Voltage> = (0..64).map(|i| (1.0 + 0.01 * (i as f64)) * volt).collect();
+        let mut grad = vec![0.0; inputs.len()];
+
+        // Warm up tape and adjoint buffers once.
+        let _ = ws
+            .gradient_dynamic_into::<Voltage, Power>(
+                &inputs,
+                |tape, vs| {
+                    let g = tape.constant(0.5 * siemens);
+                    let mut sum = tape.constant(0.0 * watt);
+
+                    for v in &vs {
+                        sum += (v * v) * g;
+                    }
+
+                    sum
+                },
+                &mut grad,
+            )
+            .unwrap();
+
+        let start = ALLOCATIONS.load(Relaxed);
+        let power = ws
+            .gradient_dynamic_into::<Voltage, Power>(
+                black_box(&inputs),
+                |tape, vs| {
+                    let g = tape.constant(0.5 * siemens);
+                    let mut sum = tape.constant(0.0 * watt);
+
+                    for v in &vs {
+                        sum += (v * v) * g;
+                    }
+
+                    sum
+                },
+                &mut grad,
+            )
+            .unwrap();
+        let rev_count = ALLOCATIONS.load(Relaxed) - start;
+
+        assert_eq!(
+            rev_count, 0,
+            "warm ReverseWorkspace::gradient_dynamic_into allocated"
+        );
+        assert!(power.is_finite());
+        assert!((grad[0] - 1.0).abs() < 1e-12);
     }
 }
 
@@ -820,6 +872,69 @@ fn check_materials_allocations() {
     assert!(eps.real > 1.0 && eps.imag >= 0.0);
     assert!(kappa.into_si() > 0.0);
     assert!(eg.into_si() > 0.0);
+}
+
+#[cfg(feature = "mesh")]
+fn check_mesh_predicate_allocations() {
+    use thaum::mesh::{incircle2d_exact, insphere3d_exact, orient2d_exact, orient3d_exact};
+
+    let p0 = [0.0, 0.0];
+    let p1 = [1.0, 0.0];
+    let p2 = [0.0, 1.0];
+    let p3_cocirc = [1.0, 1.0];
+    let p2_collin = [2.0, 0.0];
+
+    let a = [0.0, 0.0, 0.0];
+    let b = [1.0, 0.0, 0.0];
+    let c = [0.0, 1.0, 0.0];
+    let d_reg = [0.0, 0.0, 1.0];
+    let d_coplanar = [1.0, 1.0, 0.0];
+    let e_cospherical = [1.0, 1.0, 1.0];
+    let e_inside = [0.25, 0.25, 0.25];
+
+    let start = ALLOCATIONS.load(Relaxed);
+    let o2_reg = orient2d_exact(black_box(p0), black_box(p1), black_box(p2));
+    let o2_deg = orient2d_exact(black_box(p0), black_box(p1), black_box(p2_collin));
+    let ic_deg = incircle2d_exact(
+        black_box(p0),
+        black_box(p1),
+        black_box(p2),
+        black_box(p3_cocirc),
+    );
+    let o3_reg = orient3d_exact(black_box(a), black_box(b), black_box(c), black_box(d_reg));
+    let o3_deg = orient3d_exact(
+        black_box(a),
+        black_box(b),
+        black_box(c),
+        black_box(d_coplanar),
+    );
+    let is_reg = insphere3d_exact(
+        black_box(a),
+        black_box(b),
+        black_box(c),
+        black_box(d_reg),
+        black_box(e_inside),
+    );
+    let is_deg = insphere3d_exact(
+        black_box(a),
+        black_box(b),
+        black_box(c),
+        black_box(d_reg),
+        black_box(e_cospherical),
+    );
+    let count = ALLOCATIONS.load(Relaxed) - start;
+
+    assert_eq!(
+        count, 0,
+        "thaum-mesh exact Shewchuk predicates allocated on regular/degenerate Stage-D inputs"
+    );
+    assert!(o2_reg > 0.0);
+    assert_eq!(o2_deg, 0.0);
+    assert_eq!(ic_deg, 0.0);
+    assert!(o3_reg > 0.0);
+    assert_eq!(o3_deg, 0.0);
+    assert!(is_reg > 0.0);
+    assert_eq!(is_deg, 0.0);
 }
 
 fn check_dbu_allocations() {

@@ -176,8 +176,11 @@ pub use finite_difference::{
     try_finite_difference_state, try_forward_difference,
 };
 pub use hyper_dual::{
-    DynamicHessian, HyperDual, SecondDerivative, TypedHessian, hessian, hessian_dynamic,
-    second_derivative, try_hessian, try_hessian_dynamic, try_second_derivative,
+    DualRevVar, DualReverseTape, DynamicHessian, DynamicHessianVectorProduct, HyperDual,
+    SecondDerivative, TypedHessian, TypedHessianVectorProduct, hessian, hessian_dynamic,
+    hessian_forward_over_reverse, hessian_forward_over_reverse_dynamic, hvp, hvp_dynamic,
+    second_derivative, try_hessian, try_hessian_dynamic, try_hessian_forward_over_reverse,
+    try_hessian_forward_over_reverse_dynamic, try_hvp, try_hvp_dynamic, try_second_derivative,
 };
 pub use jet::{
     linearize_jet, linearize_quantities_jet, try_linearize_jet, try_linearize_quantities_jet,

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use thaum::f64::*;
 use thaum_series::{
     CornerSeries, CornerTag, DigitalFormat, DigitalTrack, DigitalTransition, EnvelopeColumn,
-    EyeGrid, EyeGridOptions, LogicBit, LogicValue, Pam4EyeGrid, Pam4EyeOptions, SeriesError, Trace,
-    TraceError, WaveformPyramid,
+    EyeGrid, EyeGridOptions, EyeOpening, LogicBit, LogicValue, Pam4EyeGrid, Pam4EyeOptions,
+    SeriesError, Trace, TraceError, WaveformPyramid,
 };
 
 #[test]
@@ -1021,6 +1021,334 @@ fn pam4_eye_grid_three_sub_eyes_rlm_and_validation() {
     ));
 }
 
+/// Direct unoptimized reference EyeGrid rasterizer mirroring the pre-optimization
+/// `rem_euclid` + division algorithm for strict parity verification.
+fn reference_eye_counts(
+    xs: &[f64],
+    ys: &[f64],
+    opts: EyeGridOptions<Time, Voltage>,
+    (y_lo, y_hi): (f64, f64),
+) -> (Vec<u64>, u64) {
+    let ui = opts.unit_interval.in_unit(second);
+    let offset = opts.offset.in_unit(second);
+    let span_uis = opts.span_uis;
+    let time_bins = opts.time_bins;
+    let value_bins = opts.value_bins;
+    let subsamples_per_segment = opts.subsamples_per_segment;
+    let span_x = ui * span_uis;
+    let y_span = y_hi - y_lo;
+    let mut counts = vec![0u64; time_bins * value_bins];
+    let mut total_hits = 0u64;
+
+    let n = xs.len();
+    let time_bins_f = time_bins as f64;
+    let value_bins_f = value_bins as f64;
+    let max_dx_steps = time_bins.saturating_mul(2);
+    let max_dy_steps = value_bins.saturating_mul(2);
+
+    for i in 0..(n - 1) {
+        let x0 = xs[i];
+        let x1 = xs[i + 1];
+        let y0 = ys[i];
+        let y1 = ys[i + 1];
+
+        let dx_bins = (((x1 - x0) / span_x) * time_bins_f).ceil() as usize;
+        let dy_bins = (((y1 - y0).abs() / y_span) * value_bins_f).ceil() as usize;
+        let steps = subsamples_per_segment
+            .max(dx_bins.min(max_dx_steps))
+            .max(dy_bins.min(max_dy_steps));
+        let steps_f = steps as f64;
+        let end_k = if i + 2 == n { steps + 1 } else { steps };
+
+        for k in 0..end_k {
+            let alpha = (k as f64) / steps_f;
+            let x = alpha.mul_add(x1 - x0, x0);
+            let y = alpha.mul_add(y1 - y0, y0);
+
+            if y < y_lo || y > y_hi {
+                continue;
+            }
+
+            let v_norm = (y - y_lo) / y_span;
+            let v_bin = ((v_norm * value_bins_f).floor() as usize).min(value_bins - 1);
+
+            let raw_base = (x - offset).rem_euclid(ui);
+            let base = if raw_base >= ui { 0.0 } else { raw_base };
+            let mut ui_copy = 0usize;
+
+            loop {
+                let folded = (ui_copy as f64).mul_add(ui, base);
+
+                if folded >= span_x {
+                    break;
+                }
+
+                let t_norm = folded / span_x;
+                let t_bin = ((t_norm * time_bins_f).floor() as usize).min(time_bins - 1);
+
+                counts[t_bin * value_bins + v_bin] += 1;
+                total_hits += 1;
+                ui_copy += 1;
+            }
+        }
+    }
+
+    (counts, total_hits)
+}
+
+#[test]
+fn eye_grid_and_pam4_parity_integer_and_fractional_uis() {
+    // Use irrational sample spacing and start time so no sample sits on an exact integer bin
+    // boundary, verifying exact cell-by-cell hit-count parity against the naive reference
+    // across both tiled integer-UI and non-tiled fractional-UI paths.
+    let ui_ps = 100.0_f64;
+    let dt_ps = std::f64::consts::SQRT_2 * 1.23;
+    let t0_ps = -std::f64::consts::E * 15.0;
+    let n = 2_400usize;
+    let mut xs_ps = Vec::with_capacity(n);
+    let mut ys_v = Vec::with_capacity(n);
+
+    for i in 0..n {
+        let t_ps = t0_ps + (i as f64) * dt_ps;
+        let sym = (t_ps / ui_ps).floor() as i64;
+        let bit = ((sym.wrapping_mul(1_103_515_245).wrapping_add(12_345)) >> 16) & 1;
+        let prev_sym = sym - 1;
+        let prev_bit = ((prev_sym.wrapping_mul(1_103_515_245).wrapping_add(12_345)) >> 16) & 1;
+        let local = t_ps.rem_euclid(ui_ps);
+
+        let v = if local < 14.0 {
+            let alpha = local / 14.0;
+            (prev_bit as f64) + alpha * ((bit - prev_bit) as f64)
+        } else {
+            bit as f64
+        };
+
+        xs_ps.push(t_ps);
+        ys_v.push(v + 0.017 * ((i as f64) * 0.31).sin());
+    }
+
+    let xs: Vec<Time> = xs_ps.iter().map(|&t| t * picosecond).collect();
+    let ys: Vec<Voltage> = ys_v.iter().map(|&v| v * volt).collect();
+    let trace = Trace::new(xs.clone(), ys.clone()).unwrap();
+    let xs_si: Vec<f64> = xs.iter().map(|t| t.in_unit(second)).collect();
+    let ys_si: Vec<f64> = ys.iter().map(|v| v.in_unit(volt)).collect();
+
+    // Test integer-UI tiled paths (1.0, 2.0, 3.0) and fractional/non-dividing paths (1.5, 2.5, odd bins).
+    let configs = [
+        (2.0_f64, 200usize, 100usize, 0.0_f64, None),
+        (1.0, 100, 80, 12.34, None),
+        (3.0, 150, 64, -7.89, None),
+        (1.5, 150, 100, 0.0, None),
+        (2.5, 125, 90, 5.125, None),
+        (2.0, 101, 80, 0.0, None),
+        (2.0, 160, 80, 3.5, Some((0.15 * volt, 0.85 * volt))),
+    ];
+
+    for (span_uis, time_bins, value_bins, offset_ps, value_bounds) in configs {
+        let mut opts = EyeGridOptions::new(ui_ps * picosecond, time_bins, value_bins);
+        opts.span_uis = span_uis;
+        opts.offset = offset_ps * picosecond;
+        opts.value_bounds = value_bounds;
+
+        let grid = EyeGrid::from_trace(&trace, opts).unwrap();
+        let (y_lo_q, y_hi_q) = grid.value_bounds();
+        let (ref_counts, ref_hits) = reference_eye_counts(
+            &xs_si,
+            &ys_si,
+            opts,
+            (y_lo_q.in_unit(volt), y_hi_q.in_unit(volt)),
+        );
+
+        assert_eq!(
+            grid.total_hits(),
+            ref_hits,
+            "total_hits mismatch for span_uis={span_uis}, time_bins={time_bins}"
+        );
+        assert_eq!(grid.counts().iter().sum::<u64>(), grid.total_hits());
+
+        // Every subsample stays clear of exact integer bin edges, so bin counts must match
+        // the naive reference cell-for-cell (L1 == 0).
+        let total_l1: u64 = grid
+            .counts()
+            .iter()
+            .zip(&ref_counts)
+            .map(|(&a, &b)| a.abs_diff(b))
+            .sum();
+
+        assert_eq!(
+            total_l1, 0,
+            "bin drift (L1={total_l1} over {ref_hits} hits) for span_uis={span_uis}, time_bins={time_bins}"
+        );
+
+        // Exact periodic tile symmetry for integer span_uis dividing time_bins.
+        let is_exact_int =
+            span_uis.floor() == span_uis && time_bins.is_multiple_of(span_uis as usize);
+
+        if is_exact_int {
+            let m = span_uis as usize;
+            let cols_per_ui = time_bins / m;
+
+            for copy in 1..m {
+                for t in 0..cols_per_ui {
+                    for v in 0..value_bins {
+                        assert_eq!(
+                            grid.count_at(t, v),
+                            grid.count_at(copy * cols_per_ui + t, v),
+                            "tile symmetry mismatch at copy={copy}, t={t}, v={v}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Cached eye_opening() must agree identically with O(1) physical accessors.
+        let opening: Option<EyeOpening> = grid.eye_opening();
+
+        if value_bounds.is_none() {
+            let op = opening.expect("clean NRZ waveform must expose cached EyeOpening");
+            assert!(op.width_bins > 0);
+            assert!(op.height_bins > 0);
+
+            let h = grid.eye_height().unwrap();
+            let w = grid.eye_width().unwrap();
+            let (tc, vc) = grid.eye_center().unwrap();
+
+            assert_eq!(grid.eye_height(), Some(h));
+            assert_eq!(grid.eye_width(), Some(w));
+            assert_eq!(grid.eye_center(), Some((tc, vc)));
+
+            let y_span = y_hi_q.in_unit(volt) - y_lo_q.in_unit(volt);
+            let expected_h = ((op.height_bins as f64) / (value_bins as f64)) * y_span;
+            assert!((h.in_unit(volt) - expected_h).abs() < 1e-15);
+
+            let expected_w =
+                (((op.width_bins as f64) / (time_bins as f64)) * ui_ps * span_uis).min(ui_ps);
+            assert!((w.in_unit(picosecond) - expected_w).abs() < 1e-12);
+        }
+    }
+
+    // Sparse segment jumping >> 2*time_bins UIs exercises the dx_step >= ui fallback cleanly.
+    let sparse = Trace::new(
+        vec![
+            0.0 * picosecond,
+            100_013.71 * picosecond,
+            100_067.42 * picosecond,
+        ],
+        vec![0.0 * volt, 1.0 * volt, 0.2 * volt],
+    )
+    .unwrap();
+    let sparse_opts = EyeGridOptions::new(ui_ps * picosecond, 40, 20);
+    let sparse_grid = EyeGrid::from_trace(&sparse, sparse_opts).unwrap();
+    let (s_lo, s_hi) = sparse_grid.value_bounds();
+    let (s_ref, s_hits) = reference_eye_counts(
+        &[0.0, 100_013.71e-12, 100_067.42e-12],
+        &[0.0, 1.0, 0.2],
+        sparse_opts,
+        (s_lo.in_unit(volt), s_hi.in_unit(volt)),
+    );
+    assert_eq!(sparse_grid.total_hits(), s_hits);
+    assert_eq!(sparse_grid.counts(), s_ref.as_slice());
+
+    // Long 50k-sample waveform (> 1000 UIs) verifies monotonic phase resync prevents drift.
+    let long_n = 50_000usize;
+    let long_xs: Vec<Time> = (0..long_n).map(|i| (i as f64 * 2.0) * picosecond).collect();
+    let long_ys: Vec<Voltage> = (0..long_n)
+        .map(|i| {
+            let t_ps = (i as f64) * 2.0;
+            let sym = (t_ps / ui_ps).floor() as usize;
+            let bit = (sym ^ (sym >> 2) ^ (sym >> 5)) & 1;
+            let prev_bit = ((sym.saturating_sub(1))
+                ^ (sym.saturating_sub(1) >> 2)
+                ^ (sym.saturating_sub(1) >> 5))
+                & 1;
+            let local = t_ps % ui_ps;
+            let v = if local < 12.0 {
+                (prev_bit as f64) + (local / 12.0) * ((bit as f64) - (prev_bit as f64))
+            } else {
+                bit as f64
+            };
+            v * volt
+        })
+        .collect();
+
+    let long_trace = Trace::new(long_xs, long_ys).unwrap();
+    let long_grid = EyeGrid::from_trace(
+        &long_trace,
+        EyeGridOptions::new(ui_ps * picosecond, 200, 100),
+    )
+    .unwrap();
+    let long_h = long_grid.eye_height().unwrap().in_unit(volt);
+    let long_w_ui = long_grid.eye_width().unwrap().in_unit(picosecond) / ui_ps;
+    assert!((0.90..=1.05).contains(&long_h), "long eye height {long_h}");
+    assert!(
+        (0.90..=1.00).contains(&long_w_ui),
+        "long eye width {long_w_ui}"
+    );
+
+    // PAM-4 parity on both default 2-UI and fractional 1.5-UI, plus explicit bounds with auto levels.
+    let pam4_trace = synth_pam4_trace([-0.75, -0.25, 0.25, 0.75], ui_ps);
+
+    let pam4_2ui = Pam4EyeGrid::from_trace(
+        &pam4_trace,
+        Pam4EyeOptions::new(ui_ps * picosecond, 200, 200),
+    )
+    .unwrap();
+
+    let mut frac_opts = Pam4EyeOptions::new(ui_ps * picosecond, 150, 200);
+    frac_opts.grid.span_uis = 1.5;
+    let pam4_frac = Pam4EyeGrid::from_trace(&pam4_trace, frac_opts).unwrap();
+
+    for (a, b) in pam4_2ui
+        .nominal_levels()
+        .iter()
+        .zip(pam4_frac.nominal_levels().iter())
+    {
+        assert!((a.in_unit(volt) - b.in_unit(volt)).abs() < 0.01);
+    }
+
+    assert!((pam4_2ui.rlm() - pam4_frac.rlm()).abs() < 0.02);
+
+    for idx in 0..3 {
+        let h2 = pam4_2ui.sub_eye(idx).unwrap().height.unwrap().in_unit(volt);
+        let hf = pam4_frac
+            .sub_eye(idx)
+            .unwrap()
+            .height
+            .unwrap()
+            .in_unit(volt);
+        let w2 = pam4_2ui
+            .sub_eye(idx)
+            .unwrap()
+            .width
+            .unwrap()
+            .in_unit(picosecond)
+            / ui_ps;
+        let wf = pam4_frac
+            .sub_eye(idx)
+            .unwrap()
+            .width
+            .unwrap()
+            .in_unit(picosecond)
+            / ui_ps;
+
+        assert!(
+            (h2 - hf).abs() < 0.03,
+            "PAM-4 sub-eye {idx} height mismatch: {h2} vs {hf}"
+        );
+        assert!(
+            (w2 - wf).abs() < 0.05,
+            "PAM-4 sub-eye {idx} width mismatch: {w2} vs {wf}"
+        );
+    }
+
+    // Explicit value_bounds + auto nominal_levels (tests fallback when EyeGrid doesn't scan min_max).
+    let mut explicit_bounds_opts = Pam4EyeOptions::new(ui_ps * picosecond, 200, 200);
+    explicit_bounds_opts.grid.value_bounds = Some((-0.90 * volt, 0.90 * volt));
+    let pam4_explicit_bounds = Pam4EyeGrid::from_trace(&pam4_trace, explicit_bounds_opts).unwrap();
+    assert!(pam4_explicit_bounds.rlm() > 0.96);
+    assert!(pam4_explicit_bounds.worst_eye_height().is_some());
+}
+
 #[test]
 fn digital_track_rle_formatting_queries_and_schmitt_trigger() {
     // --- Part 1: LogicValue parsing, integer conversions, and DigitalFormat rendering ---
@@ -1606,5 +1934,192 @@ mod parquet_tests {
         assert_eq!(l1_first.level, 1);
         assert_eq!(l1_first.y_first, vout_stored[0]);
         assert_eq!(l1_first.y_last, vout_stored[3]);
+    }
+
+    #[test]
+    fn parquet_compact_binary_lod_and_legacy_json_fallback() {
+        use std::fmt::Write as _;
+
+        use parquet::arrow::ArrowWriter;
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use parquet::file::metadata::KeyValue;
+        use parquet::file::properties::WriterProperties;
+        use thaum_series::WaveformPyramid;
+        use thaum_series::arrow_io::{
+            ArrowSeriesError, LodBucketSummary, META_LOD_PYRAMID_JSON, dataset_to_record_batch,
+        };
+
+        let n = 1_536usize;
+        let times: Vec<Time> = (0..n).map(|i| (i as f64 * 0.5) * nanosecond).collect();
+        let mut vout: Vec<Voltage> = (0..n)
+            .map(|i| {
+                let s = ((i as f64) * 0.037).sin();
+                (s * 1.234_567_890_123_456) * volt
+            })
+            .collect();
+
+        // Include exact zero, signed zero, tiny sub-microvolt, and large glitch spikes.
+        vout[0] = -0.0 * volt;
+        vout[511] = 1e-12 * volt;
+        vout[1_024] = -42.5 * volt;
+        vout[1_400] = 99.75 * volt;
+
+        let special_col = "v\"out\\ch\n1";
+        let mut ds = Dataset::new(times.clone()).unwrap();
+        ds.insert_samples(special_col, &vout).unwrap();
+
+        let mut binary_buf = Vec::new();
+        write_dataset_with_pyramids_parquet(&ds, "time", 4, &mut binary_buf).unwrap();
+
+        // Inspect raw footer metadata to confirm compact versioned binary-LE Base64 encoding.
+        let reader_builder =
+            ParquetRecordBatchReaderBuilder::try_new(Bytes::from(binary_buf.clone())).unwrap();
+        let raw_meta = reader_builder
+            .metadata()
+            .file_metadata()
+            .key_value_metadata()
+            .unwrap()
+            .iter()
+            .find(|kv| kv.key == META_LOD_PYRAMID_JSON)
+            .and_then(|kv| kv.value.as_deref())
+            .expect("missing embedded LOD metadata");
+
+        assert!(
+            raw_meta.starts_with("THLOD1:"),
+            "expected THLOD1: compact binary metadata prefix, got {}",
+            &raw_meta[..raw_meta.len().min(32)]
+        );
+
+        // Verify bit-for-bit bucket parity against WaveformPyramid::from_slices.
+        let (ds_back, pyramids) =
+            read_dataset_with_pyramids_parquet::<Time>(Bytes::from(binary_buf)).unwrap();
+        assert_eq!(ds_back, ds);
+
+        let axis_series = thaum_series::UnitSeries::from_samples(&times).unwrap();
+        let expected_pyr = WaveformPyramid::<f64, f64>::from_slices(
+            axis_series.values(),
+            ds.column(special_col).unwrap().values(),
+            4,
+        )
+        .unwrap();
+
+        let mut expected_buckets = Vec::new();
+
+        for level in 1..expected_pyr.level_count() {
+            for b in expected_pyr.level_buckets(level).unwrap() {
+                expected_buckets.push(LodBucketSummary {
+                    level,
+                    x_start: if b.x_start == 0.0 { 0.0 } else { b.x_start },
+                    y_first: if b.y_first == 0.0 { 0.0 } else { b.y_first },
+                    x_min: if b.x_min == 0.0 { 0.0 } else { b.x_min },
+                    y_min: if b.y_min == 0.0 { 0.0 } else { b.y_min },
+                    x_max: if b.x_max == 0.0 { 0.0 } else { b.x_max },
+                    y_max: if b.y_max == 0.0 { 0.0 } else { b.y_max },
+                    x_end: if b.x_end == 0.0 { 0.0 } else { b.x_end },
+                    y_last: if b.y_last == 0.0 { 0.0 } else { b.y_last },
+                });
+            }
+        }
+
+        let got_buckets = &pyramids[special_col];
+        assert_eq!(got_buckets.len(), expected_buckets.len());
+
+        for (got, exp) in got_buckets.iter().zip(&expected_buckets) {
+            assert_eq!(got.level, exp.level);
+            assert_eq!(got.x_start.to_bits(), exp.x_start.to_bits());
+            assert_eq!(got.y_first.to_bits(), exp.y_first.to_bits());
+            assert_eq!(got.x_min.to_bits(), exp.x_min.to_bits());
+            assert_eq!(got.y_min.to_bits(), exp.y_min.to_bits());
+            assert_eq!(got.x_max.to_bits(), exp.x_max.to_bits());
+            assert_eq!(got.y_max.to_bits(), exp.y_max.to_bits());
+            assert_eq!(got.x_end.to_bits(), exp.x_end.to_bits());
+            assert_eq!(got.y_last.to_bits(), exp.y_last.to_bits());
+        }
+
+        // Verify compact binary metadata is substantially smaller than equivalent legacy JSON.
+        let mut legacy_json = String::from(r#"{"fanout":4,"columns":{"v\"out\\ch\n1":["#);
+
+        for (idx, b) in expected_buckets.iter().enumerate() {
+            if idx > 0 {
+                legacy_json.push(',');
+            }
+
+            let _ = write!(
+                legacy_json,
+                "[{},{},{},{},{},{},{},{},{}]",
+                b.level,
+                b.x_start,
+                b.y_first,
+                b.x_min,
+                b.y_min,
+                b.x_max,
+                b.y_max,
+                b.x_end,
+                b.y_last
+            );
+        }
+
+        legacy_json.push_str("]}}");
+
+        assert!(
+            raw_meta.len() < legacy_json.len(),
+            "expected binary metadata ({} B) to be smaller than JSON ({} B)",
+            raw_meta.len(),
+            legacy_json.len()
+        );
+
+        // Verify legacy JSON backward-compatible decoding on read.
+        let batch = dataset_to_record_batch(&ds, "time").unwrap();
+        let props = WriterProperties::builder()
+            .set_key_value_metadata(Some(vec![KeyValue::new(
+                META_LOD_PYRAMID_JSON.to_owned(),
+                legacy_json,
+            )]))
+            .build();
+        let mut legacy_buf = Vec::new();
+        let mut writer =
+            ArrowWriter::try_new(&mut legacy_buf, batch.schema(), Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let (legacy_ds, legacy_pyramids) =
+            read_dataset_with_pyramids_parquet::<Time>(Bytes::from(legacy_buf)).unwrap();
+        assert_eq!(legacy_ds, ds);
+        assert_eq!(legacy_pyramids[special_col], expected_buckets);
+
+        // Verify 0-column dataset round-trips cleanly with compact binary metadata.
+        let empty_ds = Dataset::new(times).unwrap();
+        let mut empty_buf = Vec::new();
+        write_dataset_with_pyramids_parquet(&empty_ds, "time", 4, &mut empty_buf).unwrap();
+        let (empty_back, empty_pyrs) =
+            read_dataset_with_pyramids_parquet::<Time>(Bytes::from(empty_buf)).unwrap();
+        assert_eq!(empty_back, empty_ds);
+        assert!(empty_pyrs.is_empty());
+
+        // Verify malformed binary metadata fails cleanly with InvalidSchema (no panic / OOM).
+        for bad_payload in [
+            "THLOD1:!!!",
+            "THLOD1:AAAA",
+            "THLOD1:AQAAAAAAAAAAAAAA", // fanout = 1 (< 2)
+            "THLOD1:BAAAAAAAAAABAAAA", // truncated after col_count = 1
+        ] {
+            let bad_props = WriterProperties::builder()
+                .set_key_value_metadata(Some(vec![KeyValue::new(
+                    META_LOD_PYRAMID_JSON.to_owned(),
+                    bad_payload.to_owned(),
+                )]))
+                .build();
+            let mut bad_buf = Vec::new();
+            let mut w =
+                ArrowWriter::try_new(&mut bad_buf, batch.schema(), Some(bad_props)).unwrap();
+            w.write(&batch).unwrap();
+            w.close().unwrap();
+
+            let err = read_dataset_with_pyramids_parquet::<Time>(Bytes::from(bad_buf)).unwrap_err();
+            assert!(
+                matches!(err, ArrowSeriesError::InvalidSchema(_)),
+                "expected InvalidSchema for {bad_payload:?}, got {err:?}"
+            );
+        }
     }
 }

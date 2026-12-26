@@ -5,119 +5,258 @@
 //! validated tetrahedral [`Mesh`]es and [`SimplicialComplex`]es while preserving exact discrete
 //! de Rham complex commutativity (`C * G = 0`, `D * C = 0`, `K_curl * G = 0`, `K_div * C = 0`).
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
 use thaum::{Coordinate, Elementary};
 
 use crate::fem::basis::{
-    H1Order, NedelecOrder, TET_LOCAL_EDGES, TET_LOCAL_FACES, TetGeometry, TetQuadratureOrder,
-    h1_basis_gradients, h1_basis_values, h1_element_stiffness_and_mass,
-    nedelec_basis_values_and_curls, nedelec_element_curl_curl_and_mass,
-    raviart_thomas_basis_values_and_divs, raviart_thomas_element_div_and_mass, tet_quadrature_rule,
+    H1Order, NedelecOrder, TetGeometry, TetQuadratureOrder, h1_p1_element_mass,
+    h1_p1_element_stiffness_and_mass, h1_p2_basis_gradients, h1_p2_basis_values,
+    h1_p2_element_stiffness_and_mass, nedelec_first_basis_curls, nedelec_first_basis_values,
+    nedelec_first_element_curl_curl_and_mass, nedelec_first_element_mass,
+    nedelec_second_basis_values, nedelec_second_basis_values_and_curls,
+    nedelec_second_element_curl_curl_and_mass, raviart_thomas_basis_values_and_divs,
+    raviart_thomas_element_div_and_mass, raviart_thomas_element_mass, tet_quadrature_rule,
 };
 use crate::fem::sparse::{CooBuilder, SparseCsrMatrix};
-use crate::generate::orient3d_exact;
 use crate::mesh::{CellVertices, Mesh, MeshError, RegionId, dot3, point_si, sub3};
 use crate::operators::SimplicialComplex;
 
-/// Lookups mapping canonical edges `[u, v]` (`u < v`) and faces `[a, b, c]` (`a < b < c`) to
-/// their global indices in a [`SimplicialComplex`].
-struct ComplexIndexLookup {
-    edge_map: BTreeMap<[usize; 2], usize>,
-    face_map: BTreeMap<[usize; 3], usize>,
-}
+/// Symmetric lookup table mapping a pair of distinct local tet vertex indices `(u, v)` to the
+/// corresponding local edge slot in `TET_LOCAL_EDGES = [[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]]`.
+const LOCAL_EDGE_SLOT: [[usize; 4]; 4] = [
+    [usize::MAX, 0, 1, 2],
+    [0, usize::MAX, 3, 4],
+    [1, 3, usize::MAX, 5],
+    [2, 4, 5, usize::MAX],
+];
 
-impl ComplexIndexLookup {
-    fn from_complex<F>(complex: &SimplicialComplex<F>) -> Self {
-        let mut edge_map = BTreeMap::new();
-
-        for (idx, &e) in complex.edges().iter().enumerate() {
-            edge_map.insert(e, idx);
-        }
-
-        let mut face_map = BTreeMap::new();
-
-        for (idx, &f) in complex.faces().iter().enumerate() {
-            face_map.insert(f, idx);
-        }
-
-        Self { edge_map, face_map }
+#[inline]
+fn find_local_vertex(tv: [usize; 4], global_v: usize) -> Option<usize> {
+    if tv[0] == global_v {
+        Some(0)
+    } else if tv[1] == global_v {
+        Some(1)
+    } else if tv[2] == global_v {
+        Some(2)
+    } else if tv[3] == global_v {
+        Some(3)
+    } else {
+        None
     }
 }
 
-/// Extract per-tetrahedron local-to-global edge IDs, edge orientation signs, face IDs, sorted
-/// local face vertex permutations, and outward Raviart–Thomas face signs.
-struct TetTopologyInfo {
+/// Extract per-tetrahedron local-to-global edge IDs and orientation signs directly from
+/// [`SimplicialComplex`]'s `d2_incidence` and `d1_incidence` tables in `O(1)` without maps or
+/// heap allocations.
+#[inline]
+fn extract_tet_edges_only<F>(
+    complex: &SimplicialComplex<F>,
+    tv: [usize; 4],
+    cell_index: usize,
+) -> Result<([usize; 6], [f64; 6]), MeshError> {
+    let faces = complex.faces();
+    let d1 = complex.d1_incidence();
+    let d2_row = &complex.d2_incidence()[cell_index];
+
+    let mut edge_ids = [0_usize; 6];
+    let mut edge_signs = [1.0_f64; 6];
+    let mut seen_edges = 0_u8;
+
+    // Any 3 of a tetrahedron's 4 faces cover all 6 edges.
+    for &(face_id, _) in &d2_row[..3] {
+        let [fa, fb, fc] = faces[face_id];
+        let la = find_local_vertex(tv, fa).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lb = find_local_vertex(tv, fb).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lc = find_local_vertex(tv, fc).ok_or(MeshError::DegenerateCell { cell_index })?;
+
+        let d1_row = d1[face_id];
+        let face_edges = [
+            (lb, lc, d1_row[0].0),
+            (la, lc, d1_row[1].0),
+            (la, lb, d1_row[2].0),
+        ];
+
+        for (u, v, edge_id) in face_edges {
+            let slot = LOCAL_EDGE_SLOT[u][v];
+
+            if slot >= 6 {
+                return Err(MeshError::DegenerateCell { cell_index });
+            }
+
+            edge_ids[slot] = edge_id;
+            edge_signs[slot] = if u < v { 1.0 } else { -1.0 };
+            seen_edges |= 1_u8 << slot;
+        }
+    }
+
+    if seen_edges != 0b11_1111 {
+        return Err(MeshError::DegenerateCell { cell_index });
+    }
+
+    Ok((edge_ids, edge_signs))
+}
+
+/// Extract per-tetrahedron local-to-global face IDs and outward Raviart–Thomas orientation signs
+/// directly from [`SimplicialComplex::d2_incidence`] in `O(1)` without `orient3d_exact` calls or
+/// heap allocations.
+#[inline]
+fn extract_tet_faces_only<F>(
+    complex: &SimplicialComplex<F>,
+    tv: [usize; 4],
+    cell_index: usize,
+) -> Result<([usize; 4], [f64; 4]), MeshError> {
+    let faces = complex.faces();
+    let d2_row = &complex.d2_incidence()[cell_index];
+
+    let mut face_ids = [0_usize; 4];
+    let mut face_signs = [1.0_f64; 4];
+    let mut seen_faces = 0_u8;
+
+    for &(face_id, d2_sign) in d2_row {
+        let [fa, fb, fc] = faces[face_id];
+        let la = find_local_vertex(tv, fa).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lb = find_local_vertex(tv, fb).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lc = find_local_vertex(tv, fc).ok_or(MeshError::DegenerateCell { cell_index })?;
+
+        if la == lb || la == lc || lb == lc {
+            return Err(MeshError::DegenerateCell { cell_index });
+        }
+
+        let slot = 6 - la - lb - lc;
+
+        face_ids[slot] = face_id;
+        face_signs[slot] = f64::from(d2_sign);
+        seen_faces |= 1_u8 << slot;
+    }
+
+    if seen_faces != 0b1111 {
+        return Err(MeshError::DegenerateCell { cell_index });
+    }
+
+    Ok((face_ids, face_signs))
+}
+
+/// Per-tetrahedron edge and face topology required for 2nd-order `H(curl)` Nédélec elements.
+struct TetEdgesAndFaces {
     edge_ids: [usize; 6],
     edge_signs: [f64; 6],
     face_ids: [usize; 4],
     face_perms: [[usize; 3]; 4],
-    face_signs: [f64; 4],
 }
 
-fn extract_tet_topology<F>(
-    mesh: &Mesh<F>,
-    lookup: &ComplexIndexLookup,
+/// Extract edge IDs, edge signs, face IDs, and globally sorted local face vertex permutations
+/// directly from [`SimplicialComplex`]'s incidence tables in `O(1)` without heap allocations.
+#[inline]
+fn extract_tet_edges_and_faces<F>(
+    complex: &SimplicialComplex<F>,
     tv: [usize; 4],
     cell_index: usize,
-) -> Result<TetTopologyInfo, MeshError> {
-    let verts = mesh.vertices();
+) -> Result<TetEdgesAndFaces, MeshError> {
+    let faces = complex.faces();
+    let d1 = complex.d1_incidence();
+    let d2_row = &complex.d2_incidence()[cell_index];
+
     let mut edge_ids = [0_usize; 6];
     let mut edge_signs = [1.0_f64; 6];
-
-    for (slot, [li, lj]) in TET_LOCAL_EDGES.into_iter().enumerate() {
-        let gi = tv[li];
-        let gj = tv[lj];
-        let key = if gi < gj { [gi, gj] } else { [gj, gi] };
-
-        edge_ids[slot] = *lookup
-            .edge_map
-            .get(&key)
-            .ok_or(MeshError::DegenerateCell { cell_index })?;
-        edge_signs[slot] = if gi < gj { 1.0 } else { -1.0 };
-    }
-
     let mut face_ids = [0_usize; 4];
     let mut face_perms = [[0_usize; 3]; 4];
-    let mut face_signs = [1.0_f64; 4];
+    let mut seen_edges = 0_u8;
+    let mut seen_faces = 0_u8;
 
-    for (slot, [la, lb, lc]) in TET_LOCAL_FACES.into_iter().enumerate() {
-        let mut local_sorted = [la, lb, lc];
-        local_sorted.sort_unstable_by_key(|&l| tv[l]);
+    for (idx, &(face_id, _)) in d2_row.iter().enumerate() {
+        let [fa, fb, fc] = faces[face_id];
+        let la = find_local_vertex(tv, fa).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lb = find_local_vertex(tv, fb).ok_or(MeshError::DegenerateCell { cell_index })?;
+        let lc = find_local_vertex(tv, fc).ok_or(MeshError::DegenerateCell { cell_index })?;
 
-        let g_face = [
-            tv[local_sorted[0]],
-            tv[local_sorted[1]],
-            tv[local_sorted[2]],
-        ];
+        if la == lb || la == lc || lb == lc {
+            return Err(MeshError::DegenerateCell { cell_index });
+        }
 
-        face_ids[slot] = *lookup
-            .face_map
-            .get(&g_face)
-            .ok_or(MeshError::DegenerateCell { cell_index })?;
-        face_perms[slot] = local_sorted;
+        let slot = 6 - la - lb - lc;
 
-        // Canonical normal points outward from tet iff `orient3d(fa, fb, fc, opp) < 0`.
-        let opp_g = tv[slot];
-        let ori = orient3d_exact(
-            point_si(verts[g_face[0]]),
-            point_si(verts[g_face[1]]),
-            point_si(verts[g_face[2]]),
-            point_si(verts[opp_g]),
-        );
+        face_ids[slot] = face_id;
+        face_perms[slot] = [la, lb, lc];
+        seen_faces |= 1_u8 << slot;
 
-        face_signs[slot] = if ori < 0.0 { 1.0 } else { -1.0 };
+        if idx < 3 {
+            let d1_row = d1[face_id];
+            let face_edges = [
+                (lb, lc, d1_row[0].0),
+                (la, lc, d1_row[1].0),
+                (la, lb, d1_row[2].0),
+            ];
+
+            for (u, v, edge_id) in face_edges {
+                let e_slot = LOCAL_EDGE_SLOT[u][v];
+
+                if e_slot >= 6 {
+                    return Err(MeshError::DegenerateCell { cell_index });
+                }
+
+                edge_ids[e_slot] = edge_id;
+                edge_signs[e_slot] = if u < v { 1.0 } else { -1.0 };
+                seen_edges |= 1_u8 << e_slot;
+            }
+        }
     }
 
-    Ok(TetTopologyInfo {
+    if seen_faces != 0b1111 || seen_edges != 0b11_1111 {
+        return Err(MeshError::DegenerateCell { cell_index });
+    }
+
+    Ok(TetEdgesAndFaces {
         edge_ids,
         edge_signs,
         face_ids,
         face_perms,
-        face_signs,
     })
+}
+
+#[inline]
+fn h1_p2_local_dofs(tv: [usize; 4], edge_ids: [usize; 6], n_verts: usize) -> [usize; 10] {
+    [
+        tv[0],
+        tv[1],
+        tv[2],
+        tv[3],
+        n_verts + edge_ids[0],
+        n_verts + edge_ids[1],
+        n_verts + edge_ids[2],
+        n_verts + edge_ids[3],
+        n_verts + edge_ids[4],
+        n_verts + edge_ids[5],
+    ]
+}
+
+#[inline]
+fn nedelec_second_local_dofs(topo: &TetEdgesAndFaces, n_edges: usize) -> [usize; 20] {
+    let base_f = 2 * n_edges;
+
+    [
+        topo.edge_ids[0],
+        topo.edge_ids[1],
+        topo.edge_ids[2],
+        topo.edge_ids[3],
+        topo.edge_ids[4],
+        topo.edge_ids[5],
+        n_edges + topo.edge_ids[0],
+        n_edges + topo.edge_ids[1],
+        n_edges + topo.edge_ids[2],
+        n_edges + topo.edge_ids[3],
+        n_edges + topo.edge_ids[4],
+        n_edges + topo.edge_ids[5],
+        base_f + 2 * topo.face_ids[0],
+        base_f + 2 * topo.face_ids[0] + 1,
+        base_f + 2 * topo.face_ids[1],
+        base_f + 2 * topo.face_ids[1] + 1,
+        base_f + 2 * topo.face_ids[2],
+        base_f + 2 * topo.face_ids[2] + 1,
+        base_f + 2 * topo.face_ids[3],
+        base_f + 2 * topo.face_ids[3] + 1,
+    ]
 }
 
 fn validate_tet_mesh_matches_complex<F>(
@@ -153,37 +292,44 @@ fn validate_tet_mesh_matches_complex<F>(
 pub fn exterior_boundary_entities<F>(
     complex: &SimplicialComplex<F>,
 ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
-    let mut face_counts = vec![0_usize; complex.faces().len()];
+    let mut face_counts = vec![0_u8; complex.faces().len()];
 
     for row in complex.d2_incidence() {
         for &(face_idx, _) in row {
-            face_counts[face_idx] += 1;
+            face_counts[face_idx] = face_counts[face_idx].saturating_add(1);
         }
     }
 
     let mut bnd_faces = Vec::new();
-    let mut bnd_edge_set = BTreeSet::new();
-    let mut bnd_vert_set = BTreeSet::new();
+    let mut is_bnd_edge = vec![false; complex.edges().len()];
+    let mut is_bnd_vert = vec![false; complex.vertices().len()];
 
     for (face_idx, &count) in face_counts.iter().enumerate() {
         if count == 1 {
             bnd_faces.push(face_idx);
 
             for &(edge_idx, _) in &complex.d1_incidence()[face_idx] {
-                bnd_edge_set.insert(edge_idx);
+                is_bnd_edge[edge_idx] = true;
             }
 
             for &v in &complex.faces()[face_idx] {
-                bnd_vert_set.insert(v);
+                is_bnd_vert[v] = true;
             }
         }
     }
 
-    (
-        bnd_vert_set.into_iter().collect(),
-        bnd_edge_set.into_iter().collect(),
-        bnd_faces,
-    )
+    let bnd_verts = is_bnd_vert
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &b)| b.then_some(i))
+        .collect();
+    let bnd_edges = is_bnd_edge
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &b)| b.then_some(i))
+        .collect();
+
+    (bnd_verts, bnd_edges, bnd_faces)
 }
 
 /// Exterior boundary DOF indices for a global `H^1` space (`P1` or `P2`).
@@ -289,7 +435,6 @@ pub fn assemble_h1_stiffness_and_mass<F>(
 ) -> Result<(SparseCsrMatrix, SparseCsrMatrix), MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_verts = complex.vertices().len();
     let n_dofs = h1_dof_count(complex, order);
     let n_loc = match order {
@@ -301,55 +446,83 @@ pub fn assemble_h1_stiffness_and_mass<F>(
     let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * n_loc * n_loc);
     let verts = mesh.vertices();
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        H1Order::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let alpha = stiffness_weight(cell.region);
-        let beta = mass_weight(cell.region);
+                let alpha = stiffness_weight(cell.region);
+                let beta = mass_weight(cell.region);
 
-        if !alpha.is_finite() || !beta.is_finite() {
-            return Err(MeshError::NonFiniteCoordinate);
-        }
-
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let (mut loc_s, mut loc_m) = h1_element_stiffness_and_mass(&geom, order);
-
-        for v in &mut loc_s {
-            *v *= alpha;
-        }
-
-        for v in &mut loc_m {
-            *v *= beta;
-        }
-
-        let dofs: Vec<usize> = match order {
-            H1Order::First => tv.to_vec(),
-            H1Order::Second => {
-                let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-                let mut d = Vec::with_capacity(10);
-                d.extend_from_slice(&tv);
-
-                for e in topo.edge_ids {
-                    d.push(n_verts + e);
+                if !alpha.is_finite() || !beta.is_finite() {
+                    return Err(MeshError::NonFiniteCoordinate);
                 }
 
-                d
-            }
-        };
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (mut loc_s, mut loc_m) = h1_p1_element_stiffness_and_mass(&geom);
 
-        s_coo.add_local_matrix(&dofs, &loc_s);
-        m_coo.add_local_matrix(&dofs, &loc_m);
+                for v in &mut loc_s {
+                    *v *= alpha;
+                }
+
+                for v in &mut loc_m {
+                    *v *= beta;
+                }
+
+                s_coo.add_local_matrix(&tv, &loc_s);
+                m_coo.add_local_matrix(&tv, &loc_m);
+            }
+        }
+        H1Order::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
+
+                let alpha = stiffness_weight(cell.region);
+                let beta = mass_weight(cell.region);
+
+                if !alpha.is_finite() || !beta.is_finite() {
+                    return Err(MeshError::NonFiniteCoordinate);
+                }
+
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, _) = extract_tet_edges_only(complex, tv, cell_index)?;
+                let dofs = h1_p2_local_dofs(tv, edge_ids, n_verts);
+                let (mut loc_s, mut loc_m) = h1_p2_element_stiffness_and_mass(&geom);
+
+                for v in &mut loc_s {
+                    *v *= alpha;
+                }
+
+                for v in &mut loc_m {
+                    *v *= beta;
+                }
+
+                s_coo.add_local_matrix(&dofs, &loc_s);
+                m_coo.add_local_matrix(&dofs, &loc_m);
+            }
+        }
     }
 
     Ok((s_coo.build()?, m_coo.build()?))
@@ -371,57 +544,80 @@ pub fn assemble_h1_load<F>(
 ) -> Result<Vec<f64>, MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_verts = complex.vertices().len();
     let n_dofs = h1_dof_count(complex, order);
     let mut b = vec![0.0_f64; n_dofs];
     let qpts = tet_quadrature_rule(quad_order);
     let verts = mesh.vertices();
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        H1Order::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
 
-        let dofs: Vec<usize> = match order {
-            H1Order::First => tv.to_vec(),
-            H1Order::Second => {
-                let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-                let mut d = Vec::with_capacity(10);
-                d.extend_from_slice(&tv);
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let f_val = rhs(x, cell.region);
 
-                for e in topo.edge_ids {
-                    d.push(n_verts + e);
+                    if !f_val.is_finite() {
+                        return Err(MeshError::NonFiniteCoordinate);
+                    }
+
+                    let w = geom.volume * qp.weight * f_val;
+
+                    for loc_i in 0..4 {
+                        b[tv[loc_i]] += w * qp.bary[loc_i];
+                    }
                 }
-
-                d
             }
-        };
+        }
+        H1Order::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        for qp in qpts {
-            let x = geom.map_barycentric(qp.bary);
-            let f_val = rhs(x, cell.region);
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, _) = extract_tet_edges_only(complex, tv, cell_index)?;
+                let dofs = h1_p2_local_dofs(tv, edge_ids, n_verts);
 
-            if !f_val.is_finite() {
-                return Err(MeshError::NonFiniteCoordinate);
-            }
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let f_val = rhs(x, cell.region);
 
-            let w = geom.volume * qp.weight * f_val;
-            let phi = h1_basis_values(order, qp.bary);
+                    if !f_val.is_finite() {
+                        return Err(MeshError::NonFiniteCoordinate);
+                    }
 
-            for (loc_i, &g_i) in dofs.iter().enumerate() {
-                b[g_i] += w * phi[loc_i];
+                    let w = geom.volume * qp.weight * f_val;
+                    let phi = h1_p2_basis_values(qp.bary);
+
+                    for loc_i in 0..10 {
+                        b[dofs[loc_i]] += w * phi[loc_i];
+                    }
+                }
             }
         }
     }
@@ -456,7 +652,6 @@ pub fn h1_solution_errors<F>(
         });
     }
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_verts = complex.vertices().len();
     let qpts = tet_quadrature_rule(quad_order);
     let verts = mesh.vertices();
@@ -464,59 +659,93 @@ pub fn h1_solution_errors<F>(
     let mut l2_sq = 0.0_f64;
     let mut h1_sq = 0.0_f64;
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        H1Order::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
 
-        let loc_dofs: Vec<usize> = match order {
-            H1Order::First => tv.to_vec(),
-            H1Order::Second => {
-                let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-                let mut d = Vec::with_capacity(10);
-                d.extend_from_slice(&tv);
+                // Constant gradient across the P1 tetrahedron.
+                let mut gu_h = [0.0_f64; 3];
 
-                for e in topo.edge_ids {
-                    d.push(n_verts + e);
+                for i in 0..4 {
+                    let c = dofs[tv[i]];
+                    gu_h[0] += c * geom.grad_lambda[i][0];
+                    gu_h[1] += c * geom.grad_lambda[i][1];
+                    gu_h[2] += c * geom.grad_lambda[i][2];
                 }
 
-                d
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let u_h = dofs[tv[0]] * qp.bary[0]
+                        + dofs[tv[1]] * qp.bary[1]
+                        + dofs[tv[2]] * qp.bary[2]
+                        + dofs[tv[3]] * qp.bary[3];
+
+                    let du = u_h - exact_u(x);
+                    let dgu = sub3(gu_h, exact_grad_u(x));
+                    let w = geom.volume * qp.weight;
+
+                    l2_sq += w * du * du;
+                    h1_sq += w * dot3(dgu, dgu);
+                }
             }
-        };
+        }
+        H1Order::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        for qp in qpts {
-            let x = geom.map_barycentric(qp.bary);
-            let phi = h1_basis_values(order, qp.bary);
-            let gphi = h1_basis_gradients(&geom, order, qp.bary);
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, _) = extract_tet_edges_only(complex, tv, cell_index)?;
+                let loc_dofs = h1_p2_local_dofs(tv, edge_ids, n_verts);
 
-            let mut u_h = 0.0_f64;
-            let mut gu_h = [0.0_f64; 3];
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let phi = h1_p2_basis_values(qp.bary);
+                    let gphi = h1_p2_basis_gradients(&geom, qp.bary);
 
-            for (i, &gid) in loc_dofs.iter().enumerate() {
-                let c = dofs[gid];
-                u_h += c * phi[i];
-                gu_h[0] += c * gphi[i][0];
-                gu_h[1] += c * gphi[i][1];
-                gu_h[2] += c * gphi[i][2];
+                    let mut u_h = 0.0_f64;
+                    let mut gu_h = [0.0_f64; 3];
+
+                    for i in 0..10 {
+                        let c = dofs[loc_dofs[i]];
+                        u_h += c * phi[i];
+                        gu_h[0] += c * gphi[i][0];
+                        gu_h[1] += c * gphi[i][1];
+                        gu_h[2] += c * gphi[i][2];
+                    }
+
+                    let du = u_h - exact_u(x);
+                    let dgu = sub3(gu_h, exact_grad_u(x));
+                    let w = geom.volume * qp.weight;
+
+                    l2_sq += w * du * du;
+                    h1_sq += w * dot3(dgu, dgu);
+                }
             }
-
-            let du = u_h - exact_u(x);
-            let dgu = sub3(gu_h, exact_grad_u(x));
-            let w = geom.volume * qp.weight;
-
-            l2_sq += w * du * du;
-            h1_sq += w * dot3(dgu, dgu);
         }
     }
 
@@ -526,27 +755,6 @@ pub fn h1_solution_errors<F>(
 // ---------------------------------------------------------------------------
 // Global H(curl) Nédélec Assemblers & Error Norms
 // ---------------------------------------------------------------------------
-
-fn nedelec_local_dofs(topo: &TetTopologyInfo, n_edges: usize, order: NedelecOrder) -> Vec<usize> {
-    match order {
-        NedelecOrder::First => topo.edge_ids.to_vec(),
-        NedelecOrder::Second => {
-            let mut dofs = Vec::with_capacity(20);
-            dofs.extend_from_slice(&topo.edge_ids);
-
-            for e in topo.edge_ids {
-                dofs.push(n_edges + e);
-            }
-
-            for f in topo.face_ids {
-                dofs.push(2 * n_edges + 2 * f);
-                dofs.push(2 * n_edges + 2 * f + 1);
-            }
-
-            dofs
-        }
-    }
-}
 
 /// Assemble global `H(curl)` Nédélec (1st or 2nd order) curl-curl stiffness `K_curl` and mass
 /// `M_edge` matrices in CSR format:
@@ -567,7 +775,6 @@ pub fn assemble_nedelec_curl_curl_and_mass<F>(
 ) -> Result<(SparseCsrMatrix, SparseCsrMatrix), MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_edges = complex.edges().len();
     let n_dofs = nedelec_dof_count(complex, order);
     let n_loc = match order {
@@ -579,44 +786,89 @@ pub fn assemble_nedelec_curl_curl_and_mass<F>(
     let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * n_loc * n_loc);
     let verts = mesh.vertices();
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        NedelecOrder::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let alpha = curl_weight(cell.region);
-        let beta = mass_weight(cell.region);
+                let alpha = curl_weight(cell.region);
+                let beta = mass_weight(cell.region);
 
-        if !alpha.is_finite() || !beta.is_finite() {
-            return Err(MeshError::NonFiniteCoordinate);
+                if !alpha.is_finite() || !beta.is_finite() {
+                    return Err(MeshError::NonFiniteCoordinate);
+                }
+
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, edge_signs) = extract_tet_edges_only(complex, tv, cell_index)?;
+                let (mut loc_k, mut loc_m) =
+                    nedelec_first_element_curl_curl_and_mass(&geom, edge_signs);
+
+                for v in &mut loc_k {
+                    *v *= alpha;
+                }
+
+                for v in &mut loc_m {
+                    *v *= beta;
+                }
+
+                k_coo.add_local_matrix(&edge_ids, &loc_k);
+                m_coo.add_local_matrix(&edge_ids, &loc_m);
+            }
         }
+        NedelecOrder::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
+                let alpha = curl_weight(cell.region);
+                let beta = mass_weight(cell.region);
 
-        let (mut loc_k, mut loc_m) =
-            nedelec_element_curl_curl_and_mass(&geom, order, topo.edge_signs, topo.face_perms);
+                if !alpha.is_finite() || !beta.is_finite() {
+                    return Err(MeshError::NonFiniteCoordinate);
+                }
 
-        for v in &mut loc_k {
-            *v *= alpha;
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let topo = extract_tet_edges_and_faces(complex, tv, cell_index)?;
+                let (mut loc_k, mut loc_m) = nedelec_second_element_curl_curl_and_mass(
+                    &geom,
+                    topo.edge_signs,
+                    topo.face_perms,
+                );
+
+                for v in &mut loc_k {
+                    *v *= alpha;
+                }
+
+                for v in &mut loc_m {
+                    *v *= beta;
+                }
+
+                let dofs = nedelec_second_local_dofs(&topo, n_edges);
+                k_coo.add_local_matrix(&dofs, &loc_k);
+                m_coo.add_local_matrix(&dofs, &loc_m);
+            }
         }
-
-        for v in &mut loc_m {
-            *v *= beta;
-        }
-
-        let dofs = nedelec_local_dofs(&topo, n_edges, order);
-        k_coo.add_local_matrix(&dofs, &loc_k);
-        m_coo.add_local_matrix(&dofs, &loc_m);
     }
 
     Ok((k_coo.build()?, m_coo.build()?))
@@ -637,50 +889,87 @@ pub fn assemble_nedelec_load<F>(
 ) -> Result<Vec<f64>, MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_edges = complex.edges().len();
     let n_dofs = nedelec_dof_count(complex, order);
     let mut b = vec![0.0_f64; n_dofs];
     let qpts = tet_quadrature_rule(quad_order);
     let verts = mesh.vertices();
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        NedelecOrder::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-        let dofs = nedelec_local_dofs(&topo, n_edges, order);
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, edge_signs) = extract_tet_edges_only(complex, tv, cell_index)?;
 
-        for qp in qpts {
-            let x = geom.map_barycentric(qp.bary);
-            let f_val = rhs(x, cell.region);
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let f_val = rhs(x, cell.region);
 
-            if !f_val.iter().all(|v| v.is_finite()) {
-                return Err(MeshError::NonFiniteCoordinate);
+                    if !f_val.iter().all(|v| v.is_finite()) {
+                        return Err(MeshError::NonFiniteCoordinate);
+                    }
+
+                    let vals = nedelec_first_basis_values(&geom, edge_signs, qp.bary);
+                    let w = geom.volume * qp.weight;
+
+                    for loc_i in 0..6 {
+                        b[edge_ids[loc_i]] += w * dot3(f_val, vals[loc_i]);
+                    }
+                }
             }
+        }
+        NedelecOrder::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-            let (vals, _) = nedelec_basis_values_and_curls(
-                &geom,
-                order,
-                topo.edge_signs,
-                topo.face_perms,
-                qp.bary,
-            );
-            let w = geom.volume * qp.weight;
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let topo = extract_tet_edges_and_faces(complex, tv, cell_index)?;
+                let dofs = nedelec_second_local_dofs(&topo, n_edges);
 
-            for (loc_i, &g_i) in dofs.iter().enumerate() {
-                b[g_i] += w * dot3(f_val, vals[loc_i]);
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let f_val = rhs(x, cell.region);
+
+                    if !f_val.iter().all(|v| v.is_finite()) {
+                        return Err(MeshError::NonFiniteCoordinate);
+                    }
+
+                    let vals = nedelec_second_basis_values(
+                        &geom,
+                        topo.edge_signs,
+                        topo.face_perms,
+                        qp.bary,
+                    );
+                    let w = geom.volume * qp.weight;
+
+                    for loc_i in 0..20 {
+                        b[dofs[loc_i]] += w * dot3(f_val, vals[loc_i]);
+                    }
+                }
             }
         }
     }
@@ -715,7 +1004,6 @@ pub fn nedelec_solution_errors<F>(
         });
     }
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_edges = complex.edges().len();
     let qpts = tet_quadrature_rule(quad_order);
     let verts = mesh.vertices();
@@ -723,53 +1011,106 @@ pub fn nedelec_solution_errors<F>(
     let mut l2_sq = 0.0_f64;
     let mut curl_sq = 0.0_f64;
 
-    for (cell_index, cell) in mesh.cells().iter().enumerate() {
-        let CellVertices::Tetrahedron(tv) = cell.vertices else {
-            return Err(MeshError::UnsupportedCellKind {
-                expected: "Tetrahedron",
-                actual: cell.kind(),
-            });
-        };
+    match order {
+        NedelecOrder::First => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-        let coords = [
-            point_si(verts[tv[0]]),
-            point_si(verts[tv[1]]),
-            point_si(verts[tv[2]]),
-            point_si(verts[tv[3]]),
-        ];
-        let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-        let loc_dofs = nedelec_local_dofs(&topo, n_edges, order);
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let (edge_ids, edge_signs) = extract_tet_edges_only(complex, tv, cell_index)?;
+                let curls = nedelec_first_basis_curls(&geom, edge_signs);
 
-        for qp in qpts {
-            let x = geom.map_barycentric(qp.bary);
-            let (vals, curls) = nedelec_basis_values_and_curls(
-                &geom,
-                order,
-                topo.edge_signs,
-                topo.face_perms,
-                qp.bary,
-            );
+                // Constant curl across a 1st-order Nedelec tetrahedron.
+                let mut ce_h = [0.0_f64; 3];
 
-            let mut e_h = [0.0_f64; 3];
-            let mut ce_h = [0.0_f64; 3];
+                for i in 0..6 {
+                    let c = dofs[edge_ids[i]];
+                    ce_h[0] += c * curls[i][0];
+                    ce_h[1] += c * curls[i][1];
+                    ce_h[2] += c * curls[i][2];
+                }
 
-            for (i, &gid) in loc_dofs.iter().enumerate() {
-                let c = dofs[gid];
-                e_h[0] += c * vals[i][0];
-                e_h[1] += c * vals[i][1];
-                e_h[2] += c * vals[i][2];
-                ce_h[0] += c * curls[i][0];
-                ce_h[1] += c * curls[i][1];
-                ce_h[2] += c * curls[i][2];
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let vals = nedelec_first_basis_values(&geom, edge_signs, qp.bary);
+                    let mut e_h = [0.0_f64; 3];
+
+                    for i in 0..6 {
+                        let c = dofs[edge_ids[i]];
+                        e_h[0] += c * vals[i][0];
+                        e_h[1] += c * vals[i][1];
+                        e_h[2] += c * vals[i][2];
+                    }
+
+                    let de = sub3(e_h, exact_e(x));
+                    let dce = sub3(ce_h, exact_curl_e(x));
+                    let w = geom.volume * qp.weight;
+
+                    l2_sq += w * dot3(de, de);
+                    curl_sq += w * dot3(dce, dce);
+                }
             }
+        }
+        NedelecOrder::Second => {
+            for (cell_index, cell) in mesh.cells().iter().enumerate() {
+                let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                    return Err(MeshError::UnsupportedCellKind {
+                        expected: "Tetrahedron",
+                        actual: cell.kind(),
+                    });
+                };
 
-            let de = sub3(e_h, exact_e(x));
-            let dce = sub3(ce_h, exact_curl_e(x));
-            let w = geom.volume * qp.weight;
+                let coords = [
+                    point_si(verts[tv[0]]),
+                    point_si(verts[tv[1]]),
+                    point_si(verts[tv[2]]),
+                    point_si(verts[tv[3]]),
+                ];
+                let geom = TetGeometry::from_vertices(coords, cell_index)?;
+                let topo = extract_tet_edges_and_faces(complex, tv, cell_index)?;
+                let loc_dofs = nedelec_second_local_dofs(&topo, n_edges);
 
-            l2_sq += w * dot3(de, de);
-            curl_sq += w * dot3(dce, dce);
+                for qp in qpts {
+                    let x = geom.map_barycentric(qp.bary);
+                    let (vals, curls) = nedelec_second_basis_values_and_curls(
+                        &geom,
+                        topo.edge_signs,
+                        topo.face_perms,
+                        qp.bary,
+                    );
+
+                    let mut e_h = [0.0_f64; 3];
+                    let mut ce_h = [0.0_f64; 3];
+
+                    for i in 0..20 {
+                        let c = dofs[loc_dofs[i]];
+                        e_h[0] += c * vals[i][0];
+                        e_h[1] += c * vals[i][1];
+                        e_h[2] += c * vals[i][2];
+                        ce_h[0] += c * curls[i][0];
+                        ce_h[1] += c * curls[i][1];
+                        ce_h[2] += c * curls[i][2];
+                    }
+
+                    let de = sub3(e_h, exact_e(x));
+                    let dce = sub3(ce_h, exact_curl_e(x));
+                    let w = geom.volume * qp.weight;
+
+                    l2_sq += w * dot3(de, de);
+                    curl_sq += w * dot3(dce, dce);
+                }
+            }
         }
     }
 
@@ -798,7 +1139,6 @@ pub fn assemble_raviart_thomas_div_and_mass<F>(
 ) -> Result<(SparseCsrMatrix, SparseCsrMatrix), MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_dofs = raviart_thomas_dof_count(complex);
     let mut k_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * 16);
     let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * 16);
@@ -826,8 +1166,8 @@ pub fn assemble_raviart_thomas_div_and_mass<F>(
             point_si(verts[tv[3]]),
         ];
         let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
-        let (mut loc_k, mut loc_m) = raviart_thomas_element_div_and_mass(&geom, topo.face_signs);
+        let (face_ids, face_signs) = extract_tet_faces_only(complex, tv, cell_index)?;
+        let (mut loc_k, mut loc_m) = raviart_thomas_element_div_and_mass(&geom, face_signs);
 
         for v in &mut loc_k {
             *v *= alpha;
@@ -837,8 +1177,8 @@ pub fn assemble_raviart_thomas_div_and_mass<F>(
             *v *= beta;
         }
 
-        k_coo.add_local_matrix(&topo.face_ids, &loc_k);
-        m_coo.add_local_matrix(&topo.face_ids, &loc_m);
+        k_coo.add_local_matrix(&face_ids, &loc_k);
+        m_coo.add_local_matrix(&face_ids, &loc_m);
     }
 
     Ok((k_coo.build()?, m_coo.build()?))
@@ -858,7 +1198,6 @@ pub fn assemble_raviart_thomas_load<F>(
 ) -> Result<Vec<f64>, MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let n_dofs = raviart_thomas_dof_count(complex);
     let mut b = vec![0.0_f64; n_dofs];
     let qpts = tet_quadrature_rule(quad_order);
@@ -879,7 +1218,7 @@ pub fn assemble_raviart_thomas_load<F>(
             point_si(verts[tv[3]]),
         ];
         let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
+        let (face_ids, face_signs) = extract_tet_faces_only(complex, tv, cell_index)?;
 
         for qp in qpts {
             let x = geom.map_barycentric(qp.bary);
@@ -889,11 +1228,11 @@ pub fn assemble_raviart_thomas_load<F>(
                 return Err(MeshError::NonFiniteCoordinate);
             }
 
-            let (vals, _) = raviart_thomas_basis_values_and_divs(&geom, topo.face_signs, qp.bary);
+            let (vals, _) = raviart_thomas_basis_values_and_divs(&geom, face_signs, qp.bary);
             let w = geom.volume * qp.weight;
 
-            for (loc_i, &g_i) in topo.face_ids.iter().enumerate() {
-                b[g_i] += w * dot3(f_val, vals[loc_i]);
+            for loc_i in 0..4 {
+                b[face_ids[loc_i]] += w * dot3(f_val, vals[loc_i]);
             }
         }
     }
@@ -927,7 +1266,6 @@ pub fn raviart_thomas_solution_errors<F>(
         });
     }
 
-    let lookup = ComplexIndexLookup::from_complex(complex);
     let qpts = tet_quadrature_rule(quad_order);
     let verts = mesh.vertices();
 
@@ -949,22 +1287,27 @@ pub fn raviart_thomas_solution_errors<F>(
             point_si(verts[tv[3]]),
         ];
         let geom = TetGeometry::from_vertices(coords, cell_index)?;
-        let topo = extract_tet_topology(mesh, &lookup, tv, cell_index)?;
+        let (face_ids, face_signs) = extract_tet_faces_only(complex, tv, cell_index)?;
+
+        // Constant divergence across an RT_0 tetrahedron.
+        let inv_vol = 1.0 / geom.volume;
+        let div_h = (dofs[face_ids[0]] * face_signs[0]
+            + dofs[face_ids[1]] * face_signs[1]
+            + dofs[face_ids[2]] * face_signs[2]
+            + dofs[face_ids[3]] * face_signs[3])
+            * inv_vol;
 
         for qp in qpts {
             let x = geom.map_barycentric(qp.bary);
-            let (vals, divs) =
-                raviart_thomas_basis_values_and_divs(&geom, topo.face_signs, qp.bary);
+            let (vals, _) = raviart_thomas_basis_values_and_divs(&geom, face_signs, qp.bary);
 
             let mut u_h = [0.0_f64; 3];
-            let mut div_h = 0.0_f64;
 
-            for (i, &gid) in topo.face_ids.iter().enumerate() {
-                let c = dofs[gid];
+            for i in 0..4 {
+                let c = dofs[face_ids[i]];
                 u_h[0] += c * vals[i][0];
                 u_h[1] += c * vals[i][1];
                 u_h[2] += c * vals[i][2];
-                div_h += c * divs[i];
             }
 
             let du = sub3(u_h, exact_u(x));
@@ -977,6 +1320,105 @@ pub fn raviart_thomas_solution_errors<F>(
     }
 
     Ok((Elementary::sqrt(l2_sq), Elementary::sqrt(div_sq)))
+}
+
+// ---------------------------------------------------------------------------
+// Mass-Only Assemblers for DEC Hodge Stars
+// ---------------------------------------------------------------------------
+
+fn assemble_h1_p1_mass_only<F>(
+    mesh: &Mesh<F>,
+    complex: &SimplicialComplex<F>,
+) -> Result<SparseCsrMatrix, MeshError> {
+    let n_dofs = complex.vertices().len();
+    let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * 16);
+    let verts = mesh.vertices();
+
+    for (cell_index, cell) in mesh.cells().iter().enumerate() {
+        let CellVertices::Tetrahedron(tv) = cell.vertices else {
+            return Err(MeshError::UnsupportedCellKind {
+                expected: "Tetrahedron",
+                actual: cell.kind(),
+            });
+        };
+
+        let coords = [
+            point_si(verts[tv[0]]),
+            point_si(verts[tv[1]]),
+            point_si(verts[tv[2]]),
+            point_si(verts[tv[3]]),
+        ];
+        let geom = TetGeometry::from_vertices(coords, cell_index)?;
+        let loc_m = h1_p1_element_mass(&geom);
+
+        m_coo.add_local_matrix(&tv, &loc_m);
+    }
+
+    m_coo.build()
+}
+
+fn assemble_nedelec_first_mass_only<F>(
+    mesh: &Mesh<F>,
+    complex: &SimplicialComplex<F>,
+) -> Result<SparseCsrMatrix, MeshError> {
+    let n_dofs = complex.edges().len();
+    let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * 36);
+    let verts = mesh.vertices();
+
+    for (cell_index, cell) in mesh.cells().iter().enumerate() {
+        let CellVertices::Tetrahedron(tv) = cell.vertices else {
+            return Err(MeshError::UnsupportedCellKind {
+                expected: "Tetrahedron",
+                actual: cell.kind(),
+            });
+        };
+
+        let coords = [
+            point_si(verts[tv[0]]),
+            point_si(verts[tv[1]]),
+            point_si(verts[tv[2]]),
+            point_si(verts[tv[3]]),
+        ];
+        let geom = TetGeometry::from_vertices(coords, cell_index)?;
+        let (edge_ids, edge_signs) = extract_tet_edges_only(complex, tv, cell_index)?;
+        let loc_m = nedelec_first_element_mass(&geom, edge_signs);
+
+        m_coo.add_local_matrix(&edge_ids, &loc_m);
+    }
+
+    m_coo.build()
+}
+
+fn assemble_raviart_thomas_mass_only<F>(
+    mesh: &Mesh<F>,
+    complex: &SimplicialComplex<F>,
+) -> Result<SparseCsrMatrix, MeshError> {
+    let n_dofs = complex.faces().len();
+    let mut m_coo = CooBuilder::with_capacity(n_dofs, n_dofs, mesh.cell_count() * 16);
+    let verts = mesh.vertices();
+
+    for (cell_index, cell) in mesh.cells().iter().enumerate() {
+        let CellVertices::Tetrahedron(tv) = cell.vertices else {
+            return Err(MeshError::UnsupportedCellKind {
+                expected: "Tetrahedron",
+                actual: cell.kind(),
+            });
+        };
+
+        let coords = [
+            point_si(verts[tv[0]]),
+            point_si(verts[tv[1]]),
+            point_si(verts[tv[2]]),
+            point_si(verts[tv[3]]),
+        ];
+        let geom = TetGeometry::from_vertices(coords, cell_index)?;
+        let (face_ids, face_signs) = extract_tet_faces_only(complex, tv, cell_index)?;
+        let loc_m = raviart_thomas_element_mass(&geom, face_signs);
+
+        m_coo.add_local_matrix(&face_ids, &loc_m);
+    }
+
+    m_coo.build()
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,12 +1460,9 @@ pub fn assemble_dec_hodge_stars<F>(
 ) -> Result<DecHodgeStars, MeshError> {
     validate_tet_mesh_matches_complex(mesh, complex)?;
 
-    let (_, star0_galerkin) =
-        assemble_h1_stiffness_and_mass(mesh, complex, H1Order::First, |_| 0.0, |_| 1.0)?;
-    let (_, star1_galerkin) =
-        assemble_nedelec_curl_curl_and_mass(mesh, complex, NedelecOrder::First, |_| 0.0, |_| 1.0)?;
-    let (_, star2_galerkin) =
-        assemble_raviart_thomas_div_and_mass(mesh, complex, |_| 0.0, |_| 1.0)?;
+    let star0_galerkin = assemble_h1_p1_mass_only(mesh, complex)?;
+    let star1_galerkin = assemble_nedelec_first_mass_only(mesh, complex)?;
+    let star2_galerkin = assemble_raviart_thomas_mass_only(mesh, complex)?;
 
     // Row-sum mass-lumped positive-definite ★₀ (equals exact barycentric dual volume Σ V_K / 4).
     let mut star0_lumped = vec![0.0_f64; complex.vertices().len()];

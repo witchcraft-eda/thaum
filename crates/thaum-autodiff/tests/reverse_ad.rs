@@ -1,5 +1,68 @@
 //! Integration tests for reverse ad.
 
+#[cfg(feature = "std")]
+mod alloc_counter {
+    use core::alloc::{GlobalAlloc, Layout};
+    use core::cell::Cell;
+    use std::alloc::System;
+
+    thread_local! {
+        static COUNTING: Cell<bool> = const { Cell::new(false) };
+        static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountingAlloc;
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            COUNTING.with(|active| {
+                if active.get() {
+                    ALLOCS.with(|n| n.set(n.get() + 1));
+                }
+            });
+
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            COUNTING.with(|active| {
+                if active.get() {
+                    ALLOCS.with(|n| n.set(n.get() + 1));
+                }
+            });
+
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            COUNTING.with(|active| {
+                if active.get() {
+                    ALLOCS.with(|n| n.set(n.get() + 1));
+                }
+            });
+
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    pub fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
+        ALLOCS.with(|n| n.set(0));
+        COUNTING.with(|active| active.set(true));
+        let result = f();
+        COUNTING.with(|active| active.set(false));
+        let count = ALLOCS.with(Cell::get);
+
+        (result, count)
+    }
+}
+
 use thaum::f64::*;
 #[cfg(feature = "alloc")]
 use thaum::{QuantityFamily, QuantitySpace, quantity_space};
@@ -904,4 +967,103 @@ fn error_paths_nonfinite_empty_mismatch_and_fallible_try() {
         Err(LinearizationError::Model("dyn_fail"))
     );
     assert_eq!(grad_buf, sentinel);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn warm_reverse_workspace_gradient_dynamic_into_performs_zero_heap_allocations() {
+    for &n in &[16_usize, 200, 1_000] {
+        let mut ws = ReverseWorkspace::<f64>::with_capacity(n * 8);
+        let voltages: Vec<Voltage> = (0..n).map(|i| (0.5 + 0.001 * (i as f64)) * volt).collect();
+        let mut grad = vec![0.0_f64; n];
+        let g_c = 0.05 * siemens;
+
+        // Warm-up call populates any initial adjoint buffer length.
+        let p_warm: Power = ws
+            .gradient_dynamic_into(
+                &voltages,
+                |tape, vs| {
+                    let gc = tape.constant(g_c);
+                    let mut total = tape.constant(0.0 * watt);
+
+                    for v in &vs {
+                        total += (v * v) * gc;
+                    }
+
+                    total
+                },
+                &mut grad,
+            )
+            .unwrap();
+
+        // Subsequent warm calls must perform strictly 0 heap allocations.
+        let (p_hot, allocs_hot) = alloc_counter::count_allocs(|| {
+            ws.gradient_dynamic_into(
+                &voltages,
+                |tape, vs| {
+                    let gc = tape.constant(g_c);
+                    let mut total = tape.constant(0.0 * watt);
+
+                    for v in &vs {
+                        total += (v * v) * gc;
+                    }
+
+                    total
+                },
+                &mut grad,
+            )
+            .unwrap()
+        });
+
+        assert_eq!(
+            allocs_hot, 0,
+            "expected 0 heap allocations in warm gradient_dynamic_into (n={n}), observed {allocs_hot}"
+        );
+        assert_close_f64(
+            p_hot.in_unit(watt),
+            p_warm.in_unit(watt),
+            1e-14,
+            "zero-alloc primal match",
+        );
+
+        for (i, &v) in voltages.iter().enumerate() {
+            assert_close_f64(
+                grad[i],
+                2.0 * g_c.in_unit(siemens) * v.in_unit(volt),
+                1e-13,
+                &format!("zero-alloc grad[{i}] (n={n})"),
+            );
+        }
+
+        // Fallible try_gradient_dynamic_into must also perform strictly 0 heap allocations.
+        let (p_try, allocs_try) = alloc_counter::count_allocs(|| {
+            ws.try_gradient_dynamic_into::<Voltage, Power, core::convert::Infallible>(
+                &voltages,
+                |tape, vs| {
+                    let gc = tape.constant(g_c);
+                    let mut total = tape.constant(0.0 * watt);
+
+                    for i in 0..vs.len() {
+                        let vi = vs.at(i);
+                        total += (vi * vi) * gc;
+                    }
+
+                    Ok(total)
+                },
+                &mut grad,
+            )
+            .unwrap()
+        });
+
+        assert_eq!(
+            allocs_try, 0,
+            "expected 0 heap allocations in warm try_gradient_dynamic_into (n={n}), observed {allocs_try}"
+        );
+        assert_close_f64(
+            p_try.in_unit(watt),
+            p_warm.in_unit(watt),
+            1e-14,
+            "zero-alloc try primal match",
+        );
+    }
 }

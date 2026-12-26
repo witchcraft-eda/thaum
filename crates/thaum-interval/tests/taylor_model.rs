@@ -583,3 +583,536 @@ fn taylor_model_error_paths_and_domain_mismatch_fallback() {
     assert!(m_cubed.enclosure().contains(125.0));
     assert!(m_scaled.enclosure().contains(10.0));
 }
+
+#[test]
+fn multivariate_square_strictly_tighter_than_mul_and_sound() {
+    let unit_dom = Enclosure::from_bounds(-1.0_f64, 1.0_f64).unwrap();
+    let t0 = MultiTaylorModel::<f64, 3>::variable(0, unit_dom).unwrap();
+    let t1 = MultiTaylorModel::<f64, 3>::variable(1, unit_dom).unwrap();
+    let t2 = MultiTaylorModel::<f64, 3>::variable(2, unit_dom).unwrap();
+
+    // Pure quadratic with opposing diagonal terms and coupling:
+    // Q(t)^2 >= 0 everywhere, whereas generic Q * Q sweeps negative cross-terms.
+    let q = t0.square() - t1.square() + t0 * t1 + t1 * t2;
+    let via_square = q.square();
+    let via_mul = q * q;
+
+    let sq_enc = via_square.enclosure();
+    let mul_enc = via_mul.enclosure();
+
+    assert!(
+        sq_enc.width().unwrap() < mul_enc.width().unwrap(),
+        "expected square strictly tighter than mul: sq={sq_enc:?} vs mul={mul_enc:?}"
+    );
+    assert!(
+        via_square.remainder_interval().lower().unwrap()
+            > via_mul.remainder_interval().lower().unwrap(),
+        "expected degree-4 square remainder lower bound strictly tighter"
+    );
+
+    // Exhaustive grid containment check over [-1, 1]^3.
+    for i in -4..=4_i32 {
+        let a = f64::from(i) / 4.0;
+        let ta = Interval::point(a).unwrap();
+
+        for j in -4..=4_i32 {
+            let b = f64::from(j) / 4.0;
+            let tb = Interval::point(b).unwrap();
+
+            for k in -4..=4_i32 {
+                let c = f64::from(k) / 4.0;
+                let tc = Interval::point(c).unwrap();
+                let q_val = a * a - b * b + a * b + b * c;
+                let exact = q_val * q_val;
+
+                assert!(sq_enc.contains(exact), "square missed ({a}, {b}, {c})");
+                assert!(
+                    via_square.eval_normalized(&[ta, tb, tc]).contains(exact),
+                    "square eval_normalized missed ({a}, {b}, {c})"
+                );
+            }
+        }
+    }
+
+    // Also verify non-zero remainder tightening from recip().square() vs recip() * recip().
+    let r = MultiTaylorModel::<f64, 2>::variable(0, Enclosure::from_bounds(9.0, 11.0).unwrap())
+        .unwrap()
+        + MultiTaylorModel::<f64, 2>::variable(1, Enclosure::from_bounds(9.0, 11.0).unwrap())
+            .unwrap();
+    let inv = r.recip().unwrap();
+    let inv_sq = inv.square();
+    let inv_mul = inv * inv;
+
+    assert!(inv_sq.enclosure().width().unwrap() <= inv_mul.enclosure().width().unwrap());
+
+    for &x0 in &[9.0_f64, 10.0, 11.0] {
+        for &x1 in &[9.0_f64, 10.0, 11.0] {
+            let exact = 1.0 / ((x0 + x1) * (x0 + x1));
+            assert!(inv_sq.enclosure().contains(exact));
+        }
+    }
+}
+
+#[test]
+fn multivariate_monotonicity_reduction_tightness_and_non_monotone_subdivision() {
+    let unit_dom = Enclosure::from_bounds(-1.0_f64, 1.0_f64).unwrap();
+
+    // 1. Strongly monotone coupled 3-axis quadratic:
+    //    p(t) = 10 t0 - 8 t1 + 6 t2 + 0.5 t0 t1 - 0.4 t1 t2 + 0.3 t0 t2 + 0.2 t0^2 - 0.1 t1^2.
+    //    Exact min at (-1, +1, -1) = -23.7, exact max at (+1, -1, +1) = +24.3, exact width = 48.0.
+    let t0 = MultiTaylorModel::<f64, 3>::variable(0, unit_dom).unwrap();
+    let t1 = MultiTaylorModel::<f64, 3>::variable(1, unit_dom).unwrap();
+    let t2 = MultiTaylorModel::<f64, 3>::variable(2, unit_dom).unwrap();
+
+    let c10 = MultiTaylorModel::<f64, 3>::constant(10.0).unwrap();
+    let c8 = MultiTaylorModel::<f64, 3>::constant(8.0).unwrap();
+    let c6 = MultiTaylorModel::<f64, 3>::constant(6.0).unwrap();
+    let c05 = MultiTaylorModel::<f64, 3>::constant(0.5).unwrap();
+    let c04 = MultiTaylorModel::<f64, 3>::constant(0.4).unwrap();
+    let c03 = MultiTaylorModel::<f64, 3>::constant(0.3).unwrap();
+    let c02 = MultiTaylorModel::<f64, 3>::constant(0.2).unwrap();
+    let c01 = MultiTaylorModel::<f64, 3>::constant(0.1).unwrap();
+
+    let p = c10 * t0 - c8 * t1 + c6 * t2 + c05 * (t0 * t1) - c04 * (t1 * t2)
+        + c03 * (t0 * t2)
+        + c02 * t0.square()
+        - c01 * t1.square();
+    let enc = p.enclosure();
+
+    assert!(enc.contains(-23.7));
+    assert!(enc.contains(24.3));
+    assert!(
+        (enc.width().unwrap() - 48.0).abs() < 1e-11,
+        "monotonicity reduction should eliminate cross-term wrapping; got width {}",
+        enc.width().unwrap()
+    );
+
+    // 2. Secondary monotonicity unlocked after folding axis 0:
+    //    q(t0, t1) = 10 t0 + 0.5 t1 + t0 t1.
+    //    On [-1, 1]^2, dq/dt1 = 0.5 + t0 straddles zero, but once t0 is pinned to -1 or +1,
+    //    q becomes monotone in t1 on both faces (exact range [-10.5, 11.5], width = 22.0).
+    let u0 = MultiTaylorModel::<f64, 2>::variable(0, unit_dom).unwrap();
+    let u1 = MultiTaylorModel::<f64, 2>::variable(1, unit_dom).unwrap();
+    let q2 = MultiTaylorModel::<f64, 2>::constant(10.0).unwrap() * u0
+        + MultiTaylorModel::<f64, 2>::constant(0.5).unwrap() * u1
+        + u0 * u1;
+    let q2_enc = q2.enclosure();
+
+    assert!(q2_enc.contains(-10.5));
+    assert!(q2_enc.contains(11.5));
+    assert!(
+        (q2_enc.width().unwrap() - 22.0).abs() < 1e-11,
+        "expected exact width 22.0, got {}",
+        q2_enc.width().unwrap()
+    );
+
+    // 3. Two coupled non-monotone axes embedded in V = 16 with 14 monotone axes:
+    //    enclosure_subdivided(4) pins the 14 monotone axes and subdivides only the
+    //    2 non-monotone axes (4^2 = 16 cells instead of failing 4^16 > 4096).
+    let vars: [MultiTaylorModel<f64, 16>; 16] =
+        core::array::from_fn(|i| MultiTaylorModel::<f64, 16>::variable(i, unit_dom).unwrap());
+    let c08 = MultiTaylorModel::<f64, 16>::constant(0.8).unwrap();
+    let c5 = MultiTaylorModel::<f64, 16>::constant(5.0).unwrap();
+    let c005 = MultiTaylorModel::<f64, 16>::constant(0.05).unwrap();
+
+    let mut m16 = vars[0].square() - vars[1].square() + c08 * (vars[0] * vars[1]);
+
+    for i in 2..16 {
+        let sign = if i % 2 == 0 { c5 } else { -c5 };
+        m16 = m16 + sign * vars[i] + c005 * (vars[i] * vars[i - 2]);
+    }
+
+    let enc16 = m16.enclosure();
+    let sub16 = m16.enclosure_subdivided(4);
+
+    assert!(
+        sub16.width().unwrap() < enc16.width().unwrap(),
+        "expected non-monotone-only subdivision to strictly tighten V=16 model: sub={} vs base={}",
+        sub16.width().unwrap(),
+        enc16.width().unwrap()
+    );
+
+    // Verify containment across deterministic samples + corners.
+    let eval_exact = |x: &[f64; 16]| -> f64 {
+        let mut acc = x[0] * x[0] - x[1] * x[1] + 0.8 * x[0] * x[1];
+
+        for i in 2..16 {
+            let s = if i % 2 == 0 { 5.0 } else { -5.0 };
+            acc += s * x[i] + 0.05 * x[i] * x[i - 2];
+        }
+
+        acc
+    };
+
+    let mut rng = 0x5EED_CAFE_1234_5678_u64;
+    let mut next_u = || -> f64 {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let bits = (rng >> 11) as f64 / ((1_u64 << 53) as f64);
+        2.0 * bits - 1.0
+    };
+
+    for sample in 0..500 {
+        let mut x = [0.0_f64; 16];
+
+        if sample < 64 {
+            for (k, slot) in x.iter_mut().enumerate() {
+                *slot = if ((sample >> (k % 6)) & 1) == 0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+        } else {
+            for slot in &mut x {
+                *slot = next_u();
+            }
+        }
+
+        let exact = eval_exact(&x);
+
+        assert!(
+            enc16.contains(exact),
+            "V=16 base enc missed sample {sample}"
+        );
+        assert!(sub16.contains(exact), "V=16 sub enc missed sample {sample}");
+    }
+}
+
+#[test]
+fn multivariate_wca_v4_v8_v16_circuits_containment_and_tightness() {
+    let mut rng = 0xD1B5_4A32_D192_ED03_u64;
+    let mut next_unit = || -> f64 {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (rng >> 11) as f64 / ((1_u64 << 53) as f64)
+    };
+
+    // ── V = 4: Loaded inverting amplifier + output divider ────────────────────
+    // V_out = V_in * (R_f / R_1) * (R_L / (R_o + R_L)) with fixed R_o = 50 ohm.
+    let v4_bounds = [
+        (4.9_f64, 5.1_f64),       // V_in [V]
+        (980.0_f64, 1020.0_f64),  // R_1 [ohm]
+        (4900.0_f64, 5100.0_f64), // R_f [ohm]
+        (950.0_f64, 1050.0_f64),  // R_L [ohm]
+    ];
+    let r_o_val = 50.0_f64;
+
+    let mut dom4 = MultiTaylorDomain::<f64, 4>::new();
+    let vin4 = dom4
+        .variable(
+            0,
+            Enclosure::from_bounds(v4_bounds[0].0 * volt, v4_bounds[0].1 * volt).unwrap(),
+        )
+        .unwrap();
+    let r1_4 = dom4
+        .variable(
+            1,
+            Enclosure::from_bounds(v4_bounds[1].0 * ohm, v4_bounds[1].1 * ohm).unwrap(),
+        )
+        .unwrap();
+    let rf_4 = dom4
+        .variable(
+            2,
+            Enclosure::from_bounds(v4_bounds[2].0 * ohm, v4_bounds[2].1 * ohm).unwrap(),
+        )
+        .unwrap();
+    let rl_4 = dom4
+        .variable(
+            3,
+            Enclosure::from_bounds(v4_bounds[3].0 * ohm, v4_bounds[3].1 * ohm).unwrap(),
+        )
+        .unwrap();
+    let ro_4 = dom4.constant(r_o_val * ohm).unwrap();
+
+    let vout4: MultiTaylorModel<Voltage, 4> =
+        vin4 * rf_4.checked_div(r1_4).unwrap() * rl_4.checked_div(ro_4 + rl_4).unwrap();
+    let enc4 = vout4.enclosure();
+
+    let naive4 = Enclosure::from_bounds(v4_bounds[0].0 * volt, v4_bounds[0].1 * volt).unwrap()
+        * Enclosure::from_bounds(v4_bounds[2].0 * ohm, v4_bounds[2].1 * ohm)
+            .unwrap()
+            .checked_div(
+                Enclosure::from_bounds(v4_bounds[1].0 * ohm, v4_bounds[1].1 * ohm).unwrap(),
+            )
+            .unwrap()
+        * Enclosure::from_bounds(v4_bounds[3].0 * ohm, v4_bounds[3].1 * ohm)
+            .unwrap()
+            .checked_div(
+                Enclosure::point(r_o_val * ohm).unwrap()
+                    + Enclosure::from_bounds(v4_bounds[3].0 * ohm, v4_bounds[3].1 * ohm).unwrap(),
+            )
+            .unwrap();
+
+    assert!(enc4.width().unwrap() < naive4.width().unwrap());
+
+    // Check all 16 corners + 200 random interior points.
+    for idx in 0..(16 + 200) {
+        let mut p = [0.0_f64; 4];
+
+        for k in 0..4 {
+            let (lo, hi) = v4_bounds[k];
+            p[k] = if idx < 16 {
+                if ((idx >> k) & 1) == 0 { lo } else { hi }
+            } else {
+                (lo + (hi - lo) * next_unit()).clamp(lo, hi)
+            };
+        }
+
+        let exact = (p[0] * (p[2] / p[1]) * (p[3] / (r_o_val + p[3]))) * volt;
+        let t = [
+            dom4.normalize_axis(0, p[0] * volt).unwrap(),
+            dom4.normalize_axis(1, p[1] * ohm).unwrap(),
+            dom4.normalize_axis(2, p[2] * ohm).unwrap(),
+            dom4.normalize_axis(3, p[3] * ohm).unwrap(),
+        ];
+
+        assert!(enc4.contains(exact), "V=4 enc missed idx={idx}: {exact:?}");
+        assert!(
+            vout4.eval_normalized(&t).contains(exact),
+            "V=4 eval_normalized missed idx={idx}"
+        );
+    }
+
+    // ── V = 8: 2-stage buffered divider + non-inverting op-amp transfer ──────
+    // V_out = V_in * (R2 / (R1 + R2)) * (1 + R4 / R3) * (R6 / (R5 + R6)) * (R7 / (R7 + 100))
+    let v8_bounds = [
+        (3.25_f64, 3.35_f64),      // V_in [V]
+        (980.0_f64, 1020.0_f64),   // R1
+        (1960.0_f64, 2040.0_f64),  // R2
+        (990.0_f64, 1010.0_f64),   // R3
+        (2970.0_f64, 3030.0_f64),  // R4
+        (490.0_f64, 510.0_f64),    // R5
+        (1470.0_f64, 1530.0_f64),  // R6
+        (9800.0_f64, 10200.0_f64), // R7
+    ];
+
+    let mut dom8 = MultiTaylorDomain::<f64, 8>::new();
+    let vin8 = dom8
+        .variable(
+            0,
+            Enclosure::from_bounds(v8_bounds[0].0 * volt, v8_bounds[0].1 * volt).unwrap(),
+        )
+        .unwrap();
+    let r8: [MultiTaylorModel<Resistance, 8>; 7] = core::array::from_fn(|k| {
+        let (lo, hi) = v8_bounds[k + 1];
+        dom8.variable(k + 1, Enclosure::from_bounds(lo * ohm, hi * ohm).unwrap())
+            .unwrap()
+    });
+    let one8 = dom8.constant(thaum::Number::ONE).unwrap();
+    let r_out8 = dom8.constant(100.0 * ohm).unwrap();
+
+    let stage1 = vin8 * r8[1].checked_div(r8[0] + r8[1]).unwrap();
+    let gain1 = one8 + r8[3].checked_div(r8[2]).unwrap();
+    let stage2 = r8[5].checked_div(r8[4] + r8[5]).unwrap();
+    let load = r8[6].checked_div(r_out8 + r8[6]).unwrap();
+    let vout8: MultiTaylorModel<Voltage, 8> = stage1 * gain1 * stage2 * load;
+    let enc8 = vout8.enclosure();
+
+    let naive8 = Enclosure::from_bounds(v8_bounds[0].0 * volt, v8_bounds[0].1 * volt).unwrap()
+        * Enclosure::from_bounds(v8_bounds[2].0 * ohm, v8_bounds[2].1 * ohm)
+            .unwrap()
+            .checked_div(
+                Enclosure::from_bounds(v8_bounds[1].0 * ohm, v8_bounds[1].1 * ohm).unwrap()
+                    + Enclosure::from_bounds(v8_bounds[2].0 * ohm, v8_bounds[2].1 * ohm).unwrap(),
+            )
+            .unwrap()
+        * (Enclosure::point(thaum::Number::ONE).unwrap()
+            + Enclosure::from_bounds(v8_bounds[4].0 * ohm, v8_bounds[4].1 * ohm)
+                .unwrap()
+                .checked_div(
+                    Enclosure::from_bounds(v8_bounds[3].0 * ohm, v8_bounds[3].1 * ohm).unwrap(),
+                )
+                .unwrap())
+        * Enclosure::from_bounds(v8_bounds[6].0 * ohm, v8_bounds[6].1 * ohm)
+            .unwrap()
+            .checked_div(
+                Enclosure::from_bounds(v8_bounds[5].0 * ohm, v8_bounds[5].1 * ohm).unwrap()
+                    + Enclosure::from_bounds(v8_bounds[6].0 * ohm, v8_bounds[6].1 * ohm).unwrap(),
+            )
+            .unwrap()
+        * Enclosure::from_bounds(v8_bounds[7].0 * ohm, v8_bounds[7].1 * ohm)
+            .unwrap()
+            .checked_div(
+                Enclosure::point(100.0 * ohm).unwrap()
+                    + Enclosure::from_bounds(v8_bounds[7].0 * ohm, v8_bounds[7].1 * ohm).unwrap(),
+            )
+            .unwrap();
+
+    assert!(
+        enc8.width().unwrap() < naive8.width().unwrap(),
+        "expected V=8 WCA tighter than naive: tm={:?} vs naive={:?}",
+        enc8.width(),
+        naive8.width()
+    );
+
+    // Check all 256 corners + 300 random interior points.
+    for idx in 0..(256 + 300) {
+        let mut p = [0.0_f64; 8];
+
+        for k in 0..8 {
+            let (lo, hi) = v8_bounds[k];
+            p[k] = if idx < 256 {
+                if ((idx >> k) & 1) == 0 { lo } else { hi }
+            } else {
+                (lo + (hi - lo) * next_unit()).clamp(lo, hi)
+            };
+        }
+
+        let exact = (p[0]
+            * (p[2] / (p[1] + p[2]))
+            * (1.0 + p[4] / p[3])
+            * (p[6] / (p[5] + p[6]))
+            * (p[7] / (100.0 + p[7])))
+            * volt;
+
+        assert!(enc8.contains(exact), "V=8 enc missed idx={idx}: {exact:?}");
+
+        if idx % 17 == 0 {
+            let mut t = [Interval::<f64>::ZERO; 8];
+            t[0] = dom8.normalize_axis(0, p[0] * volt).unwrap();
+
+            for k in 1..8 {
+                t[k] = dom8.normalize_axis(k, p[k] * ohm).unwrap();
+            }
+
+            assert!(vout8.eval_normalized(&t).contains(exact));
+        }
+    }
+
+    // ── V = 16: 5-stage cascaded analog signal chain (16 physical parameters) ─
+    // Axis 0: V_in; Axes 1..16: 5 stages of (R_a, R_b, R_c) forming
+    //   V_out = V_in * prod_{s=0..5} (R_b / (R_a + R_b)) * (1 + R_c / 1000).
+    let mut v16_bounds = [(0.0_f64, 0.0_f64); 16];
+    v16_bounds[0] = (4.95, 5.05);
+
+    for s in 0..5 {
+        let base_a = 1000.0 + 150.0 * (s as f64);
+        let base_b = 2000.0 + 200.0 * (s as f64);
+        let base_c = 500.0 + 100.0 * (s as f64);
+        v16_bounds[1 + 3 * s] = (0.985 * base_a, 1.015 * base_a);
+        v16_bounds[2 + 3 * s] = (0.985 * base_b, 1.015 * base_b);
+        v16_bounds[3 + 3 * s] = (0.985 * base_c, 1.015 * base_c);
+    }
+
+    let mut dom16 = MultiTaylorDomain::<f64, 16>::new();
+    let vin16 = dom16
+        .variable(
+            0,
+            Enclosure::from_bounds(v16_bounds[0].0 * volt, v16_bounds[0].1 * volt).unwrap(),
+        )
+        .unwrap();
+    let r16: [MultiTaylorModel<Resistance, 16>; 15] = core::array::from_fn(|k| {
+        let (lo, hi) = v16_bounds[k + 1];
+        dom16
+            .variable(k + 1, Enclosure::from_bounds(lo * ohm, hi * ohm).unwrap())
+            .unwrap()
+    });
+    let one16 = dom16.constant(thaum::Number::ONE).unwrap();
+    let ref_r16 = dom16.constant(1000.0 * ohm).unwrap();
+
+    let mut vout16: MultiTaylorModel<Voltage, 16> = vin16;
+    let mut naive16 =
+        Enclosure::from_bounds(v16_bounds[0].0 * volt, v16_bounds[0].1 * volt).unwrap();
+
+    for s in 0..5 {
+        let ra = r16[3 * s];
+        let rb = r16[3 * s + 1];
+        let rc = r16[3 * s + 2];
+        let div = rb.checked_div(ra + rb).unwrap();
+        let gain = one16 + rc.checked_div(ref_r16).unwrap();
+        vout16 = vout16 * (div * gain);
+
+        let na =
+            Enclosure::from_bounds(v16_bounds[1 + 3 * s].0 * ohm, v16_bounds[1 + 3 * s].1 * ohm)
+                .unwrap();
+        let nb =
+            Enclosure::from_bounds(v16_bounds[2 + 3 * s].0 * ohm, v16_bounds[2 + 3 * s].1 * ohm)
+                .unwrap();
+        let nc =
+            Enclosure::from_bounds(v16_bounds[3 + 3 * s].0 * ohm, v16_bounds[3 + 3 * s].1 * ohm)
+                .unwrap();
+        naive16 = naive16
+            * nb.checked_div(na + nb).unwrap()
+            * (Enclosure::point(thaum::Number::ONE).unwrap()
+                + nc.checked_div(Enclosure::point(1000.0 * ohm).unwrap())
+                    .unwrap());
+    }
+
+    let enc16 = vout16.enclosure();
+    let sub16 = vout16.enclosure_subdivided(4);
+
+    assert!(
+        enc16.width().unwrap() < naive16.width().unwrap(),
+        "expected V=16 WCA strictly tighter than naive: tm={:?} vs naive={:?}",
+        enc16.width(),
+        naive16.width()
+    );
+    assert!(sub16.width().unwrap() <= enc16.width().unwrap());
+
+    // Check worst-case min/max corners + 500 sampled corners + 500 random interior points.
+    let eval16 = |p: &[f64; 16]| -> Voltage {
+        let mut v = p[0];
+
+        for s in 0..5 {
+            let ra = p[1 + 3 * s];
+            let rb = p[2 + 3 * s];
+            let rc = p[3 + 3 * s];
+            v *= (rb / (ra + rb)) * (1.0 + rc / 1000.0);
+        }
+
+        v * volt
+    };
+
+    // Exact worst-case min corner (vin lo, ra hi, rb lo, rc lo) and max corner (vin hi, ra lo, rb hi, rc hi).
+    let mut min_corner = [0.0_f64; 16];
+    let mut max_corner = [0.0_f64; 16];
+    min_corner[0] = v16_bounds[0].0;
+    max_corner[0] = v16_bounds[0].1;
+
+    for s in 0..5 {
+        min_corner[1 + 3 * s] = v16_bounds[1 + 3 * s].1;
+        min_corner[2 + 3 * s] = v16_bounds[2 + 3 * s].0;
+        min_corner[3 + 3 * s] = v16_bounds[3 + 3 * s].0;
+
+        max_corner[1 + 3 * s] = v16_bounds[1 + 3 * s].0;
+        max_corner[2 + 3 * s] = v16_bounds[2 + 3 * s].1;
+        max_corner[3 + 3 * s] = v16_bounds[3 + 3 * s].1;
+    }
+
+    assert!(enc16.contains(eval16(&min_corner)));
+    assert!(enc16.contains(eval16(&max_corner)));
+    assert!(sub16.contains(eval16(&min_corner)));
+    assert!(sub16.contains(eval16(&max_corner)));
+
+    for idx in 0..1000 {
+        let mut p = [0.0_f64; 16];
+
+        for k in 0..16 {
+            let (lo, hi) = v16_bounds[k];
+            p[k] = if idx < 500 {
+                if next_unit() < 0.5 { lo } else { hi }
+            } else {
+                (lo + (hi - lo) * next_unit()).clamp(lo, hi)
+            };
+        }
+
+        let exact = eval16(&p);
+
+        assert!(enc16.contains(exact), "V=16 enc missed sample {idx}");
+        assert!(sub16.contains(exact), "V=16 sub missed sample {idx}");
+
+        if idx % 50 == 0 {
+            let mut t = [Interval::<f64>::ZERO; 16];
+            t[0] = dom16.normalize_axis(0, p[0] * volt).unwrap();
+
+            for k in 1..16 {
+                t[k] = dom16.normalize_axis(k, p[k] * ohm).unwrap();
+            }
+
+            assert!(vout16.eval_normalized(&t).contains(exact));
+        }
+    }
+}

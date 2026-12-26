@@ -35,7 +35,8 @@ pub const META_LOD_LEVEL: &str = "thaum.lod_level";
 /// Arrow schema metadata key recording the pyramid fanout factor.
 pub const META_LOD_FANOUT: &str = "thaum.lod_fanout";
 
-/// Parquet footer `KeyValue` metadata key storing compact embedded LOD pyramid summaries as JSON.
+/// Parquet footer `KeyValue` metadata key storing compact embedded LOD pyramid summaries
+/// (versioned binary-LE Base64 on write; decodes both binary and legacy JSON on read).
 pub const META_LOD_PYRAMID_JSON: &str = "thaum.lod_pyramids";
 
 /// Errors returned when converting between `thaum-series` types and Apache Arrow / Parquet.
@@ -120,7 +121,7 @@ fn array_to_f64_vec(col_name: &str, array: &ArrayRef) -> Result<Vec<f64>, ArrowS
         )));
     }
 
-    Ok(arr.values().iter().copied().collect())
+    Ok(arr.values().to_vec())
 }
 
 fn field_to_unit_series(field: &Field, values: Vec<f64>) -> Result<UnitSeries, ArrowSeriesError> {
@@ -229,7 +230,9 @@ pub fn dataset_to_record_batch<X: SeriesSample>(
             .expect("column_names iterator only yields existing keys");
 
         fields.push(unit_series_to_field(name, series));
-        arrays.push(Arc::new(Float64Array::from(series.values().to_vec())));
+        arrays.push(Arc::new(Float64Array::from_iter_values(
+            series.values().iter().copied(),
+        )));
     }
 
     let mut schema_meta = BTreeMap::new();
@@ -477,7 +480,6 @@ mod parquet_support {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
-    use core::fmt::Write as _;
 
     use arrow_array::{Array, Float64Array};
     use bytes::Bytes;
@@ -491,31 +493,143 @@ mod parquet_support {
         ArrowSeriesError, LodBucketSummary, META_LOD_PYRAMID_JSON, dataset_to_record_batch,
         schema_and_columns_to_dataset,
     };
-    use crate::{Dataset, TraceError, WaveformPyramid};
+    use crate::pyramid::{PyramidBucket, build_coarse_levels_borrowed};
+    use crate::{Dataset, TraceError};
 
-    fn write_json_escaped(out: &mut String, text: &str) {
-        out.push('"');
+    /// Versioned ASCII prefix identifying compact binary-LE Base64 LOD pyramid metadata.
+    const LOD_BINARY_PREFIX: &str = "THLOD1:";
 
-        for ch in text.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\x08' => out.push_str("\\b"),
-                '\x0c' => out.push_str("\\f"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    let _ = write!(out, "\\u{:04x}", c as u32);
+    const BASE64_TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    const BASE64_DECODE: [u8; 256] = {
+        let mut table = [0xFFu8; 256];
+        let mut i = 0usize;
+
+        while i < 64 {
+            table[BASE64_TABLE[i] as usize] = i as u8;
+            i += 1;
+        }
+
+        table
+    };
+
+    const BYTES_PER_BUCKET: usize = 8 * 8;
+
+    type ColumnCoarseLevels<'a> = (&'a str, Vec<Vec<PyramidBucket<f64, f64>>>);
+
+    fn encode_base64_with_prefix(prefix: &str, input: &[u8]) -> String {
+        let encoded_len = input.len().div_ceil(3) * 4;
+        let mut out = Vec::with_capacity(prefix.len() + encoded_len);
+
+        out.extend_from_slice(prefix.as_bytes());
+
+        let (chunks, rem) = input.as_chunks::<3>();
+
+        for &[b0, b1, b2] in chunks {
+            let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+
+            out.push(BASE64_TABLE[((n >> 18) & 0x3F) as usize]);
+            out.push(BASE64_TABLE[((n >> 12) & 0x3F) as usize]);
+            out.push(BASE64_TABLE[((n >> 6) & 0x3F) as usize]);
+            out.push(BASE64_TABLE[(n & 0x3F) as usize]);
+        }
+
+        match rem {
+            [b0] => {
+                let n = u32::from(*b0) << 16;
+
+                out.push(BASE64_TABLE[((n >> 18) & 0x3F) as usize]);
+                out.push(BASE64_TABLE[((n >> 12) & 0x3F) as usize]);
+                out.push(b'=');
+                out.push(b'=');
+            }
+            [b0, b1] => {
+                let n = (u32::from(*b0) << 16) | (u32::from(*b1) << 8);
+
+                out.push(BASE64_TABLE[((n >> 18) & 0x3F) as usize]);
+                out.push(BASE64_TABLE[((n >> 12) & 0x3F) as usize]);
+                out.push(BASE64_TABLE[((n >> 6) & 0x3F) as usize]);
+                out.push(b'=');
+            }
+            _ => {}
+        }
+
+        String::from_utf8(out).expect("ASCII prefix and Base64 output are valid UTF-8")
+    }
+
+    fn decode_base64(input: &str) -> Result<Vec<u8>, ArrowSeriesError> {
+        let bytes = input.as_bytes();
+
+        if !bytes.len().is_multiple_of(4) {
+            return Err(ArrowSeriesError::InvalidSchema(
+                "malformed binary LOD pyramid Base64 length".to_owned(),
+            ));
+        }
+
+        if bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let quad_count = bytes.len() / 4;
+        let padding = usize::from(bytes[bytes.len() - 1] == b'=')
+            + usize::from(bytes[bytes.len() - 2] == b'=');
+        let mut out = Vec::with_capacity(quad_count * 3 - padding);
+
+        let (quads, _) = bytes.as_chunks::<4>();
+
+        for (quad_idx, &[c0, c1, c2, c3]) in quads.iter().enumerate() {
+            let is_last = quad_idx + 1 == quads.len();
+
+            let v0 = BASE64_DECODE[c0 as usize];
+            let v1 = BASE64_DECODE[c1 as usize];
+
+            if v0 == 0xFF || v1 == 0xFF {
+                return Err(ArrowSeriesError::InvalidSchema(
+                    "invalid Base64 character in binary LOD pyramid metadata".to_owned(),
+                ));
+            }
+
+            if c2 == b'=' {
+                if !is_last || c3 != b'=' || (v1 & 0x0F) != 0 {
+                    return Err(ArrowSeriesError::InvalidSchema(
+                        "invalid Base64 padding in binary LOD pyramid metadata".to_owned(),
+                    ));
                 }
-                c => out.push(c),
+
+                out.push((v0 << 2) | (v1 >> 4));
+            } else if c3 == b'=' {
+                let v2 = BASE64_DECODE[c2 as usize];
+
+                if !is_last || v2 == 0xFF || (v2 & 0x03) != 0 {
+                    return Err(ArrowSeriesError::InvalidSchema(
+                        "invalid Base64 padding in binary LOD pyramid metadata".to_owned(),
+                    ));
+                }
+
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+            } else {
+                let v2 = BASE64_DECODE[c2 as usize];
+                let v3 = BASE64_DECODE[c3 as usize];
+
+                if v2 == 0xFF || v3 == 0xFF {
+                    return Err(ArrowSeriesError::InvalidSchema(
+                        "invalid Base64 character in binary LOD pyramid metadata".to_owned(),
+                    ));
+                }
+
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+                out.push((v2 << 6) | v3);
             }
         }
 
-        out.push('"');
+        Ok(out)
     }
 
-    fn write_json_f64(out: &mut String, value: f64) -> Result<(), ArrowSeriesError> {
+    #[inline]
+    fn push_clean_f64_le(out: &mut Vec<u8>, value: f64) -> Result<(), ArrowSeriesError> {
         if !value.is_finite() {
             return Err(ArrowSeriesError::InvalidSchema(
                 "cannot encode non-finite LOD bucket coordinate".to_owned(),
@@ -523,62 +637,245 @@ mod parquet_support {
         }
 
         let clean = if value == 0.0 { 0.0 } else { value };
-        let abs = clean.abs();
-
-        if clean != 0.0 && !(1e-6..1e15).contains(&abs) {
-            let _ = write!(out, "{clean:e}");
-        } else {
-            let _ = write!(out, "{clean}");
-        }
+        out.extend_from_slice(&clean.to_le_bytes());
 
         Ok(())
     }
 
-    fn encode_lod_pyramids_json(
+    fn encode_lod_pyramids_binary(
         fanout: usize,
-        pyramids: &BTreeMap<String, Vec<LodBucketSummary>>,
+        columns: &[ColumnCoarseLevels<'_>],
     ) -> Result<String, ArrowSeriesError> {
-        let mut out = String::new();
-        let _ = write!(out, "{{\"fanout\":{fanout},\"columns\":{{");
+        let fanout_u64 = u64::try_from(fanout).map_err(|_| {
+            ArrowSeriesError::InvalidSchema("LOD fanout exceeds u64 range".to_owned())
+        })?;
+        let col_count_u32 = u32::try_from(columns.len()).map_err(|_| {
+            ArrowSeriesError::InvalidSchema("LOD column count exceeds u32 range".to_owned())
+        })?;
 
-        for (col_idx, (name, buckets)) in pyramids.iter().enumerate() {
-            if col_idx > 0 {
-                out.push(',');
+        let mut bin_len = 8usize + 4usize;
+
+        for (name, levels) in columns {
+            bin_len = bin_len.checked_add(4 + name.len() + 4).ok_or_else(|| {
+                ArrowSeriesError::InvalidSchema("LOD metadata size overflow".to_owned())
+            })?;
+
+            for buckets in levels {
+                let buckets_bytes = buckets
+                    .len()
+                    .checked_mul(BYTES_PER_BUCKET)
+                    .and_then(|n| n.checked_add(8))
+                    .ok_or_else(|| {
+                        ArrowSeriesError::InvalidSchema("LOD metadata size overflow".to_owned())
+                    })?;
+
+                bin_len = bin_len.checked_add(buckets_bytes).ok_or_else(|| {
+                    ArrowSeriesError::InvalidSchema("LOD metadata size overflow".to_owned())
+                })?;
             }
-
-            write_json_escaped(&mut out, name);
-            out.push_str(":[");
-
-            for (b_idx, bucket) in buckets.iter().enumerate() {
-                if b_idx > 0 {
-                    out.push(',');
-                }
-
-                let _ = write!(out, "[{},", bucket.level);
-                write_json_f64(&mut out, bucket.x_start)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.y_first)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.x_min)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.y_min)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.x_max)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.y_max)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.x_end)?;
-                out.push(',');
-                write_json_f64(&mut out, bucket.y_last)?;
-                out.push(']');
-            }
-
-            out.push(']');
         }
 
-        out.push_str("}}");
+        let mut raw = Vec::with_capacity(bin_len);
 
-        Ok(out)
+        raw.extend_from_slice(&fanout_u64.to_le_bytes());
+        raw.extend_from_slice(&col_count_u32.to_le_bytes());
+
+        for (name, levels) in columns {
+            let name_bytes = name.as_bytes();
+            let name_len = u32::try_from(name_bytes.len()).map_err(|_| {
+                ArrowSeriesError::InvalidSchema("LOD column name length exceeds u32".to_owned())
+            })?;
+            let level_count = u32::try_from(levels.len()).map_err(|_| {
+                ArrowSeriesError::InvalidSchema("LOD level count exceeds u32".to_owned())
+            })?;
+
+            raw.extend_from_slice(&name_len.to_le_bytes());
+            raw.extend_from_slice(name_bytes);
+            raw.extend_from_slice(&level_count.to_le_bytes());
+
+            for (level_idx, buckets) in levels.iter().enumerate() {
+                let level_u32 = u32::try_from(level_idx + 1).map_err(|_| {
+                    ArrowSeriesError::InvalidSchema("LOD level index exceeds u32".to_owned())
+                })?;
+                let bucket_count = u32::try_from(buckets.len()).map_err(|_| {
+                    ArrowSeriesError::InvalidSchema("LOD bucket count exceeds u32".to_owned())
+                })?;
+
+                raw.extend_from_slice(&level_u32.to_le_bytes());
+                raw.extend_from_slice(&bucket_count.to_le_bytes());
+
+                for bucket in buckets {
+                    push_clean_f64_le(&mut raw, bucket.x_start)?;
+                    push_clean_f64_le(&mut raw, bucket.y_first)?;
+                    push_clean_f64_le(&mut raw, bucket.x_min)?;
+                    push_clean_f64_le(&mut raw, bucket.y_min)?;
+                    push_clean_f64_le(&mut raw, bucket.x_max)?;
+                    push_clean_f64_le(&mut raw, bucket.y_max)?;
+                    push_clean_f64_le(&mut raw, bucket.x_end)?;
+                    push_clean_f64_le(&mut raw, bucket.y_last)?;
+                }
+            }
+        }
+
+        Ok(encode_base64_with_prefix(LOD_BINARY_PREFIX, &raw))
+    }
+
+    struct BinaryCursor<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+
+    impl<'a> BinaryCursor<'a> {
+        fn new(bytes: &'a [u8]) -> Self {
+            Self { bytes, pos: 0 }
+        }
+
+        fn remaining(&self) -> usize {
+            self.bytes.len().saturating_sub(self.pos)
+        }
+
+        fn read_exact(&mut self, len: usize) -> Result<&'a [u8], ArrowSeriesError> {
+            let end = self.pos.checked_add(len).ok_or_else(|| {
+                ArrowSeriesError::InvalidSchema("truncated binary LOD pyramid metadata".to_owned())
+            })?;
+
+            if end > self.bytes.len() {
+                return Err(ArrowSeriesError::InvalidSchema(
+                    "truncated binary LOD pyramid metadata".to_owned(),
+                ));
+            }
+
+            let slice = &self.bytes[self.pos..end];
+            self.pos = end;
+
+            Ok(slice)
+        }
+
+        fn read_u32(&mut self) -> Result<u32, ArrowSeriesError> {
+            let bytes = self.read_exact(4)?;
+
+            Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        }
+
+        fn read_u64(&mut self) -> Result<u64, ArrowSeriesError> {
+            let bytes = self.read_exact(8)?;
+
+            Ok(u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]))
+        }
+
+        fn read_finite_f64(&mut self) -> Result<f64, ArrowSeriesError> {
+            let bytes = self.read_exact(8)?;
+            let value = f64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+
+            if !value.is_finite() {
+                return Err(ArrowSeriesError::InvalidSchema(
+                    "non-finite float in binary LOD pyramid metadata".to_owned(),
+                ));
+            }
+
+            Ok(value)
+        }
+    }
+
+    fn decode_lod_pyramids_binary(
+        encoded: &str,
+    ) -> Result<BTreeMap<String, Vec<LodBucketSummary>>, ArrowSeriesError> {
+        let raw = decode_base64(encoded)?;
+        let mut cursor = BinaryCursor::new(&raw);
+
+        let fanout_u64 = cursor.read_u64()?;
+        let fanout = usize::try_from(fanout_u64).map_err(|_| {
+            ArrowSeriesError::InvalidSchema(format!(
+                "invalid LOD fanout {fanout_u64} in Parquet metadata"
+            ))
+        })?;
+
+        if fanout < 2 {
+            return Err(ArrowSeriesError::InvalidSchema(format!(
+                "invalid LOD fanout {fanout} in Parquet metadata"
+            )));
+        }
+
+        let col_count = cursor.read_u32()? as usize;
+        let mut columns = BTreeMap::new();
+
+        for _ in 0..col_count {
+            let name_len = cursor.read_u32()? as usize;
+            let name_bytes = cursor.read_exact(name_len)?;
+            let col_name = core::str::from_utf8(name_bytes)
+                .map_err(|_| {
+                    ArrowSeriesError::InvalidSchema(
+                        "invalid UTF-8 column name in binary LOD pyramid metadata".to_owned(),
+                    )
+                })?
+                .to_owned();
+
+            let level_count = cursor.read_u32()? as usize;
+            let mut summaries = Vec::new();
+
+            for _ in 0..level_count {
+                let level = cursor.read_u32()? as usize;
+
+                if level == 0 {
+                    return Err(ArrowSeriesError::InvalidSchema(
+                        "coarse LOD bucket level must be >= 1".to_owned(),
+                    ));
+                }
+
+                let bucket_count = cursor.read_u32()? as usize;
+                let needed_bytes = bucket_count.checked_mul(BYTES_PER_BUCKET).ok_or_else(|| {
+                    ArrowSeriesError::InvalidSchema(
+                        "truncated binary LOD pyramid metadata".to_owned(),
+                    )
+                })?;
+
+                if needed_bytes > cursor.remaining() {
+                    return Err(ArrowSeriesError::InvalidSchema(
+                        "truncated binary LOD pyramid metadata".to_owned(),
+                    ));
+                }
+
+                summaries.reserve(bucket_count);
+
+                for _ in 0..bucket_count {
+                    summaries.push(LodBucketSummary {
+                        level,
+                        x_start: cursor.read_finite_f64()?,
+                        y_first: cursor.read_finite_f64()?,
+                        x_min: cursor.read_finite_f64()?,
+                        y_min: cursor.read_finite_f64()?,
+                        x_max: cursor.read_finite_f64()?,
+                        y_max: cursor.read_finite_f64()?,
+                        x_end: cursor.read_finite_f64()?,
+                        y_last: cursor.read_finite_f64()?,
+                    });
+                }
+            }
+
+            columns.insert(col_name, summaries);
+        }
+
+        if cursor.remaining() != 0 {
+            return Err(ArrowSeriesError::InvalidSchema(
+                "trailing bytes after binary LOD pyramid metadata".to_owned(),
+            ));
+        }
+
+        Ok(columns)
+    }
+
+    fn decode_lod_pyramids(
+        payload: &str,
+    ) -> Result<BTreeMap<String, Vec<LodBucketSummary>>, ArrowSeriesError> {
+        if let Some(encoded) = payload.strip_prefix(LOD_BINARY_PREFIX) {
+            decode_lod_pyramids_binary(encoded)
+        } else {
+            decode_lod_pyramids_json(payload)
+        }
     }
 
     struct JsonCursor<'a> {
@@ -922,9 +1219,12 @@ mod parquet_support {
     ) -> Result<Dataset<X>, ArrowSeriesError> {
         let schema = builder.schema().clone();
         let num_cols = schema.fields().len();
+        let num_rows = usize::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(0);
         let reader = builder.build()?;
 
-        let mut col_buffers: Vec<Vec<f64>> = vec![Vec::new(); num_cols];
+        let mut col_buffers: Vec<Vec<f64>> = (0..num_cols)
+            .map(|_| Vec::with_capacity(num_rows))
+            .collect();
 
         for batch_result in reader {
             let batch = batch_result?;
@@ -1028,41 +1328,18 @@ mod parquet_support {
             })?;
 
         let axis_values: &[f64] = axis_array.values();
-        let mut pyramids: BTreeMap<String, Vec<LodBucketSummary>> = BTreeMap::new();
+        let mut col_levels = Vec::with_capacity(dataset.column_count());
 
         for name in dataset.column_names() {
             let series = dataset
                 .column(name)
                 .expect("column_names iterator only yields existing keys");
-            let pyramid =
-                WaveformPyramid::<f64, f64>::from_slices(axis_values, series.values(), fanout)?;
+            let levels = build_coarse_levels_borrowed(axis_values, series.values(), fanout)?;
 
-            let mut summaries = Vec::new();
-
-            for level in 1..pyramid.level_count() {
-                let buckets = pyramid
-                    .level_buckets(level)
-                    .expect("coarse level index within level_count");
-
-                for bucket in buckets {
-                    summaries.push(LodBucketSummary {
-                        level,
-                        x_start: bucket.x_start,
-                        y_first: bucket.y_first,
-                        x_min: bucket.x_min,
-                        y_min: bucket.y_min,
-                        x_max: bucket.x_max,
-                        y_max: bucket.y_max,
-                        x_end: bucket.x_end,
-                        y_last: bucket.y_last,
-                    });
-                }
-            }
-
-            pyramids.insert(name.to_owned(), summaries);
+            col_levels.push((name, levels));
         }
 
-        let payload = encode_lod_pyramids_json(fanout, &pyramids)?;
+        let payload = encode_lod_pyramids_binary(fanout, &col_levels)?;
         let props = WriterProperties::builder()
             .set_key_value_metadata(Some(vec![KeyValue::new(
                 META_LOD_PYRAMID_JSON.to_owned(),
@@ -1104,7 +1381,7 @@ mod parquet_support {
                     .find(|kv| kv.key == META_LOD_PYRAMID_JSON)
                     .and_then(|kv| kv.value.as_deref())
             }) {
-            Some(payload) => decode_lod_pyramids_json(payload)?,
+            Some(payload) => decode_lod_pyramids(payload)?,
             None => BTreeMap::new(),
         };
 

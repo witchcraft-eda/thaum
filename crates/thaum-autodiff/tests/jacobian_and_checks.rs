@@ -1,12 +1,15 @@
 //! Integration tests for jacobian and checks.
 
+use core::cell::Cell;
+
 use thaum::f64::*;
 use thaum::{StateError, StateSpace, assert_close, state::Linear};
 use thaum_autodiff::{
-    DifferentiationError, Jet, directional_derivative_dynamic, finite_difference,
-    finite_difference_state, forward_difference, linearize_dynamic, linearize_jet,
-    linearize_quantities_jet, linearize_state, optimal_step_central, optimal_step_forward,
-    optimal_steps_central, quantity_space, state_space,
+    DifferentiationError, Jet, LinearizationError, directional_derivative_dynamic,
+    finite_difference, finite_difference_state, forward_difference, linearize_dynamic,
+    linearize_jet, linearize_quantities_jet, linearize_state, optimal_step_central,
+    optimal_step_forward, optimal_steps_central, quantity_space, state_space,
+    try_linearize_dynamic,
 };
 
 #[test]
@@ -301,4 +304,92 @@ fn linearize_state_maps_non_nonfinite_difference_error_to_inconsistent_model() {
     )
     .unwrap_err();
     assert_eq!(err, DifferentiationError::InconsistentModel);
+}
+
+#[test]
+fn try_linearize_dynamic_multi_column_scratch_and_error_paths() {
+    // 16 x 32 rectangular linear map verifying single-scratch reuse across columns.
+    let nrows = 16_usize;
+    let ncols = 32_usize;
+    let state: Vec<Voltage> = (0..ncols)
+        .map(|j| (1.0 + 0.1 * (j as f64)) * volt)
+        .collect();
+    let g_base = 0.25 * siemens;
+
+    let lin = linearize_dynamic(
+        |vs| {
+            let mut out = Vec::with_capacity(nrows);
+
+            for r in 0..nrows {
+                let mut acc = thaum_autodiff::Dual::new(0.0 * ampere, 0.0 * ampere);
+
+                for (c, &vc) in vs.iter().enumerate() {
+                    let weight = ((r + 1) as f64) / ((c + 2) as f64);
+                    let g = thaum_autodiff::Dual::new(weight * g_base, ElectricalConductance::ZERO);
+                    acc = acc + vc * g;
+                }
+
+                out.push(acc);
+            }
+
+            out
+        },
+        &state,
+    )
+    .unwrap();
+
+    assert_eq!(lin.nrows(), nrows);
+    assert_eq!(lin.ncols(), ncols);
+    assert_eq!(lin.evaluations, ncols);
+
+    for r in 0..nrows {
+        for c in 0..ncols {
+            let expected = (((r + 1) as f64) / ((c + 2) as f64)) * g_base.in_unit(siemens);
+            assert!(
+                (lin.entry_si(r, c) - expected).abs() < 1e-13,
+                "entry({r}, {c}): got {}, expected {expected}",
+                lin.entry_si(r, c)
+            );
+        }
+    }
+
+    // Inconsistent output length on column 1.
+    let pass = Cell::new(0usize);
+    let len_err = linearize_dynamic(
+        |vs| {
+            let n = pass.get();
+            pass.set(n + 1);
+
+            if n == 1 {
+                vec![vs[0]]
+            } else {
+                vec![vs[0], vs[1]]
+            }
+        },
+        &[1.0 * volt, 2.0 * volt],
+    )
+    .unwrap_err();
+    assert_eq!(len_err, DifferentiationError::InconsistentModel);
+
+    // Inconsistent primal value on column 1.
+    let pass_val = Cell::new(0usize);
+    let val_err = linearize_dynamic(
+        |vs| {
+            let n = pass_val.get();
+            pass_val.set(n + 1);
+            let shift = thaum_autodiff::Dual::new((n as f64) * volt, Voltage::ZERO);
+            vec![vs[0] + shift]
+        },
+        &[1.0 * volt, 2.0 * volt],
+    )
+    .unwrap_err();
+    assert_eq!(val_err, DifferentiationError::InconsistentModel);
+
+    // Fallible callback error preservation.
+    let model_err = try_linearize_dynamic::<Voltage, thaum_autodiff::Dual<Voltage, Voltage>, &str>(
+        |_| Err("dynamic_model_fail"),
+        &[1.0 * volt, 2.0 * volt],
+    )
+    .unwrap_err();
+    assert_eq!(model_err, LinearizationError::Model("dynamic_model_fail"));
 }

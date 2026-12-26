@@ -63,19 +63,44 @@ pub struct EyeGrid<X, Y> {
     value_bounds: (Y, Y),
     total_hits: u64,
     counts: Vec<u64>,
+    eye_opening: Option<EyeOpening>,
 }
 
 /// Detected eye-opening geometry in bin coordinates.
-#[derive(Clone, Copy, Debug)]
-struct EyeOpening {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EyeOpening {
     /// Horizontal opening span in bins.
-    width_bins: usize,
+    pub width_bins: usize,
     /// Horizontal center of the opening in continuous bin coordinates `[0, time_bins)`.
-    center_t_bins: f64,
+    pub center_t_bins: f64,
     /// Vertical opening span in bins across the central eye aperture.
-    height_bins: usize,
+    pub height_bins: usize,
     /// Vertical center of the opening in continuous bin coordinates `[0, value_bins)`.
-    center_v_bins: f64,
+    pub center_v_bins: f64,
+}
+
+/// Maximum accumulated subsamples between exact `rem_euclid` phase resynchronizations
+/// so monotonic phase stepping bounds floating-point drift to ~`1e-13` bins even over
+/// multi-million-sample waveforms.
+const PHASE_RESYNC_STEPS: usize = 256;
+
+#[inline(always)]
+fn ceil_clamped_usize(v: f64, max_val: usize) -> usize {
+    if v >= (max_val as f64) {
+        max_val
+    } else if v <= 0.0 {
+        0
+    } else {
+        let floor_v = v as usize;
+        floor_v + usize::from(v > (floor_v as f64))
+    }
+}
+
+#[inline(always)]
+fn fold_phase(x_rel: f64, ui: f64) -> f64 {
+    let raw = Float::rem_euclid(x_rel, ui);
+
+    if raw >= ui { 0.0 } else { raw }
 }
 
 impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
@@ -91,6 +116,17 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
         trace: &Trace<X, Y, A, B>,
         options: EyeGridOptions<X, Y>,
     ) -> Result<Self, TraceError>
+    where
+        A: AsRef<[X]>,
+        B: AsRef<[Y]>,
+    {
+        Ok(Self::from_trace_with_min_max(trace, options)?.0)
+    }
+
+    fn from_trace_with_min_max<A, B>(
+        trace: &Trace<X, Y, A, B>,
+        options: EyeGridOptions<X, Y>,
+    ) -> Result<(Self, Option<(Y, Y)>), TraceError>
     where
         A: AsRef<[X]>,
         B: AsRef<[Y]>,
@@ -121,6 +157,8 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
             return Err(TraceError::NonFinite);
         }
 
+        let mut cached_min_max = None;
+
         let (value_bounds, y_lo, y_hi) = match options.value_bounds {
             Some((lo, hi)) => {
                 let lo_v = lo.sample_value();
@@ -138,6 +176,8 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
             }
             None => {
                 let (min_y, max_y) = trace.min_max();
+                cached_min_max = Some((min_y, max_y));
+
                 let raw_lo = min_y.sample_value();
                 let raw_hi = max_y.sample_value();
                 let range = raw_hi - raw_lo;
@@ -188,40 +228,291 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
         let value_bins = options.value_bins;
         let time_bins_f = time_bins as f64;
         let value_bins_f = value_bins as f64;
+        let max_t_bin = time_bins - 1;
+        let max_v_bin = value_bins - 1;
         let max_dx_steps = time_bins.saturating_mul(2);
         let max_dy_steps = value_bins.saturating_mul(2);
 
-        for i in 0..(n - 1) {
-            let x0 = xs[i].sample_value();
-            let x1 = xs[i + 1].sample_value();
-            let y0 = ys[i].sample_value();
-            let y1 = ys[i + 1].sample_value();
+        let inv_ui = 1.0 / ui;
+        let inv_span_x_tb = time_bins_f / span_x;
+        let inv_y_span_vb = value_bins_f / y_span;
 
-            let dx_bins = Float::ceil(((x1 - x0) / span_x) * time_bins_f) as usize;
-            let dy_bins = Float::ceil((Magnitude::abs(y1 - y0) / y_span) * value_bins_f) as usize;
-            let steps = options
-                .subsamples_per_segment
-                .max(dx_bins.min(max_dx_steps))
-                .max(dy_bins.min(max_dy_steps));
-            let steps_f = steps as f64;
-            let end_k = if i + 2 == n { steps + 1 } else { steps };
+        let fast_reciprocals = inv_ui.is_finite()
+            && inv_ui > 0.0
+            && inv_span_x_tb.is_finite()
+            && inv_span_x_tb > 0.0
+            && inv_y_span_vb.is_finite()
+            && inv_y_span_vb > 0.0;
 
-            for k in 0..end_k {
-                let alpha = (k as f64) / steps_f;
-                let x = Arithmetic::mul_add(alpha, x1 - x0, x0);
-                let y = Arithmetic::mul_add(alpha, y1 - y0, y0);
+        let exact_integer_uis = if options.span_uis >= 1.0
+            && options.span_uis <= time_bins_f
+            && Float::floor(options.span_uis) == options.span_uis
+        {
+            let m = options.span_uis as usize;
 
-                if y < y_lo || y > y_hi {
+            if m >= 1 && time_bins.is_multiple_of(m) {
+                Some(m)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if fast_reciprocals && let Some(span_uis_int) = exact_integer_uis {
+            let cols_per_ui = time_bins / span_uis_int;
+            let cols_per_ui_f = cols_per_ui as f64;
+            let max_tile_t_bin = cols_per_ui - 1;
+            let tile_len = cols_per_ui * value_bins;
+            let inv_ui_cols = cols_per_ui_f / ui;
+
+            let tile = &mut counts[..tile_len];
+            let mut single_ui_hits = 0u64;
+            let mut t_pos = 0.0_f64;
+            let mut phase_synced = false;
+            let mut steps_since_resync = 0usize;
+
+            for i in 0..(n - 1) {
+                let x0 = xs[i].sample_value();
+                let x1 = xs[i + 1].sample_value();
+                let y0 = ys[i].sample_value();
+                let y1 = ys[i + 1].sample_value();
+
+                if (y0 < y_lo && y1 < y_lo) || (y0 > y_hi && y1 > y_hi) {
+                    phase_synced = false;
                     continue;
                 }
 
-                let v_norm = (y - y_lo) / y_span;
-                let v_bin = (Float::floor(v_norm * value_bins_f) as usize).min(value_bins - 1);
+                let dx = x1 - x0;
+                let dy = y1 - y0;
 
-                // Trigger on every symbol boundary `k * UI` so every UI window across
-                // `[0, span_uis * UI)` receives complete overlaid trajectories.
-                let raw_base = Float::rem_euclid(x - offset, ui);
-                let base = if raw_base >= ui { 0.0 } else { raw_base };
+                let dx_bins = ceil_clamped_usize(dx * inv_span_x_tb, max_dx_steps);
+                let dy_bins = ceil_clamped_usize(Magnitude::abs(dy) * inv_y_span_vb, max_dy_steps);
+                let steps = options.subsamples_per_segment.max(dx_bins).max(dy_bins);
+                let inv_steps = 1.0 / (steps as f64);
+                let dx_step = dx * inv_steps;
+                let dt_step = dx_step * inv_ui_cols;
+
+                if dx_step < ui && dt_step < cols_per_ui_f {
+                    if !phase_synced || steps_since_resync >= PHASE_RESYNC_STEPS || dx >= ui {
+                        let base = fold_phase(x0 - offset, ui);
+                        let synced = base * inv_ui_cols;
+                        t_pos = if synced >= cols_per_ui_f { 0.0 } else { synced };
+                        phase_synced = true;
+                        steps_since_resync = 0;
+                    }
+
+                    steps_since_resync += steps;
+
+                    if y0 >= y_lo && y0 <= y_hi && y1 >= y_lo && y1 <= y_hi {
+                        let mut v_pos = (y0 - y_lo) * inv_y_span_vb;
+                        let dv_step = (dy * inv_y_span_vb) * inv_steps;
+
+                        for _ in 0..steps {
+                            let t_bin = (t_pos as usize).min(max_tile_t_bin);
+                            let v_bin = (v_pos as usize).min(max_v_bin);
+
+                            tile[t_bin * value_bins + v_bin] += 1;
+
+                            t_pos += dt_step;
+
+                            if t_pos >= cols_per_ui_f {
+                                t_pos -= cols_per_ui_f;
+                            }
+
+                            v_pos += dv_step;
+                        }
+
+                        single_ui_hits += steps as u64;
+                    } else {
+                        let mut y = y0;
+                        let dy_step = dy * inv_steps;
+
+                        for _ in 0..steps {
+                            if y >= y_lo && y <= y_hi {
+                                let t_bin = (t_pos as usize).min(max_tile_t_bin);
+                                let v_bin = (((y - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
+
+                                tile[t_bin * value_bins + v_bin] += 1;
+                                single_ui_hits += 1;
+                            }
+
+                            t_pos += dt_step;
+
+                            if t_pos >= cols_per_ui_f {
+                                t_pos -= cols_per_ui_f;
+                            }
+
+                            y += dy_step;
+                        }
+                    }
+                } else {
+                    phase_synced = false;
+
+                    for k in 0..steps {
+                        let alpha = (k as f64) * inv_steps;
+                        let y = Arithmetic::mul_add(alpha, dy, y0);
+
+                        if y < y_lo || y > y_hi {
+                            continue;
+                        }
+
+                        let x = Arithmetic::mul_add(alpha, dx, x0);
+                        let base = fold_phase(x - offset, ui);
+                        let t_bin = ((base * inv_ui_cols) as usize).min(max_tile_t_bin);
+                        let v_bin = (((y - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
+
+                        tile[t_bin * value_bins + v_bin] += 1;
+                        single_ui_hits += 1;
+                    }
+                }
+            }
+
+            let x_last = xs[n - 1].sample_value();
+            let y_last = ys[n - 1].sample_value();
+
+            if y_last >= y_lo && y_last <= y_hi {
+                let base = fold_phase(x_last - offset, ui);
+                let t_bin = ((base * inv_ui_cols) as usize).min(max_tile_t_bin);
+                let v_bin = (((y_last - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
+
+                tile[t_bin * value_bins + v_bin] += 1;
+                single_ui_hits += 1;
+            }
+
+            for copy_idx in 1..span_uis_int {
+                counts.copy_within(0..tile_len, copy_idx * tile_len);
+            }
+
+            total_hits = single_ui_hits.saturating_mul(span_uis_int as u64);
+        } else if fast_reciprocals {
+            let ui_bins = time_bins_f / options.span_uis;
+            let mut t_pos = 0.0_f64;
+            let mut phase_synced = false;
+            let mut steps_since_resync = 0usize;
+
+            for i in 0..(n - 1) {
+                let x0 = xs[i].sample_value();
+                let x1 = xs[i + 1].sample_value();
+                let y0 = ys[i].sample_value();
+                let y1 = ys[i + 1].sample_value();
+
+                if (y0 < y_lo && y1 < y_lo) || (y0 > y_hi && y1 > y_hi) {
+                    phase_synced = false;
+                    continue;
+                }
+
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+
+                let dx_bins = ceil_clamped_usize(dx * inv_span_x_tb, max_dx_steps);
+                let dy_bins = ceil_clamped_usize(Magnitude::abs(dy) * inv_y_span_vb, max_dy_steps);
+                let steps = options.subsamples_per_segment.max(dx_bins).max(dy_bins);
+                let inv_steps = 1.0 / (steps as f64);
+                let dx_step = dx * inv_steps;
+                let dt_step = dx_step * inv_span_x_tb;
+
+                if dx_step < ui && dt_step < ui_bins {
+                    if !phase_synced || steps_since_resync >= PHASE_RESYNC_STEPS || dx >= ui {
+                        let base = fold_phase(x0 - offset, ui);
+                        let synced = base * inv_span_x_tb;
+                        t_pos = if synced >= ui_bins { 0.0 } else { synced };
+                        phase_synced = true;
+                        steps_since_resync = 0;
+                    }
+
+                    steps_since_resync += steps;
+
+                    if y0 >= y_lo && y0 <= y_hi && y1 >= y_lo && y1 <= y_hi {
+                        let mut v_pos = (y0 - y_lo) * inv_y_span_vb;
+                        let dv_step = (dy * inv_y_span_vb) * inv_steps;
+
+                        for _ in 0..steps {
+                            let v_bin = (v_pos as usize).min(max_v_bin);
+                            let mut t_copy = t_pos;
+
+                            while t_copy < time_bins_f {
+                                let t_bin = (t_copy as usize).min(max_t_bin);
+
+                                counts[t_bin * value_bins + v_bin] += 1;
+                                total_hits += 1;
+                                t_copy += ui_bins;
+                            }
+
+                            t_pos += dt_step;
+
+                            if t_pos >= ui_bins {
+                                t_pos -= ui_bins;
+                            }
+
+                            v_pos += dv_step;
+                        }
+                    } else {
+                        let mut y = y0;
+                        let dy_step = dy * inv_steps;
+
+                        for _ in 0..steps {
+                            if y >= y_lo && y <= y_hi {
+                                let v_bin = (((y - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
+                                let mut t_copy = t_pos;
+
+                                while t_copy < time_bins_f {
+                                    let t_bin = (t_copy as usize).min(max_t_bin);
+
+                                    counts[t_bin * value_bins + v_bin] += 1;
+                                    total_hits += 1;
+                                    t_copy += ui_bins;
+                                }
+                            }
+
+                            t_pos += dt_step;
+
+                            if t_pos >= ui_bins {
+                                t_pos -= ui_bins;
+                            }
+
+                            y += dy_step;
+                        }
+                    }
+                } else {
+                    phase_synced = false;
+
+                    for k in 0..steps {
+                        let alpha = (k as f64) * inv_steps;
+                        let y = Arithmetic::mul_add(alpha, dy, y0);
+
+                        if y < y_lo || y > y_hi {
+                            continue;
+                        }
+
+                        let x = Arithmetic::mul_add(alpha, dx, x0);
+                        let base = fold_phase(x - offset, ui);
+                        let v_bin = (((y - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
+                        let mut ui_copy = 0usize;
+
+                        loop {
+                            let folded = Arithmetic::mul_add(ui_copy as f64, ui, base);
+
+                            if folded >= span_x {
+                                break;
+                            }
+
+                            let t_bin = ((folded * inv_span_x_tb) as usize).min(max_t_bin);
+
+                            counts[t_bin * value_bins + v_bin] += 1;
+                            total_hits += 1;
+                            ui_copy += 1;
+                        }
+                    }
+                }
+            }
+
+            let x_last = xs[n - 1].sample_value();
+            let y_last = ys[n - 1].sample_value();
+
+            if y_last >= y_lo && y_last <= y_hi {
+                let base = fold_phase(x_last - offset, ui);
+                let v_bin = (((y_last - y_lo) * inv_y_span_vb) as usize).min(max_v_bin);
                 let mut ui_copy = 0usize;
 
                 loop {
@@ -231,17 +522,64 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
                         break;
                     }
 
-                    let t_norm = folded / span_x;
-                    let t_bin = (Float::floor(t_norm * time_bins_f) as usize).min(time_bins - 1);
+                    let t_bin = ((folded * inv_span_x_tb) as usize).min(max_t_bin);
 
                     counts[t_bin * value_bins + v_bin] += 1;
                     total_hits += 1;
                     ui_copy += 1;
                 }
             }
+        } else {
+            for i in 0..(n - 1) {
+                let x0 = xs[i].sample_value();
+                let x1 = xs[i + 1].sample_value();
+                let y0 = ys[i].sample_value();
+                let y1 = ys[i + 1].sample_value();
+
+                let dx_bins = Float::ceil(((x1 - x0) / span_x) * time_bins_f) as usize;
+                let dy_bins =
+                    Float::ceil((Magnitude::abs(y1 - y0) / y_span) * value_bins_f) as usize;
+                let steps = options
+                    .subsamples_per_segment
+                    .max(dx_bins.min(max_dx_steps))
+                    .max(dy_bins.min(max_dy_steps));
+                let steps_f = steps as f64;
+                let end_k = if i + 2 == n { steps + 1 } else { steps };
+
+                for k in 0..end_k {
+                    let alpha = (k as f64) / steps_f;
+                    let x = Arithmetic::mul_add(alpha, x1 - x0, x0);
+                    let y = Arithmetic::mul_add(alpha, y1 - y0, y0);
+
+                    if y < y_lo || y > y_hi {
+                        continue;
+                    }
+
+                    let v_norm = (y - y_lo) / y_span;
+                    let v_bin = (Float::floor(v_norm * value_bins_f) as usize).min(max_v_bin);
+
+                    let base = fold_phase(x - offset, ui);
+                    let mut ui_copy = 0usize;
+
+                    loop {
+                        let folded = Arithmetic::mul_add(ui_copy as f64, ui, base);
+
+                        if folded >= span_x {
+                            break;
+                        }
+
+                        let t_norm = folded / span_x;
+                        let t_bin = (Float::floor(t_norm * time_bins_f) as usize).min(max_t_bin);
+
+                        counts[t_bin * value_bins + v_bin] += 1;
+                        total_hits += 1;
+                        ui_copy += 1;
+                    }
+                }
+            }
         }
 
-        Ok(Self {
+        let mut grid = Self {
             time_bins,
             value_bins,
             unit_interval: options.unit_interval,
@@ -249,7 +587,18 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
             value_bounds,
             total_hits,
             counts,
-        })
+            eye_opening: None,
+        };
+
+        grid.eye_opening = grid.detect_eye_opening();
+
+        Ok((grid, cached_min_max))
+    }
+
+    /// Cached detected eye-opening geometry in bin coordinates, or `None` if the eye is closed.
+    #[inline]
+    pub fn eye_opening(&self) -> Option<EyeOpening> {
+        self.eye_opening
     }
 
     /// Number of horizontal time bins.
@@ -535,10 +884,10 @@ impl<X: SampleValue, Y: SampleValue> EyeGrid<X, Y> {
 impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> EyeGrid<X, Y> {
     /// Physical vertical opening of the detected eye in units of `Y`.
     ///
-    /// Scans the central 10% aperture around the eye's horizontal center and returns the
-    /// largest enclosed zero-hit vertical span, or `None` if the eye is closed.
+    /// Returns the cached vertical span across the central 10% aperture around the eye's
+    /// horizontal center in $O(1)$, or `None` if the eye is closed.
     pub fn eye_height(&self) -> Option<Y> {
-        let opening = self.detect_eye_opening()?;
+        let opening = self.eye_opening?;
         let y_span =
             self.value_bounds.1.into_si().to_f64() - self.value_bounds.0.into_si().to_f64();
         let height_si = ((opening.height_bins as f64) / (self.value_bins as f64)) * y_span;
@@ -552,10 +901,10 @@ impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> EyeGrid<X, Y> {
 
     /// Physical horizontal opening of the detected eye in units of `X`.
     ///
-    /// Measures the largest contiguous zero-hit horizontal span along the vertical eye
-    /// midpoint (capped at one unit interval), or `None` if the eye is closed.
+    /// Returns the cached horizontal span along the vertical eye midpoint (capped at one
+    /// unit interval) in $O(1)$, or `None` if the eye is closed.
     pub fn eye_width(&self) -> Option<X> {
-        let opening = self.detect_eye_opening()?;
+        let opening = self.eye_opening?;
         let ui_si = self.unit_interval.into_si().to_f64();
         let span_x_si = ui_si * self.span_uis;
         let width_si =
@@ -568,10 +917,10 @@ impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> EyeGrid<X, Y> {
         Some(X::from_si(X::Scalar::from_f64(width_si)))
     }
 
-    /// Physical `(t_center, v_center)` coordinates of the detected eye opening, or `None`
-    /// if the eye is closed.
+    /// Physical `(t_center, v_center)` coordinates of the detected eye opening in $O(1)$,
+    /// or `None` if the eye is closed.
     pub fn eye_center(&self) -> Option<(X, Y)> {
-        let opening = self.detect_eye_opening()?;
+        let opening = self.eye_opening?;
         let ui_si = self.unit_interval.into_si().to_f64();
         let span_x_si = ui_si * self.span_uis;
         let y_lo_si = self.value_bounds.0.into_si().to_f64();
@@ -965,7 +1314,7 @@ impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> Pam4EyeGrid<X, Y>
         A: AsRef<[X]>,
         B: AsRef<[Y]>,
     {
-        let inner = EyeGrid::from_trace(trace, options.grid)?;
+        let (inner, cached_min_max) = EyeGrid::from_trace_with_min_max(trace, options.grid)?;
 
         let nominal_levels = match options.nominal_levels {
             Some(levels) => {
@@ -991,7 +1340,7 @@ impl<X: SampleValue + Coordinate, Y: SampleValue + Coordinate> Pam4EyeGrid<X, Y>
                 levels
             }
             None => {
-                let (min_y, max_y) = trace.min_max();
+                let (min_y, max_y) = cached_min_max.unwrap_or_else(|| trace.min_max());
                 let raw_lo = min_y.into_si().to_f64();
                 let raw_hi = max_y.into_si().to_f64();
 

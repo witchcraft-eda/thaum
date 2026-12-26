@@ -229,11 +229,13 @@ pub use extrude::{
     triangulate_polygon_2d,
 };
 pub use fem::{
-    AmsOperatorData, CgReport, CooBuilder, DecHodgeStars, H1Order, NedelecOrder, SparseCsrMatrix,
-    TetGeometry, TetQuadPoint, TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load,
-    assemble_h1_stiffness_and_mass, assemble_nedelec_curl_curl_and_mass, assemble_nedelec_load,
+    AmsOperatorData, CgReport, CooBuilder, DecHodgeStars, H1Order, LobpcgOptions, LobpcgReport,
+    NedelecOrder, SparseCsrMatrix, SpdPreconditioner, TetGeometry, TetQuadPoint,
+    TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load, assemble_h1_stiffness_and_mass,
+    assemble_nedelec_curl_curl_and_mass, assemble_nedelec_load,
     assemble_raviart_thomas_div_and_mass, assemble_raviart_thomas_load, build_ams_operator_data,
-    solve_generalized_spd_eigen, solve_spd_cg,
+    solve_generalized_spd_eigen, solve_generalized_spd_lobpcg, solve_spd_cg, solve_spd_pcg,
+    symmetric_tridiag_eigen,
 };
 pub use generate::{
     Cdt2dDomain, Cdt2dOptions, Cdt2dResult, PdkStackLayer3D, RefinementOptions, RefinementReport,

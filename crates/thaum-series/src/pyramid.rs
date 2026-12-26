@@ -591,6 +591,30 @@ fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
     Some(levels)
 }
 
+/// Construct coarse pyramid levels `1..` directly from borrowed `axis` and `values` slices
+/// using the SIMD 128-byte-tile builder and fused validation without cloning level-0 arrays
+/// into `Arc<[_]>`.
+pub(crate) fn build_coarse_levels_borrowed<X: SampleValue, Y: SampleValue>(
+    axis: &[X],
+    values: &[Y],
+    fanout: usize,
+) -> Result<Vec<Vec<PyramidBucket<X, Y>>>, TraceError> {
+    if fanout < 2 {
+        return Err(TraceError::Shape);
+    }
+
+    if !fast_axis_valid(axis, values) {
+        Trace::from_slices(axis, values)?;
+    }
+
+    let Some(levels) = build_levels::<X, Y, true>(axis, values, fanout) else {
+        Trace::from_slices(axis, values)?;
+        unreachable!("Trace::from_slices rejects non-finite values");
+    };
+
+    Ok(levels)
+}
+
 impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
     /// Build a zoom pyramid from an already-validated [`Trace`] with the requested `fanout`.
     ///
@@ -626,19 +650,7 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
     /// Returns [`TraceError::Shape`] if `fanout < 2`, or another [`TraceError`] if `axis`
     /// and `values` fail trace validation.
     pub fn from_slices(axis: &[X], values: &[Y], fanout: usize) -> Result<Self, TraceError> {
-        if fanout < 2 {
-            return Err(TraceError::Shape);
-        }
-
-        if !fast_axis_valid(axis, values) {
-            Trace::from_slices(axis, values)?;
-        }
-
-        let Some(levels) = build_levels::<X, Y, true>(axis, values, fanout) else {
-            Trace::from_slices(axis, values)?;
-            unreachable!("Trace::from_slices rejects non-finite values");
-        };
-
+        let levels = build_coarse_levels_borrowed(axis, values, fanout)?;
         let axis: Arc<[X]> = Arc::from(axis);
         let values: Arc<[Y]> = Arc::from(values);
 
@@ -657,19 +669,7 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
     /// Returns [`TraceError::Shape`] if `fanout < 2`, or another [`TraceError`] if `axis`
     /// and `values` fail trace validation.
     pub fn new(axis: Vec<X>, values: Vec<Y>, fanout: usize) -> Result<Self, TraceError> {
-        if fanout < 2 {
-            return Err(TraceError::Shape);
-        }
-
-        if !fast_axis_valid(&axis, &values) {
-            Trace::from_slices(&axis, &values)?;
-        }
-
-        let Some(levels) = build_levels::<X, Y, true>(&axis, &values, fanout) else {
-            Trace::from_slices(&axis, &values)?;
-            unreachable!("Trace::from_slices rejects non-finite values");
-        };
-
+        let levels = build_coarse_levels_borrowed(&axis, &values, fanout)?;
         let axis: Arc<[X]> = Arc::from(axis);
         let values: Arc<[Y]> = Arc::from(values);
 
@@ -692,18 +692,7 @@ impl<X: SampleValue, Y: SampleValue> WaveformPyramid<X, Y> {
         values: Arc<[Y]>,
         fanout: usize,
     ) -> Result<Self, TraceError> {
-        if fanout < 2 {
-            return Err(TraceError::Shape);
-        }
-
-        if !fast_axis_valid(&axis, &values) {
-            Trace::from_slices(&axis, &values)?;
-        }
-
-        let Some(levels) = build_levels::<X, Y, true>(&axis, &values, fanout) else {
-            Trace::from_slices(&axis, &values)?;
-            unreachable!("Trace::from_slices rejects non-finite values");
-        };
+        let levels = build_coarse_levels_borrowed(&axis, &values, fanout)?;
 
         Ok(Self {
             axis,
@@ -1527,5 +1516,26 @@ mod tests {
         assert_eq!(b0.x_max, xs[0]);
         let pyr_tiny = WaveformPyramid::from_slices(&xs[..3], &flat_y, 2).unwrap();
         assert_eq!(pyr_tiny.level_buckets(1).unwrap()[0].x_min, xs[0]);
+
+        // Verify borrowed coarse-level builder matches WaveformPyramid::from_slices identically.
+        for &fanout in &[2usize, 4, 17, 64] {
+            let borrowed = build_coarse_levels_borrowed(&xs, &ys, fanout).unwrap();
+            let full = WaveformPyramid::from_slices(&xs, &ys, fanout).unwrap();
+
+            assert_eq!(borrowed.len(), full.level_count() - 1);
+
+            for (idx, level) in borrowed.iter().enumerate() {
+                assert_eq!(level.as_slice(), full.level_buckets(idx + 1).unwrap());
+            }
+        }
+
+        assert_eq!(
+            build_coarse_levels_borrowed(&xs, &ys, 1).unwrap_err(),
+            TraceError::Shape
+        );
+        assert_eq!(
+            build_coarse_levels_borrowed(&bad_xs, &ys, 4).unwrap_err(),
+            Trace::from_slices(&bad_xs, &ys).unwrap_err()
+        );
     }
 }

@@ -5,9 +5,11 @@ use core::cell::Cell;
 use thaum::f64::*;
 use thaum::{One, QuantitySpace, Zero, quantity_space};
 use thaum_autodiff::{
-    CheckedBranch, DifferentiationError, DynamicHessian, HyperDual, LinearizationError,
+    CheckedBranch, DifferentiationError, DualRevVar, DynamicHessian, HyperDual, LinearizationError,
     RealFunctions, SecondDerivative, SquareRoot, TypedHessian, hessian, hessian_dynamic,
-    second_derivative, try_hessian, try_hessian_dynamic, try_second_derivative,
+    hessian_forward_over_reverse, hessian_forward_over_reverse_dynamic, hvp, hvp_dynamic,
+    second_derivative, try_hessian, try_hessian_dynamic, try_hessian_forward_over_reverse,
+    try_hessian_forward_over_reverse_dynamic, try_hvp, try_hvp_dynamic, try_second_derivative,
 };
 
 fn assert_close_f64(actual: f64, expected: f64, tol: f64, label: &str) {
@@ -1543,5 +1545,671 @@ fn error_handling_empty_nonfinite_inconsistent_and_fallible() {
     assert_eq!(
         HyperDual::variable(2.0_f64).try_clamp(HyperDual::constant(2.0), HyperDual::constant(5.0)),
         Err(DifferentiationError::Nondifferentiable)
+    );
+}
+
+#[test]
+fn hyper_dual_one_recip_extreme_scales_subnormals_and_pow_edges() {
+    // Huge denominators where 1 / d underflows to subnormal/zero (cold fallback preserves exact ratio).
+    let huge = 1e308_f64;
+    let a = HyperDual::new(huge, huge, 0.5 * huge, 0.25 * huge);
+    let b = HyperDual::new(huge, 0.0, 0.0, 0.0);
+    let q = a / b;
+
+    assert_close_f64(q.value, 1.0, 1e-14, "huge div value");
+    assert_close_f64(q.eps1, 1.0, 1e-14, "huge div eps1");
+    assert_close_f64(q.eps2, 0.5, 1e-14, "huge div eps2");
+    assert_close_f64(q.eps12, 0.25, 1e-14, "huge div eps12");
+
+    let qs = a / huge;
+    assert_close_f64(qs.value, 1.0, 1e-14, "huge div_scalar value");
+    assert_close_f64(qs.eps12, 0.25, 1e-14, "huge div_scalar eps12");
+
+    // Tiny subnormal denominators where 1 / d overflows to +inf.
+    let tiny = f64::MIN_POSITIVE * 0.25;
+    let a_tiny = HyperDual::new(tiny, tiny, 2.0 * tiny, 0.0);
+    let b_tiny = HyperDual::new(tiny, 0.0, 0.0, 0.0);
+    let q_tiny = a_tiny / b_tiny;
+
+    assert_close_f64(q_tiny.value, 1.0, 1e-14, "subnormal div value");
+    assert_close_f64(q_tiny.eps1, 1.0, 1e-14, "subnormal div eps1");
+    assert_close_f64(q_tiny.eps2, 2.0, 1e-14, "subnormal div eps2");
+    assert_close_f64(q_tiny.eps12, 0.0, 1e-14, "subnormal div eps12");
+
+    // Large tanh saturates cleanly without inf/inf NaN.
+    let th_pos = HyperDual::variable(1000.0_f64).tanh();
+    let th_neg = HyperDual::variable(-1000.0_f64).tanh();
+
+    assert_eq!(th_pos, HyperDual::new(1.0, 0.0, 0.0, 0.0));
+    assert_eq!(th_neg, HyperDual::new(-1.0, 0.0, 0.0, 0.0));
+
+    // Large atan avoids x^2 overflow via hypot fallback.
+    let at_huge = HyperDual::variable(1e200_f64).atan();
+
+    assert!(at_huge.is_finite());
+    assert_close_f64(
+        at_huge.value,
+        core::f64::consts::FRAC_PI_2,
+        1e-14,
+        "huge atan value",
+    );
+    assert_eq!(at_huge.eps1, 0.0);
+
+    // Large hypot and atan2 avoid intermediate overflow.
+    let hy_huge = HyperDual::partial1(3e200_f64).hypot(HyperDual::partial2(4e200_f64));
+
+    assert!(hy_huge.is_finite());
+    assert_close_f64(hy_huge.value, 5e200, 1e-14, "huge hypot value");
+    assert_close_f64(hy_huge.eps1, 0.6, 1e-14, "huge hypot eps1");
+    assert_close_f64(hy_huge.eps2, 0.8, 1e-14, "huge hypot eps2");
+
+    // powi / powf_real edge exponents (including x = 0 and negative/fractional exponents).
+    for exp in [-3_i32, -2, -1, 0, 1, 2, 3, 4, 5, 7] {
+        let x = 1.6_f64;
+        let p = HyperDual::variable(x).powi(exp);
+        let ef = f64::from(exp);
+
+        assert_close_f64(p.value, x.powi(exp), 1e-14, &format!("powi({exp}) val"));
+        assert_close_f64(
+            p.eps1,
+            ef * x.powi(exp - 1),
+            1e-13,
+            &format!("powi({exp}) d1"),
+        );
+        assert_close_f64(
+            p.eps12,
+            ef * (ef - 1.0) * x.powi(exp - 2),
+            1e-13,
+            &format!("powi({exp}) d2"),
+        );
+    }
+
+    for exp in [3_i32, 4, 5] {
+        assert_eq!(HyperDual::variable(0.0_f64).powi(exp), HyperDual::ZERO);
+    }
+
+    for exp in [-2.5_f64, -1.0, -0.5, 0.5, 1.5, 2.0, 3.5] {
+        let x = 1.8_f64;
+        let p = HyperDual::variable(x).powf_real(exp);
+
+        assert_close_f64(
+            p.value,
+            x.powf(exp),
+            1e-14,
+            &format!("powf_real({exp}) val"),
+        );
+        assert_close_f64(
+            p.eps1,
+            exp * x.powf(exp - 1.0),
+            1e-13,
+            &format!("powf_real({exp}) d1"),
+        );
+        assert_close_f64(
+            p.eps12,
+            exp * (exp - 1.0) * x.powf(exp - 2.0),
+            1e-13,
+            &format!("powf_real({exp}) d2"),
+        );
+    }
+
+    assert_eq!(HyperDual::variable(0.0_f64).powf_real(3.5), HyperDual::ZERO);
+    assert!(HyperDual::variable(f64::NAN).recip().value.is_nan());
+    assert!(HyperDual::variable(0.0_f64).recip().value.is_infinite());
+}
+
+#[test]
+fn forward_over_reverse_typed_spaces_hvp_and_elementary_parity() {
+    // 1. PendulumState: TypedHessian via FoR (3 evals) vs HyperDual (6 evals) + HVP.
+    let g = 9.80665_f64;
+    let state: PendulumState = PendulumState {
+        mass: 2.5 * kilogram,
+        length: 120.0 * centimeter,
+        angle: 30.0 * degree,
+    };
+
+    let hd: TypedHessian<PendulumState, Energy> = hessian(
+        |[m, l, th]: [HyperDual<f64>; 3]| m * g * l * (1.0 - th.cos()),
+        state,
+    )
+    .unwrap();
+    let for_res: TypedHessian<PendulumState, Energy> = hessian_forward_over_reverse(
+        |_tape, [m, l, th]: [DualRevVar<'_, f64>; 3]| m * g * l * (1.0 - th.cos()),
+        state,
+    )
+    .unwrap();
+
+    assert_eq!(hd.evaluations, 6);
+    assert_eq!(for_res.evaluations, 3);
+    assert_close_f64(
+        for_res.value.in_unit(joule),
+        hd.value.in_unit(joule),
+        1e-14,
+        "pendulum FoR value",
+    );
+
+    for i in 0..3 {
+        assert_close_f64(
+            for_res.gradient_si[i],
+            hd.gradient_si[i],
+            1e-13,
+            &format!("pendulum FoR grad[{i}]"),
+        );
+
+        for j in 0..3 {
+            assert_eq!(for_res.entry_si(i, j), for_res.entry_si(j, i));
+            assert_close_f64(
+                for_res.entry_si(i, j),
+                hd.entry_si(i, j),
+                1e-13,
+                &format!("pendulum FoR H[{i}][{j}]"),
+            );
+        }
+    }
+
+    let dir: PendulumState = PendulumState {
+        mass: 0.3 * kilogram,
+        length: -0.15 * meter,
+        angle: 5.0 * degree,
+    };
+    let hvp_res =
+        hvp::<PendulumState, Energy>(|_tape, [m, l, th]| m * g * l * (1.0 - th.cos()), state, dir)
+            .unwrap();
+    let dir_coords = dir.into_coordinates();
+
+    for i in 0..3 {
+        let mut expected_hv = 0.0_f64;
+
+        for (j, &dj) in dir_coords.iter().enumerate() {
+            expected_hv += hd.entry_si(i, j) * dj;
+        }
+
+        assert_close_f64(
+            hvp_res.gradient_si[i],
+            hd.gradient_si[i],
+            1e-13,
+            &format!("pendulum HVP grad[{i}]"),
+        );
+        assert_close_f64(
+            hvp_res.product_si[i],
+            expected_hv,
+            1e-13,
+            &format!("pendulum HVP[{i}]"),
+        );
+    }
+
+    assert_close_f64(
+        hvp_res.directional_derivative(dir).in_unit(joule),
+        hd.directional_derivative(dir).in_unit(joule),
+        1e-13,
+        "pendulum HVP directional_derivative",
+    );
+    assert_close_f64(
+        hvp_res.curvature(dir).in_unit(joule),
+        hd.quadratic_form(dir, dir).in_unit(joule),
+        1e-13,
+        "pendulum HVP curvature",
+    );
+
+    // 2. RLC impedance squared: 4 evals vs 10 evals.
+    let rlc_state: RlcState = RlcState {
+        resistance: 50.0 * ohm,
+        inductance: 10.0 * millihenry,
+        capacitance: 2.0 * microfarad,
+        omega: 5000.0 * radian / second,
+    };
+    let rlc_hd: TypedHessian<RlcState, f64> = hessian(
+        |[r, l, c, w]: [HyperDual<f64>; 4]| {
+            let reactance = w * l - (w * c).recip();
+            r.square() + reactance.square()
+        },
+        rlc_state,
+    )
+    .unwrap();
+    let rlc_for: TypedHessian<RlcState, f64> = hessian_forward_over_reverse(
+        |_tape, [r, l, c, w]: [DualRevVar<'_, f64>; 4]| {
+            let reactance = w * l - (w * c).recip();
+            r.square() + reactance.square()
+        },
+        rlc_state,
+    )
+    .unwrap();
+
+    assert_eq!(rlc_for.evaluations, 4);
+
+    for i in 0..4 {
+        assert_close_f64(
+            rlc_for.gradient_si[i],
+            rlc_hd.gradient_si[i],
+            1e-13,
+            &format!("rlc FoR grad[{i}]"),
+        );
+
+        for j in 0..4 {
+            assert_close_f64(
+                rlc_for.entry_si(i, j),
+                rlc_hd.entry_si(i, j),
+                1e-13,
+                &format!("rlc FoR H[{i}][{j}]"),
+            );
+        }
+    }
+
+    // 3. Comprehensive elementary function parity on DualRevVar vs HyperDual.
+    let p = [0.55_f64, 1.45, 0.35, 1.85];
+    let elem_hd = hessian_dynamic(
+        |x: &[HyperDual<f64>]| {
+            let (s0, c0) = x[0].sin_cos();
+            let (sh2, ch2) = x[2].sinh_cosh();
+            s0 * x[1].exp()
+                + c0 * x[1].ln()
+                + x[0].tan() * x[2].tanh()
+                + x[0].asin() * x[2].acos()
+                + x[1].atan() * x[0].atan2(x[1])
+                + sh2.mul_add(ch2, x[3].acosh())
+                + x[0].asinh() * x[2].atanh()
+                + x[1].sqrt() * x[3].cbrt()
+                + x[1].powi(3)
+                + x[3].powf_real(1.7)
+                + x[1].powf(x[2])
+                + x[0].hypot(x[1])
+                + x[0].exp2()
+                + x[2].exp_m1()
+                + x[2].ln_1p()
+                + x[1].log2()
+                + x[3].log10()
+                + x[3].log(3.0)
+                + (-x[0]).abs()
+        },
+        &p,
+    )
+    .unwrap();
+    let elem_for = hessian_forward_over_reverse_dynamic(
+        |x: &[DualRevVar<'_, f64>]| {
+            let (s0, c0) = x[0].sin_cos();
+            let (sh2, ch2) = x[2].sinh_cosh();
+            s0 * x[1].exp()
+                + c0 * x[1].ln()
+                + x[0].tan() * x[2].tanh()
+                + x[0].asin() * x[2].acos()
+                + x[1].atan() * x[0].atan2(x[1])
+                + sh2.mul_add(ch2, x[3].acosh())
+                + x[0].asinh() * x[2].atanh()
+                + x[1].sqrt() * x[3].cbrt()
+                + x[1].powi(3)
+                + x[3].powf(1.7)
+                + x[1].pow_var(x[2])
+                + x[0].hypot(x[1])
+                + x[0].exp2()
+                + x[2].exp_m1()
+                + x[2].ln_1p()
+                + x[1].log2()
+                + x[3].log10()
+                + x[3].log(3.0)
+                + (-x[0]).abs()
+        },
+        &p,
+    )
+    .unwrap();
+
+    assert_eq!(elem_for.evaluations, 4);
+    assert_close_f64(elem_for.value, elem_hd.value, 1e-14, "elem FoR value");
+
+    for i in 0..4 {
+        assert_close_f64(
+            elem_for.gradient[i],
+            elem_hd.gradient[i],
+            1e-13,
+            &format!("elem FoR grad[{i}]"),
+        );
+
+        for j in 0..4 {
+            assert_eq!(elem_for.entry(i, j), elem_for.entry(j, i));
+            assert_close_f64(
+                elem_for.entry(i, j),
+                elem_hd.entry(i, j),
+                1e-13,
+                &format!("elem FoR H[{i}][{j}]"),
+            );
+        }
+    }
+
+    // 4. erf / erfc second derivatives on DualRevVar against closed-form analytic derivatives.
+    let x_erf = 0.7_f64;
+    let h_erf = hessian_forward_over_reverse_dynamic(
+        |x: &[DualRevVar<'_, f64>]| x[0].erf() + 2.0 * x[1].erfc(),
+        &[x_erf, -0.4],
+    )
+    .unwrap();
+    let c = core::f64::consts::FRAC_2_SQRT_PI;
+    let e0 = (-x_erf * x_erf).exp();
+    let e1 = (-0.16_f64).exp();
+
+    assert_close_f64(h_erf.gradient[0], c * e0, 1e-13, "erf d1");
+    assert_close_f64(h_erf.entry(0, 0), -2.0 * x_erf * c * e0, 1e-13, "erf d2");
+    assert_close_f64(h_erf.gradient[1], -2.0 * c * e1, 1e-13, "erfc d1");
+    assert_close_f64(h_erf.entry(1, 1), 4.0 * (-0.4) * c * e1, 1e-13, "erfc d2");
+
+    // 5. f32 precision FoR Hessian matches f32 HyperDual.
+    let p32 = [0.6_f32, 1.3, -0.4];
+    let hd32 = hessian_dynamic(
+        |x: &[HyperDual<f32>]| (x[0] * x[1]).exp() + x[2].sin() / (1.0_f32 + x[0].square()),
+        &p32,
+    )
+    .unwrap();
+    let for32 = hessian_forward_over_reverse_dynamic(
+        |x: &[DualRevVar<'_, f32>]| (x[0] * x[1]).exp() + x[2].sin() / (1.0_f32 + x[0].square()),
+        &p32,
+    )
+    .unwrap();
+
+    assert_eq!(for32.evaluations, 3);
+
+    for i in 0..3 {
+        assert_close_f32(for32.gradient[i], hd32.gradient[i], 1e-5, "f32 FoR grad");
+
+        for j in 0..3 {
+            assert_close_f32(for32.entry(i, j), hd32.entry(i, j), 1e-5, "f32 FoR H");
+        }
+    }
+}
+
+#[test]
+fn forward_over_reverse_20d_and_100d_hessian_parity_under_1e13() {
+    // ── 20-variable dense coupled nonlinear benchmark ─────────────────────────
+    const N20: usize = 20;
+    const N100: usize = 100;
+    let x20: Vec<f64> = (0..N20)
+        .map(|i| 0.25 + 0.04 * (i as f64) * if i % 2 == 0 { 1.0 } else { -0.7 })
+        .collect();
+
+    let hd20 = hessian_dynamic(
+        |x: &[HyperDual<f64>]| {
+            let mut sum = HyperDual::ZERO;
+            let mut mean = HyperDual::ZERO;
+
+            for i in 0..x.len() {
+                let next = x[(i + 1) % x.len()];
+                let skip = x[(i + 5) % x.len()];
+                sum += (0.2 * x[i] * next).exp()
+                    + x[i].sin() * (skip.square()).ln_1p()
+                    + (1.0 - x[i]).square() / (2.0 + next.square());
+                mean += x[i];
+            }
+
+            let scaled_mean = mean / (x.len() as f64);
+            sum + 0.5 * scaled_mean.powi(3)
+        },
+        &x20,
+    )
+    .unwrap();
+
+    let for20 = hessian_forward_over_reverse_dynamic(
+        |x: &[DualRevVar<'_, f64>]| {
+            let mut sum = x[0].tape().constant(0.0);
+            let mut mean = x[0].tape().constant(0.0);
+
+            for i in 0..x.len() {
+                let next = x[(i + 1) % x.len()];
+                let skip = x[(i + 5) % x.len()];
+                sum += (0.2 * x[i] * next).exp()
+                    + x[i].sin() * (skip.square()).ln_1p()
+                    + (1.0 - x[i]).square() / (2.0 + next.square());
+                mean += x[i];
+            }
+
+            let scaled_mean = mean / (x.len() as f64);
+            sum + 0.5 * scaled_mean.powi(3)
+        },
+        &x20,
+    )
+    .unwrap();
+
+    assert_eq!(hd20.evaluations, N20 * (N20 + 1) / 2);
+    assert_eq!(for20.evaluations, N20);
+    assert_close_f64(for20.value, hd20.value, 1e-14, "20D value");
+
+    for i in 0..N20 {
+        assert_close_f64(
+            for20.gradient[i],
+            hd20.gradient[i],
+            1e-13,
+            &format!("20D grad[{i}]"),
+        );
+
+        for j in 0..N20 {
+            assert_eq!(for20.entry(i, j), for20.entry(j, i));
+            assert_close_f64(
+                for20.entry(i, j),
+                hd20.entry(i, j),
+                1e-13,
+                &format!("20D H[{i}][{j}]"),
+            );
+        }
+    }
+
+    // ── 100-variable dense coupled nonlinear benchmark ────────────────────────
+    // 100 evaluations for FoR vs 5050 for HyperDual (50.5x fewer evals).
+    let x100: Vec<f64> = (0..N100)
+        .map(|i| 0.15 + 0.008 * ((i as f64) - 50.0))
+        .collect();
+    let v100: Vec<f64> = (0..N100)
+        .map(|i| if i % 3 == 0 { 0.5 } else { -0.25 } + 0.003 * (i as f64))
+        .collect();
+
+    let for100 = hessian_forward_over_reverse_dynamic(
+        |x: &[DualRevVar<'_, f64>]| {
+            let mut sum = x[0].tape().constant(0.0);
+            let mut mean = x[0].tape().constant(0.0);
+
+            for i in 0..x.len() {
+                let next = x[(i + 1) % x.len()];
+                let far = x[(i + 13) % x.len()];
+                sum += (0.15 * x[i] * next).exp()
+                    + x[i].cos() * (far.square()).ln_1p()
+                    + (1.0 - x[i]).square() / (2.5 + next.square());
+                mean += x[i];
+            }
+
+            let scaled_mean = mean / (x.len() as f64);
+            sum + 2.0 * scaled_mean.powi(3)
+        },
+        &x100,
+    )
+    .unwrap();
+
+    assert_eq!(for100.evaluations, N100);
+    assert_eq!(for100.dim(), N100);
+
+    // Verify full 100x100 Hessian parity (< 1e-13 relative error) against HyperDual
+    // across all diagonal entries plus a dense cross-section of off-diagonal entries
+    // (including nearest-neighbor, stride-13, and mean-field dense couplings).
+    let eval_100_hd = |x: &[HyperDual<f64>]| {
+        let mut sum = HyperDual::ZERO;
+        let mut mean = HyperDual::ZERO;
+
+        for i in 0..x.len() {
+            let next = x[(i + 1) % x.len()];
+            let far = x[(i + 13) % x.len()];
+            sum += (0.15 * x[i] * next).exp()
+                + x[i].cos() * (far.square()).ln_1p()
+                + (1.0 - x[i]).square() / (2.5 + next.square());
+            mean += x[i];
+        }
+
+        let scaled_mean = mean / (x.len() as f64);
+        sum + 2.0 * scaled_mean.powi(3)
+    };
+
+    let mut seeds: Vec<HyperDual<f64>> = x100.iter().copied().map(HyperDual::constant).collect();
+
+    for i in 0..N100 {
+        seeds[i] = HyperDual::variable(x100[i]);
+        let diag = eval_100_hd(&seeds);
+        seeds[i] = HyperDual::constant(x100[i]);
+
+        assert_close_f64(
+            for100.gradient[i],
+            diag.eps1,
+            1e-13,
+            &format!("100D grad[{i}]"),
+        );
+        assert_close_f64(
+            for100.entry(i, i),
+            diag.eps12,
+            1e-13,
+            &format!("100D H[{i}][{i}]"),
+        );
+
+        for offset in [1_usize, 13, 37] {
+            let j = (i + offset) % N100;
+            seeds[i] = HyperDual::partial1(x100[i]);
+            seeds[j] = HyperDual::partial2(x100[j]);
+            let mixed = eval_100_hd(&seeds);
+            seeds[i] = HyperDual::constant(x100[i]);
+            seeds[j] = HyperDual::constant(x100[j]);
+
+            assert_eq!(for100.entry(i, j), for100.entry(j, i));
+            assert_close_f64(
+                for100.entry(i, j),
+                mixed.eps12,
+                1e-13,
+                &format!("100D H[{i}][{j}]"),
+            );
+        }
+    }
+
+    // Also verify single-pass 100D HVP against the full 100x100 Hessian * v100.
+    let hvp100 = hvp_dynamic(
+        |x: &[DualRevVar<'_, f64>]| {
+            let mut sum = x[0].tape().constant(0.0);
+            let mut mean = x[0].tape().constant(0.0);
+
+            for i in 0..x.len() {
+                let next = x[(i + 1) % x.len()];
+                let far = x[(i + 13) % x.len()];
+                sum += (0.15 * x[i] * next).exp()
+                    + x[i].cos() * (far.square()).ln_1p()
+                    + (1.0 - x[i]).square() / (2.5 + next.square());
+                mean += x[i];
+            }
+
+            let scaled_mean = mean / (x.len() as f64);
+            sum + 2.0 * scaled_mean.powi(3)
+        },
+        &x100,
+        &v100,
+    )
+    .unwrap();
+
+    assert_eq!(hvp100.dim(), N100);
+    assert_close_f64(hvp100.value, for100.value, 1e-14, "100D HVP value");
+
+    for i in 0..N100 {
+        let mut expected_hv = 0.0_f64;
+
+        for (j, &vj) in v100.iter().enumerate() {
+            expected_hv += for100.entry(i, j) * vj;
+        }
+
+        assert_close_f64(
+            hvp100.gradient[i],
+            for100.gradient[i],
+            1e-13,
+            &format!("100D HVP grad[{i}]"),
+        );
+        assert_close_f64(
+            hvp100.product[i],
+            expected_hv,
+            1e-13,
+            &format!("100D HVP[{i}]"),
+        );
+    }
+}
+
+#[test]
+fn forward_over_reverse_error_paths_and_checked_traits() {
+    // EmptySpace & length mismatch.
+    assert_eq!(
+        hessian_forward_over_reverse::<EmptySpace, f64>(|tape, _| tape.constant(1.0), EmptySpace),
+        Err(DifferentiationError::EmptySpace)
+    );
+    assert_eq!(
+        hessian_forward_over_reverse_dynamic::<f64>(|x| x[0], &[]),
+        Err(DifferentiationError::EmptySpace)
+    );
+    assert_eq!(
+        hvp::<EmptySpace, f64>(|tape, _| tape.constant(1.0), EmptySpace, EmptySpace),
+        Err(DifferentiationError::EmptySpace)
+    );
+    assert_eq!(
+        hvp_dynamic::<f64>(|x| x[0], &[], &[]),
+        Err(DifferentiationError::EmptySpace)
+    );
+    assert_eq!(
+        hvp_dynamic::<f64>(|x| x[0], &[1.0, 2.0], &[1.0]),
+        Err(DifferentiationError::InvalidStep)
+    );
+
+    // Non-finite inputs, directions, outputs, and derivatives.
+    assert_eq!(
+        hessian_forward_over_reverse_dynamic(|x: &[DualRevVar<'_, f64>]| x[0].ln(), &[-1.0]),
+        Err(DifferentiationError::NonFinite)
+    );
+    assert_eq!(
+        hessian_forward_over_reverse_dynamic(|x: &[DualRevVar<'_, f64>]| x[0].sqrt(), &[0.0]),
+        Err(DifferentiationError::NonFinite)
+    );
+    assert_eq!(
+        hvp_dynamic(|x: &[DualRevVar<'_, f64>]| x[0] * x[0], &[1.0], &[f64::NAN]),
+        Err(DifferentiationError::NonFinite)
+    );
+
+    // InconsistentModel across passes.
+    let calls = Cell::new(0usize);
+    assert_eq!(
+        hessian_forward_over_reverse_dynamic(
+            |x: &[DualRevVar<'_, f64>]| {
+                let n = calls.get();
+                calls.set(n + 1);
+                x[0] * x[1] + (n as f64)
+            },
+            &[2.0, 3.0]
+        ),
+        Err(DifferentiationError::InconsistentModel)
+    );
+
+    // Fallible callbacks & CheckedBranch / SquareRoot / RealFunctions on DualRevVar.
+    let ok_state: KineticState = KineticState {
+        mass: 2.0 * kilogram,
+        velocity: 3.0 * meter / second,
+    };
+
+    assert_eq!(
+        try_hessian_forward_over_reverse::<KineticState, Energy, DifferentiationError>(
+            |_tape, [m, _v]| (-m).try_sqrt(),
+            ok_state,
+        ),
+        Err(LinearizationError::Model(
+            DifferentiationError::OutsideDomain
+        ))
+    );
+    assert_eq!(
+        try_hessian_forward_over_reverse_dynamic::<f64, DifferentiationError>(
+            |x| x[0].try_ln(),
+            &[-2.0],
+        ),
+        Err(LinearizationError::Model(
+            DifferentiationError::OutsideDomain
+        ))
+    );
+    assert_eq!(
+        try_hvp::<KineticState, Energy, &str>(|_tape, _| Err("hvp_typed_err"), ok_state, ok_state),
+        Err(LinearizationError::Model("hvp_typed_err"))
+    );
+    assert_eq!(
+        try_hvp_dynamic::<f64, DifferentiationError>(|x| x[0].try_abs(), &[0.0], &[1.0],),
+        Err(LinearizationError::Model(
+            DifferentiationError::Nondifferentiable
+        ))
     );
 }

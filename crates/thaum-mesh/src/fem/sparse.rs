@@ -1,6 +1,7 @@
 //! Pure-Rust compressed sparse row (CSR) linear algebra, COO triplet assembly, Dirichlet
-//! elimination, Jacobi-preconditioned Conjugate Gradient, and symmetric / generalized SPD
-//! eigensolvers for finite-element discretizations.
+//! elimination, Jacobi / SSOR / IC(0) preconditioned Conjugate Gradient, Householder–QL dense
+//! symmetric / generalized SPD eigensolvers, and sparse preconditioned LOBPCG for finite-element
+//! discretizations.
 //!
 //! All routines are `#![no_std]` + `alloc` and `#![forbid(unsafe_code)]`, using cross-ISA
 //! `thaum` scalar math traits (`Elementary`, `Float`, `Magnitude`) so finite-element
@@ -15,8 +16,15 @@ use thaum::{Elementary, Float, Magnitude};
 
 use crate::mesh::MeshError;
 
-/// Default maximum cyclic Jacobi sweeps used by [`solve_generalized_spd_eigen`].
+/// Fallback cyclic Jacobi sweep cap if implicit tridiagonal QL ever stalls on a pathological
+/// block.
 const DEFAULT_JACOBI_SWEEPS: usize = 128;
+
+/// Maximum implicit QL iterations permitted per eigenvalue before falling back to Jacobi.
+const MAX_TQL2_ITERS_PER_EVAL: usize = 64;
+
+/// Maximum number of geometric diagonal-shift attempts in [`SpdPreconditioner::Ic0`].
+const MAX_IC0_SHIFT_ATTEMPTS: usize = 20;
 
 /// Threshold above which `diff / (2 * a_pq)` switches to its asymptotic expansion `a_pq / diff`
 /// to prevent intermediate overflow in Jacobi Givens rotations.
@@ -25,6 +33,12 @@ const JACOBI_ASYMPTOTIC_RATIO: f64 = 1e150;
 /// Relative Cholesky diagonal pivot tolerance catching rank-deficient matrices up to floating-point
 /// rounding noise while remaining scale-invariant across physical SI magnitudes.
 const CHOLESKY_PIVOT_REL_TOL: f64 = 8.0 * f64::EPSILON;
+
+/// Threshold below which squared norms fall back to scaled [`vec_norm2`] to avoid underflow.
+const NORM_SQ_SAFE_MIN: f64 = 1e-280;
+
+/// Threshold above which squared norms fall back to scaled [`vec_norm2`] to avoid overflow.
+const NORM_SQ_SAFE_MAX: f64 = 1e280;
 
 /// Compressed Sparse Row (CSR) double-precision matrix with strictly ascending column indices
 /// within every row and finite stored values.
@@ -41,8 +55,8 @@ pub struct SparseCsrMatrix {
 impl SparseCsrMatrix {
     /// Construct a CSR matrix from `(row, col, value)` triplets.
     ///
-    /// Duplicate `(row, col)` entries are summed in stable insertion order and column indices
-    /// within each row are sorted strictly ascending.
+    /// Duplicate `(row, col)` entries are summed and column indices within each row are sorted
+    /// strictly ascending.
     ///
     /// # Errors
     ///
@@ -54,13 +68,24 @@ impl SparseCsrMatrix {
         ncols: usize,
         triplets: impl IntoIterator<Item = (usize, usize, f64)>,
     ) -> Result<Self, MeshError> {
-        let iter = triplets.into_iter();
-        let (lower_bound, _) = iter.size_hint();
+        let owned: Vec<(usize, usize, f64)> = triplets.into_iter().collect();
 
-        let mut raw = Vec::with_capacity(lower_bound);
+        Self::from_triplets_vec(nrows, ncols, owned)
+    }
+
+    /// Construct a CSR matrix directly from an owned triplet buffer without duplicating `triplets`
+    /// or over-allocating `col_idx`/`values`.
+    ///
+    /// Uses in-place American-flag row bucketing followed by an in-place per-row sort/merge pass
+    /// to determine the exact deduplicated `nnz` before allocating the final CSR arrays.
+    fn from_triplets_vec(
+        nrows: usize,
+        ncols: usize,
+        mut triplets: Vec<(usize, usize, f64)>,
+    ) -> Result<Self, MeshError> {
         let mut row_counts = vec![0_usize; nrows];
 
-        for (row, col, val) in iter {
+        for &(row, col, val) in &triplets {
             if !val.is_finite() {
                 return Err(MeshError::NonFiniteCoordinate);
             }
@@ -80,7 +105,10 @@ impl SparseCsrMatrix {
             }
 
             row_counts[row] += 1;
-            raw.push((row, col, val));
+        }
+
+        if triplets.is_empty() {
+            return Ok(Self::zeros(nrows, ncols));
         }
 
         let mut offsets = vec![0_usize; nrows + 1];
@@ -89,54 +117,77 @@ impl SparseCsrMatrix {
             offsets[r + 1] = offsets[r] + row_counts[r];
         }
 
+        // In-place counting sort by row index (O(T) swaps, O(nrows) auxiliary memory).
         let mut cursor = offsets[..nrows].to_vec();
-        let mut buckets = vec![(0_usize, 0.0_f64); raw.len()];
 
-        for (row, col, val) in raw {
-            let pos = cursor[row];
-            buckets[pos] = (col, val);
-            cursor[row] = pos + 1;
+        for r in 0..nrows {
+            let row_end = offsets[r + 1];
+
+            while cursor[r] < row_end {
+                let pos = cursor[r];
+                let target_row = triplets[pos].0;
+
+                if target_row == r {
+                    cursor[r] += 1;
+                } else {
+                    let dst = cursor[target_row];
+                    cursor[target_row] += 1;
+                    triplets.swap(pos, dst);
+                }
+            }
         }
 
+        drop(cursor);
+        drop(row_counts);
+
+        // Pass 1: sort each row in-place by column, sum duplicates in-place, and count exact nnz.
         let mut row_ptr = Vec::with_capacity(nrows + 1);
         row_ptr.push(0);
 
-        let mut col_idx = Vec::with_capacity(buckets.len());
-        let mut values = Vec::with_capacity(buckets.len());
+        let mut total_nnz = 0_usize;
 
         for r in 0..nrows {
-            let slice = &mut buckets[offsets[r]..offsets[r + 1]];
+            let start = offsets[r];
+            let end = offsets[r + 1];
+            let slice = &mut triplets[start..end];
 
             if !slice.is_empty() {
-                slice.sort_by_key(|&(col, _)| col);
+                slice.sort_unstable_by_key(|&(_, col, _)| col);
 
-                let mut cur_col = slice[0].0;
-                let mut cur_val = slice[0].1;
+                let mut write = 0_usize;
 
-                for &(col, val) in &slice[1..] {
-                    if col == cur_col {
-                        cur_val += val;
+                for read in 1..slice.len() {
+                    if slice[read].1 == slice[write].1 {
+                        slice[write].2 += slice[read].2;
 
-                        if !cur_val.is_finite() {
+                        if !slice[write].2.is_finite() {
                             return Err(MeshError::NonFiniteCoordinate);
                         }
                     } else {
-                        col_idx.push(cur_col);
-                        values.push(cur_val);
-                        cur_col = col;
-                        cur_val = val;
+                        write += 1;
+                        slice[write] = slice[read];
                     }
                 }
 
-                col_idx.push(cur_col);
-                values.push(cur_val);
+                total_nnz += write + 1;
             }
 
-            row_ptr.push(col_idx.len());
+            row_ptr.push(total_nnz);
         }
 
-        col_idx.shrink_to_fit();
-        values.shrink_to_fit();
+        // Pass 2: allocate exact-sized CSR arrays and copy deduplicated prefixes.
+        let mut col_idx = Vec::with_capacity(total_nnz);
+        let mut values = Vec::with_capacity(total_nnz);
+
+        for r in 0..nrows {
+            let row_len = row_ptr[r + 1] - row_ptr[r];
+            let start = offsets[r];
+
+            for &(_, col, val) in &triplets[start..start + row_len] {
+                col_idx.push(col);
+                values.push(val);
+            }
+        }
 
         Ok(Self {
             nrows,
@@ -236,11 +287,30 @@ impl SparseCsrMatrix {
         }
     }
 
-    /// Extract the main diagonal vector of length `min(nrows, ncols)`.
+    /// Extract the main diagonal vector of length `min(nrows, ncols)` in a single `O(nnz)` scan.
     pub fn diagonal(&self) -> Vec<f64> {
         let n = self.nrows.min(self.ncols);
+        let mut diag = vec![0.0_f64; n];
 
-        (0..n).map(|i| self.get(i, i)).collect()
+        for (r, slot) in diag.iter_mut().enumerate() {
+            let start = self.row_ptr[r];
+            let end = self.row_ptr[r + 1];
+
+            for p in start..end {
+                let col = self.col_idx[p];
+
+                if col == r {
+                    *slot = self.values[p];
+                    break;
+                }
+
+                if col > r {
+                    break;
+                }
+            }
+        }
+
+        diag
     }
 
     /// Return a new CSR matrix retaining only entries with `|v| > tol`.
@@ -905,11 +975,30 @@ impl CooBuilder {
     /// non-finite, or [`MeshError::InvalidVertexIndex`] if any row or column index is out of
     /// bounds.
     pub fn build(self) -> Result<SparseCsrMatrix, MeshError> {
-        SparseCsrMatrix::from_triplets(self.nrows, self.ncols, self.triplets)
+        SparseCsrMatrix::from_triplets_vec(self.nrows, self.ncols, self.triplets)
     }
 }
 
-/// Convergence report returned by [`solve_spd_cg`].
+/// Symmetric positive-definite preconditioner for [`solve_spd_pcg`] and
+/// [`solve_generalized_spd_lobpcg`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SpdPreconditioner {
+    /// Diagonal (Jacobi) scaling `M = diag(A)`.
+    Jacobi,
+    /// Symmetric Successive Over-Relaxation (`SSOR`) operating directly on the CSR matrix with
+    /// relaxation parameter `0 < omega < 2`:
+    /// `M⁻¹ = (D + ω Lᵀ)⁻¹ D (D + ω L)⁻¹`.
+    Ssor {
+        /// Relaxation factor in the open interval `(0.0, 2.0)` (typically `1.0`–`1.5`).
+        omega: f64,
+    },
+    /// Zero-fill Incomplete Cholesky `IC(0)` factorization `A ≈ L Lᵀ` preserving the lower
+    /// sparsity pattern of `A`, with automatic diagonal-shift stabilization for non-M-matrices.
+    Ic0,
+}
+
+/// Convergence report returned by [`solve_spd_cg`] and [`solve_spd_pcg`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CgReport {
@@ -921,8 +1010,366 @@ pub struct CgReport {
     pub converged: bool,
 }
 
-/// Solve a symmetric positive-definite sparse linear system `A x = b` using Jacobi-preconditioned
-/// Conjugate Gradient.
+/// Configuration options for the sparse preconditioned LOBPCG generalized eigensolver
+/// ([`solve_generalized_spd_lobpcg`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LobpcgOptions {
+    /// Number of lowest generalized eigenpairs `(λ, x)` to extract (`0 <= num_eigenpairs <= n`).
+    pub num_eigenpairs: usize,
+    /// Scale-invariant relative residual tolerance enforced on the requested `num_eigenpairs`.
+    pub tol: f64,
+    /// Maximum number of LOBPCG block iterations.
+    pub max_iters: usize,
+    /// Optional symmetric positive-definite preconditioner applied to block residuals `W = M⁻¹ R`.
+    pub preconditioner: Option<SpdPreconditioner>,
+    /// Extra guard vectors appended to the working block size (`m = min(n, num_eigenpairs +
+    /// extra_block_size)`) to accelerate convergence across clustered or degenerate eigenvalues.
+    pub extra_block_size: usize,
+}
+
+impl LobpcgOptions {
+    /// Create sensible default LOBPCG options requesting the lowest `num_eigenpairs` modes.
+    pub const fn new(num_eigenpairs: usize) -> Self {
+        Self {
+            num_eigenpairs,
+            tol: 1e-11,
+            max_iters: 500,
+            preconditioner: None,
+            extra_block_size: 2,
+        }
+    }
+}
+
+/// Convergence diagnostics returned by [`solve_generalized_spd_lobpcg`].
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LobpcgReport {
+    /// Number of LOBPCG block iterations executed.
+    pub iterations: usize,
+    /// Final true Euclidean residual norms `‖A xᵢ - λᵢ B xᵢ‖₂` for each returned eigenpair.
+    pub residual_norms: Vec<f64>,
+    /// Maximum relative residual across all returned eigenpairs.
+    pub max_relative_residual: f64,
+    /// Whether every requested eigenpair satisfied `relative_residual <= options.tol`.
+    pub converged: bool,
+}
+
+/// Pre-factored SPD preconditioner ready for fast `O(nnz)` application inside PCG and LOBPCG.
+enum PreparedPreconditioner<'a> {
+    Jacobi {
+        inv_diag: Vec<f64>,
+    },
+    Ssor {
+        a: &'a SparseCsrMatrix,
+        diag_pos: Vec<usize>,
+        inv_diag: Vec<f64>,
+        omega: f64,
+    },
+    Ic0 {
+        l_row_ptr: Vec<usize>,
+        l_col_idx: Vec<usize>,
+        l_values: Vec<f64>,
+        inv_l_diag: Vec<f64>,
+    },
+}
+
+impl<'a> PreparedPreconditioner<'a> {
+    fn build(a: &'a SparseCsrMatrix, kind: SpdPreconditioner) -> Result<Self, MeshError> {
+        if let SpdPreconditioner::Ssor { omega } = kind {
+            if !omega.is_finite() {
+                return Err(MeshError::NonFiniteCoordinate);
+            }
+
+            if omega <= 0.0 || omega >= 2.0 {
+                return Err(MeshError::NonPositiveSpacing);
+            }
+        }
+
+        let (diag_pos, diag) = extract_positive_diagonal_positions(a)?;
+        let inv_diag: Vec<f64> = diag.iter().map(|&d| 1.0 / d).collect();
+
+        match kind {
+            SpdPreconditioner::Jacobi => Ok(Self::Jacobi { inv_diag }),
+            SpdPreconditioner::Ssor { omega } => Ok(Self::Ssor {
+                a,
+                diag_pos,
+                inv_diag,
+                omega,
+            }),
+            SpdPreconditioner::Ic0 => Ok(build_ic0_factor(a, &diag_pos, &diag, inv_diag)),
+        }
+    }
+
+    /// Compute `z = M⁻¹ r` and return the fused inner product `rᵀ z`.
+    fn apply_and_dot(&self, r: &[f64], z: &mut [f64]) -> f64 {
+        match self {
+            Self::Jacobi { inv_diag } => {
+                let mut rz = 0.0_f64;
+
+                for ((zi, &inv_d), &ri) in z.iter_mut().zip(inv_diag.iter()).zip(r.iter()) {
+                    let val = inv_d * ri;
+                    *zi = val;
+                    rz += ri * val;
+                }
+
+                rz
+            }
+            Self::Ssor {
+                a,
+                diag_pos,
+                inv_diag,
+                omega,
+            } => {
+                let n = a.nrows();
+                let row_ptr = a.row_ptr();
+                let col_idx = a.col_idx();
+                let values = a.values();
+                let w = *omega;
+
+                // Forward solve: (D + omega * L) y = r.
+                for i in 0..n {
+                    let start = row_ptr[i];
+                    let d_pos = diag_pos[i];
+                    let mut sum = r[i];
+
+                    for p in start..d_pos {
+                        sum -= w * values[p] * z[col_idx[p]];
+                    }
+
+                    z[i] = sum * inv_diag[i];
+                }
+
+                // Backward solve: (I + omega * D⁻¹ U) z = y, fusing rᵀ z.
+                let mut rz = 0.0_f64;
+
+                for i in (0..n).rev() {
+                    let d_pos = diag_pos[i];
+                    let end = row_ptr[i + 1];
+                    let mut sum = 0.0_f64;
+
+                    for p in (d_pos + 1)..end {
+                        sum += values[p] * z[col_idx[p]];
+                    }
+
+                    let zi = z[i] - w * sum * inv_diag[i];
+                    z[i] = zi;
+                    rz += r[i] * zi;
+                }
+
+                rz
+            }
+            Self::Ic0 {
+                l_row_ptr,
+                l_col_idx,
+                l_values,
+                inv_l_diag,
+            } => {
+                let n = inv_l_diag.len();
+
+                // Forward solve: L y = r.
+                for i in 0..n {
+                    let start = l_row_ptr[i];
+                    let diag_idx = l_row_ptr[i + 1] - 1;
+                    let mut sum = r[i];
+
+                    for p in start..diag_idx {
+                        sum -= l_values[p] * z[l_col_idx[p]];
+                    }
+
+                    z[i] = sum * inv_l_diag[i];
+                }
+
+                // Column-oriented SAXPY backward solve: Lᵀ z = y, fusing rᵀ z.
+                let mut rz = 0.0_f64;
+
+                for i in (0..n).rev() {
+                    let start = l_row_ptr[i];
+                    let diag_idx = l_row_ptr[i + 1] - 1;
+                    let zi = z[i] * inv_l_diag[i];
+                    z[i] = zi;
+                    rz += r[i] * zi;
+
+                    for p in start..diag_idx {
+                        z[l_col_idx[p]] -= l_values[p] * zi;
+                    }
+                }
+
+                rz
+            }
+        }
+    }
+}
+
+/// Extract the CSR index and positive value of every main-diagonal entry in a single `O(nnz)` scan.
+fn extract_positive_diagonal_positions(
+    a: &SparseCsrMatrix,
+) -> Result<(Vec<usize>, Vec<f64>), MeshError> {
+    let n = a.nrows();
+    let row_ptr = a.row_ptr();
+    let col_idx = a.col_idx();
+    let values = a.values();
+
+    let mut diag_pos = Vec::with_capacity(n);
+    let mut diag = Vec::with_capacity(n);
+
+    for r in 0..n {
+        let start = row_ptr[r];
+        let end = row_ptr[r + 1];
+        let mut found = None;
+
+        for (offset, &col) in col_idx[start..end].iter().enumerate() {
+            if col == r {
+                found = Some(start + offset);
+                break;
+            }
+
+            if col > r {
+                break;
+            }
+        }
+
+        let Some(p) = found else {
+            return Err(MeshError::DegenerateCell { cell_index: r });
+        };
+
+        let d = values[p];
+
+        if !d.is_finite() || d <= 0.0 {
+            return Err(MeshError::DegenerateCell { cell_index: r });
+        }
+
+        diag_pos.push(p);
+        diag.push(d);
+    }
+
+    Ok((diag_pos, diag))
+}
+
+/// Factor the lower triangle of `a` with zero-fill Incomplete Cholesky `IC(0)`, retrying with
+/// geometric diagonal shifts if a non-M-matrix pivot becomes non-positive and falling back to
+/// Jacobi scaling if no shifted factorization succeeds.
+fn build_ic0_factor<'a>(
+    a: &'a SparseCsrMatrix,
+    diag_pos: &[usize],
+    diag: &[f64],
+    inv_diag_fallback: Vec<f64>,
+) -> PreparedPreconditioner<'a> {
+    let n = a.nrows();
+    let row_ptr = a.row_ptr();
+    let col_idx = a.col_idx();
+    let values = a.values();
+
+    let mut l_row_ptr = Vec::with_capacity(n + 1);
+    l_row_ptr.push(0);
+
+    let mut nnz_lower = 0_usize;
+
+    for r in 0..n {
+        nnz_lower += diag_pos[r] - row_ptr[r] + 1;
+        l_row_ptr.push(nnz_lower);
+    }
+
+    let mut l_col_idx = Vec::with_capacity(nnz_lower);
+    let mut a_lower_vals = Vec::with_capacity(nnz_lower);
+
+    for r in 0..n {
+        let start = row_ptr[r];
+        let d_pos = diag_pos[r];
+
+        l_col_idx.extend_from_slice(&col_idx[start..=d_pos]);
+        a_lower_vals.extend_from_slice(&values[start..=d_pos]);
+    }
+
+    let mut l_values = vec![0.0_f64; nnz_lower];
+    let mut inv_l_diag = vec![0.0_f64; n];
+    let mut col_in_row = vec![usize::MAX; n];
+    let mut shift = 0.0_f64;
+
+    for _attempt in 0..MAX_IC0_SHIFT_ATTEMPTS {
+        l_values.copy_from_slice(&a_lower_vals);
+
+        if shift > 0.0 {
+            for i in 0..n {
+                let diag_idx = l_row_ptr[i + 1] - 1;
+                l_values[diag_idx] += shift * diag[i];
+            }
+        }
+
+        let mut ok = true;
+
+        for i in 0..n {
+            let start = l_row_ptr[i];
+            let diag_idx = l_row_ptr[i + 1] - 1;
+
+            for q in start..diag_idx {
+                col_in_row[l_col_idx[q]] = q;
+            }
+
+            let mut diag_acc = l_values[diag_idx];
+
+            for p in start..diag_idx {
+                let j = l_col_idx[p];
+                let mut sum = l_values[p];
+                let j_start = l_row_ptr[j];
+                let j_diag = l_row_ptr[j + 1] - 1;
+
+                for q in j_start..j_diag {
+                    let k = l_col_idx[q];
+                    let ik_pos = col_in_row[k];
+
+                    if ik_pos != usize::MAX {
+                        sum -= l_values[ik_pos] * l_values[q];
+                    }
+                }
+
+                let l_ij = sum * inv_l_diag[j];
+                l_values[p] = l_ij;
+                diag_acc -= l_ij * l_ij;
+            }
+
+            for q in start..diag_idx {
+                col_in_row[l_col_idx[q]] = usize::MAX;
+            }
+
+            let pivot_tol = 1e-14 * diag[i] * (1.0 + shift);
+
+            if !diag_acc.is_finite() || diag_acc <= pivot_tol {
+                ok = false;
+                break;
+            }
+
+            let l_ii = Elementary::sqrt(diag_acc);
+
+            if !l_ii.is_finite() || l_ii <= 0.0 {
+                ok = false;
+                break;
+            }
+
+            l_values[diag_idx] = l_ii;
+            inv_l_diag[i] = 1.0 / l_ii;
+        }
+
+        if ok {
+            return PreparedPreconditioner::Ic0 {
+                l_row_ptr,
+                l_col_idx,
+                l_values,
+                inv_l_diag,
+            };
+        }
+
+        shift = if shift == 0.0 { 1e-4 } else { shift * 2.0 };
+    }
+
+    PreparedPreconditioner::Jacobi {
+        inv_diag: inv_diag_fallback,
+    }
+}
+
+/// Solve a symmetric positive-definite sparse linear system `A x = b` using Preconditioned
+/// Conjugate Gradient (`PCG`) with the selected [`SpdPreconditioner`] (`Jacobi`, `Ssor`, or
+/// `Ic0`).
 ///
 /// Convergence is checked against the scale-invariant relative residual threshold
 /// `‖b - A x‖₂ <= tol * ‖b‖₂` and verified against the recomputed true residual to guard against
@@ -932,14 +1379,15 @@ pub struct CgReport {
 ///
 /// Returns:
 /// - [`MeshError::FieldLengthMismatch`] if `a` is not square or `b.len() != a.nrows()`,
-/// - [`MeshError::NonFiniteCoordinate`] if `tol`, any entry of `b`, or any iterate becomes
-///   non-finite,
-/// - [`MeshError::NonPositiveSpacing`] if `tol <= 0.0`,
+/// - [`MeshError::NonFiniteCoordinate`] if `tol`, `omega` (for `Ssor`), any entry of `b`, or any
+///   iterate becomes non-finite,
+/// - [`MeshError::NonPositiveSpacing`] if `tol <= 0.0` or `omega` is outside `(0.0, 2.0)`,
 /// - [`MeshError::DegenerateCell`] if `a` has a non-positive diagonal entry or encounters a
 ///   non-positive curvature `pᵀ A p <= 0`, indicating `a` is not symmetric positive definite.
-pub fn solve_spd_cg(
+pub fn solve_spd_pcg(
     a: &SparseCsrMatrix,
     b: &[f64],
+    preconditioner: SpdPreconditioner,
     tol: f64,
     max_iters: usize,
 ) -> Result<(Vec<f64>, CgReport), MeshError> {
@@ -965,6 +1413,16 @@ pub fn solve_spd_cg(
 
     if tol <= 0.0 {
         return Err(MeshError::NonPositiveSpacing);
+    }
+
+    if let SpdPreconditioner::Ssor { omega } = preconditioner {
+        if !omega.is_finite() {
+            return Err(MeshError::NonFiniteCoordinate);
+        }
+
+        if omega <= 0.0 || omega >= 2.0 {
+            return Err(MeshError::NonPositiveSpacing);
+        }
     }
 
     if b.iter().any(|v| !v.is_finite()) {
@@ -995,16 +1453,7 @@ pub fn solve_spd_cg(
         ));
     }
 
-    let diag = a.diagonal();
-    let mut inv_diag = Vec::with_capacity(n);
-
-    for (i, &d) in diag.iter().enumerate() {
-        if !d.is_finite() || d <= 0.0 {
-            return Err(MeshError::DegenerateCell { cell_index: i });
-        }
-
-        inv_diag.push(1.0 / d);
-    }
+    let prep = PreparedPreconditioner::build(a, preconditioner)?;
 
     let mut b_scaled = Vec::with_capacity(n);
 
@@ -1017,21 +1466,16 @@ pub fn solve_spd_cg(
     let mut z = vec![0.0_f64; n];
     let mut ap = vec![0.0_f64; n];
 
-    for ((zi, &inv_d), &ri) in z.iter_mut().zip(inv_diag.iter()).zip(r.iter()) {
-        *zi = inv_d * ri;
-    }
-
-    let mut p = z.clone();
-    let mut rz_old = dot(&r, &z);
+    let mut rz_old = prep.apply_and_dot(&r, &mut z);
 
     if !rz_old.is_finite() || rz_old < 0.0 {
         return Err(MeshError::DegenerateCell { cell_index: 0 });
     }
 
-    for iter in 1..=max_iters {
-        matvec_into(a, &p, &mut ap);
+    let mut p = z.clone();
 
-        let pap = dot(&p, &ap);
+    for iter in 1..=max_iters {
+        let pap = matvec_and_dot(a, &p, &mut ap);
 
         if !pap.is_finite() {
             return Err(MeshError::NonFiniteCoordinate);
@@ -1066,12 +1510,40 @@ pub fn solve_spd_cg(
             return Err(MeshError::NonFiniteCoordinate);
         }
 
-        for ((xi, &pi), (ri, &api)) in x.iter_mut().zip(p.iter()).zip(r.iter_mut().zip(ap.iter())) {
-            *xi += alpha * pi;
-            *ri -= alpha * api;
-        }
+        // Fuse x/r update, residual norm-squared, and (for Jacobi) preconditioning + rᵀ z.
+        let (r_norm, rz_new_opt) = match &prep {
+            PreparedPreconditioner::Jacobi { inv_diag } => {
+                let mut r_sq = 0.0_f64;
+                let mut rz_acc = 0.0_f64;
 
-        let r_norm = vec_norm2(&r);
+                for i in 0..n {
+                    x[i] += alpha * p[i];
+                    let ri = r[i] - alpha * ap[i];
+                    r[i] = ri;
+                    r_sq += ri * ri;
+
+                    let zi = inv_diag[i] * ri;
+                    z[i] = zi;
+                    rz_acc += ri * zi;
+                }
+
+                let r_norm = norm_from_sq_or_scaled(r_sq, &r);
+                (r_norm, Some(rz_acc))
+            }
+            _ => {
+                let mut r_sq = 0.0_f64;
+
+                for i in 0..n {
+                    x[i] += alpha * p[i];
+                    let ri = r[i] - alpha * ap[i];
+                    r[i] = ri;
+                    r_sq += ri * ri;
+                }
+
+                let r_norm = norm_from_sq_or_scaled(r_sq, &r);
+                (r_norm, None)
+            }
+        };
 
         if !r_norm.is_finite() {
             return Err(MeshError::NonFiniteCoordinate);
@@ -1109,20 +1581,20 @@ pub fn solve_spd_cg(
                 ));
             }
 
-            for ((zi, &inv_d), &ri) in z.iter_mut().zip(inv_diag.iter()).zip(r.iter()) {
-                *zi = inv_d * ri;
+            rz_old = prep.apply_and_dot(&r, &mut z);
+
+            if !rz_old.is_finite() || rz_old < 0.0 {
+                return Err(MeshError::DegenerateCell { cell_index: 0 });
             }
 
             p.copy_from_slice(&z);
-            rz_old = dot(&r, &z);
             continue;
         }
 
-        for ((zi, &inv_d), &ri) in z.iter_mut().zip(inv_diag.iter()).zip(r.iter()) {
-            *zi = inv_d * ri;
-        }
-
-        let rz_new = dot(&r, &z);
+        let rz_new = match rz_new_opt {
+            Some(val) => val,
+            None => prep.apply_and_dot(&r, &mut z),
+        };
 
         if !rz_new.is_finite() {
             return Err(MeshError::NonFiniteCoordinate);
@@ -1176,6 +1648,83 @@ pub fn solve_spd_cg(
             converged: final_norm <= tol * b_norm,
         },
     ))
+}
+
+/// Solve a symmetric positive-definite sparse linear system `A x = b` using Jacobi-preconditioned
+/// Conjugate Gradient.
+///
+/// Equivalent to [`solve_spd_pcg`] with [`SpdPreconditioner::Jacobi`].
+///
+/// # Errors
+///
+/// Returns the same errors as [`solve_spd_pcg`]:
+/// - [`MeshError::FieldLengthMismatch`] if `a` is not square or `b.len() != a.nrows()`,
+/// - [`MeshError::NonFiniteCoordinate`] if `tol`, any entry of `b`, or any iterate becomes
+///   non-finite,
+/// - [`MeshError::NonPositiveSpacing`] if `tol <= 0.0`,
+/// - [`MeshError::DegenerateCell`] if `a` has a non-positive diagonal entry or encounters a
+///   non-positive curvature `pᵀ A p <= 0`.
+pub fn solve_spd_cg(
+    a: &SparseCsrMatrix,
+    b: &[f64],
+    tol: f64,
+    max_iters: usize,
+) -> Result<(Vec<f64>, CgReport), MeshError> {
+    solve_spd_pcg(a, b, SpdPreconditioner::Jacobi, tol, max_iters)
+}
+
+/// Compute all eigenvalues and orthonormal eigenvectors of a dense real symmetric matrix using
+/// Householder tridiagonalization (`tred2`) followed by implicit QL with Wilkinson shifts (`tql2`).
+///
+/// Returns `(eigenvalues, eigenvectors)` sorted in ascending eigenvalue order, where
+/// `eigenvectors[row][mode]` holds entry `row` of the unit eigenvector for `eigenvalues[mode]`.
+///
+/// # Errors
+///
+/// Returns:
+/// - [`MeshError::FieldLengthMismatch`] if any row of `a` does not have length `a.len()`,
+/// - [`MeshError::NonFiniteCoordinate`] if any entry of `a` or any intermediate factor is
+///   non-finite.
+pub fn symmetric_tridiag_eigen(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>), MeshError> {
+    let n = a.len();
+
+    for row in a {
+        if row.len() != n {
+            return Err(MeshError::FieldLengthMismatch {
+                expected: n,
+                actual: row.len(),
+            });
+        }
+
+        if row.iter().any(|v| !v.is_finite()) {
+            return Err(MeshError::NonFiniteCoordinate);
+        }
+    }
+
+    if n == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    if n == 1 {
+        return Ok((vec![a[0][0]], vec![vec![1.0]]));
+    }
+
+    let mut d = vec![0.0_f64; n * n];
+
+    for i in 0..n {
+        d[i * n + i] = a[i][i];
+
+        for j in (i + 1)..n {
+            let sym = f64::midpoint(a[i][j], a[j][i]);
+            d[i * n + j] = sym;
+            d[j * n + i] = sym;
+        }
+    }
+
+    let (evals, vt_sorted) = symmetric_tridiag_eigen_flat(n, d)?;
+    let vecs = unpack_mode_columns(n, &vt_sorted);
+
+    Ok((evals, vecs))
 }
 
 /// Compute all eigenvalues and orthonormal eigenvectors of a small-to-medium dense real symmetric
@@ -1251,9 +1800,10 @@ pub fn jacobi_symmetric_eigen(
 /// is symmetric positive definite.
 ///
 /// Factors `B = L Lᵀ` via dense Cholesky decomposition, reduces the problem symmetrically to the
-/// standard eigenproblem `(L⁻¹ A L⁻ᵀ) y = λ y`, solves with threshold cyclic Jacobi, and
-/// back-transforms `x = L⁻ᵀ y`. Returns `(eigenvalues, eigenvectors)` sorted in ascending
-/// eigenvalue order, with `B`-orthonormal generalized eigenvector columns
+/// standard eigenproblem `(L⁻¹ A L⁻ᵀ) y = λ y` using contiguous row-major triangular solves,
+/// computes the full spectrum via Householder tridiagonalization and implicit QL with Wilkinson
+/// shifts, and back-transforms `x = L⁻ᵀ y`. Returns `(eigenvalues, eigenvectors)` sorted in
+/// ascending eigenvalue order, with `B`-orthonormal generalized eigenvector columns
 /// `eigenvectors[row][mode]` satisfying `xᵢᵀ B xⱼ = δᵢⱼ`.
 ///
 /// # Errors
@@ -1310,38 +1860,53 @@ pub fn solve_generalized_spd_eigen(
 
     let l = cholesky_lower_flat(n, &b_sym)?;
 
-    // Step 1: Solve L W = A column by column.
-    let mut w = vec![0.0_f64; n * n];
+    // Step 1: Solve L W = A in-place in row-major order (i -> k -> j) so every inner loop streams
+    // contiguous rows of W.
+    let mut w = a_sym;
 
-    for j in 0..n {
-        for i in 0..n {
-            let mut sum = a_sym[i * n + j];
-            let l_row = i * n;
+    for i in 0..n {
+        let l_row = i * n;
+        let (w_prev, w_rest) = w.split_at_mut(l_row);
+        let w_i = &mut w_rest[..n];
 
-            for k in 0..i {
-                sum -= l[l_row + k] * w[k * n + j];
+        for k in 0..i {
+            let lik = l[l_row + k];
+
+            if lik != 0.0 {
+                let w_k = &w_prev[k * n..(k + 1) * n];
+
+                for (wij, &wkj) in w_i.iter_mut().zip(w_k.iter()) {
+                    *wij -= lik * wkj;
+                }
             }
+        }
 
-            let val = sum / l[l_row + i];
+        let inv_lii = 1.0 / l[l_row + i];
 
-            if !val.is_finite() {
+        if !inv_lii.is_finite() {
+            return Err(MeshError::NonFiniteCoordinate);
+        }
+
+        for wij in w_i.iter_mut() {
+            *wij *= inv_lii;
+
+            if !wij.is_finite() {
                 return Err(MeshError::NonFiniteCoordinate);
             }
-
-            w[i * n + j] = val;
         }
     }
 
-    // Step 2: Solve C Lᵀ = W row by row to form C = L⁻¹ A L⁻ᵀ.
+    // Step 2: Solve C Lᵀ = W on the lower triangle (j <= i) and mirror to form symmetric
+    // C = L⁻¹ A L⁻ᵀ.
     let mut c = vec![0.0_f64; n * n];
 
     for i in 0..n {
         let c_row = i * n;
         let w_row = i * n;
 
-        for j in 0..n {
-            let mut sum = w[w_row + j];
+        for j in 0..=i {
             let l_row = j * n;
+            let mut sum = w[w_row + j];
 
             for k in 0..j {
                 sum -= l[l_row + k] * c[c_row + k];
@@ -1354,41 +1919,33 @@ pub fn solve_generalized_spd_eigen(
             }
 
             c[c_row + j] = val;
+            c[j * n + i] = val;
         }
     }
 
-    // Symmetrize C to eliminate rounding asymmetry from the two triangular solves.
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let avg = f64::midpoint(c[i * n + j], c[j * n + i]);
-            c[i * n + j] = avg;
-            c[j * n + i] = avg;
-        }
-    }
+    let (evals, y_modes) = symmetric_tridiag_eigen_flat(n, c)?;
 
-    let (evals, y_modes) = jacobi_symmetric_eigen_flat(n, c, DEFAULT_JACOBI_SWEEPS, tol)?;
-
-    // Step 3: Back-transform generalized eigenvectors x_m = L⁻ᵀ y_m.
+    // Step 3: Back-transform generalized eigenvectors x_m = L⁻ᵀ y_m via contiguous row-major SAXPY.
     let mut x_vecs = vec![vec![0.0_f64; n]; n];
     let mut x_col = vec![0.0_f64; n];
 
     for mode in 0..n {
         let y_col = &y_modes[mode * n..(mode + 1) * n];
+        x_col.copy_from_slice(y_col);
 
         for i in (0..n).rev() {
-            let mut sum = y_col[i];
+            let l_row = i * n;
+            let xi = x_col[i] / l[l_row + i];
 
-            for k in (i + 1)..n {
-                sum -= l[k * n + i] * x_col[k];
-            }
-
-            let val = sum / l[i * n + i];
-
-            if !val.is_finite() {
+            if !xi.is_finite() {
                 return Err(MeshError::NonFiniteCoordinate);
             }
 
-            x_col[i] = val;
+            x_col[i] = xi;
+
+            for (xk, &lik) in x_col[..i].iter_mut().zip(l[l_row..l_row + i].iter()) {
+                *xk -= lik * xi;
+            }
         }
 
         for (row, &val) in x_col.iter().enumerate() {
@@ -1399,20 +1956,555 @@ pub fn solve_generalized_spd_eigen(
     Ok((evals, x_vecs))
 }
 
+/// Compute the lowest `options.num_eigenpairs` generalized eigenpairs `(λ, x)` of `A x = λ B x`
+/// directly on sparse matrices using preconditioned LOBPCG (Locally Optimal Block Preconditioned
+/// Conjugate Gradient) with `B`-orthonormal SVQB stabilization.
+///
+/// Never forms dense `n × n` matrices: all large operations are sparse matrix-vector products and
+/// `O(n)` vector updates, while dense Rayleigh–Ritz projections operate only on tiny `q × q`
+/// subspaces (`q <= 3 * (num_eigenpairs + extra_block_size)`).
+///
+/// Returns `(eigenvalues, eigenvectors, report)` sorted in ascending eigenvalue order, with
+/// `B`-orthonormal columns `eigenvectors[row][mode]` (`0 <= row < n`, `0 <= mode < k`) satisfying
+/// `xᵢᵀ B xⱼ = δᵢⱼ`.
+///
+/// # Errors
+///
+/// Returns:
+/// - [`MeshError::FieldLengthMismatch`] if `a` or `b` is not square, their dimensions differ, or
+///   `options.num_eigenpairs > a.nrows()`,
+/// - [`MeshError::NonFiniteCoordinate`] if `options.tol`, SSOR `omega`, or any intermediate value
+///   is non-finite,
+/// - [`MeshError::NonPositiveSpacing`] if `options.tol <= 0.0` or SSOR `omega` is outside
+///   `(0.0, 2.0)`,
+/// - [`MeshError::DegenerateCell`] if `b` is not symmetric positive definite.
+#[allow(clippy::type_complexity)]
+pub fn solve_generalized_spd_lobpcg(
+    a: &SparseCsrMatrix,
+    b: &SparseCsrMatrix,
+    options: &LobpcgOptions,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>, LobpcgReport), MeshError> {
+    if a.nrows() != a.ncols() {
+        return Err(MeshError::FieldLengthMismatch {
+            expected: a.nrows(),
+            actual: a.ncols(),
+        });
+    }
+
+    if b.nrows() != b.ncols() {
+        return Err(MeshError::FieldLengthMismatch {
+            expected: b.nrows(),
+            actual: b.ncols(),
+        });
+    }
+
+    let n = a.nrows();
+
+    if b.nrows() != n {
+        return Err(MeshError::FieldLengthMismatch {
+            expected: n,
+            actual: b.nrows(),
+        });
+    }
+
+    if !options.tol.is_finite() {
+        return Err(MeshError::NonFiniteCoordinate);
+    }
+
+    if options.tol <= 0.0 {
+        return Err(MeshError::NonPositiveSpacing);
+    }
+
+    if let Some(SpdPreconditioner::Ssor { omega }) = options.preconditioner {
+        if !omega.is_finite() {
+            return Err(MeshError::NonFiniteCoordinate);
+        }
+
+        if omega <= 0.0 || omega >= 2.0 {
+            return Err(MeshError::NonPositiveSpacing);
+        }
+    }
+
+    let k = options.num_eigenpairs;
+
+    if k > n {
+        return Err(MeshError::FieldLengthMismatch {
+            expected: n,
+            actual: k,
+        });
+    }
+
+    if n == 0 || k == 0 {
+        return Ok((
+            Vec::new(),
+            Vec::new(),
+            LobpcgReport {
+                iterations: 0,
+                residual_norms: Vec::new(),
+                max_relative_residual: 0.0,
+                converged: true,
+            },
+        ));
+    }
+
+    // Validate positive B diagonal upfront.
+    let (_, diag_b) = extract_positive_diagonal_positions(b)?;
+
+    // Build optional preconditioner on A, shifting to A + sigma * B if A has non-positive diagonals.
+    let mut shifted_a: Option<SparseCsrMatrix> = None;
+
+    if options.preconditioner.is_some() {
+        let diag_a = a.diagonal();
+        let needs_shift = diag_a.iter().any(|&d| !d.is_finite() || d <= 0.0);
+
+        if needs_shift {
+            let mut min_shift = 0.0_f64;
+
+            for (&da, &db) in diag_a.iter().zip(diag_b.iter()) {
+                if da <= 0.0 {
+                    min_shift = Float::max(min_shift, (-da) / db);
+                }
+            }
+
+            let a_max = a.max_abs_entry();
+            let b_max = b.max_abs_entry();
+            let margin = if a_max > 0.0 && b_max > 0.0 {
+                Float::max(1e-2 * (a_max / b_max), 1e-6)
+            } else {
+                1.0
+            };
+            let sigma = min_shift + margin;
+            shifted_a = Some(a.add_scaled(1.0, b, sigma)?);
+        }
+    }
+
+    let prec: Option<PreparedPreconditioner<'_>> = match options.preconditioner {
+        Some(kind) => {
+            let target = shifted_a.as_ref().unwrap_or(a);
+            Some(PreparedPreconditioner::build(target, kind)?)
+        }
+        None => None,
+    };
+
+    let m = k.saturating_add(options.extra_block_size).min(n);
+    let a_scale = a.max_abs_entry();
+
+    // Deterministic reproducible initial block X (n x m) via SplitMix64.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64
+        ^ ((n as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9))
+        ^ ((m as u64).wrapping_mul(0x94d0_49bb_1331_11eb));
+    let mut x = Vec::with_capacity(m);
+
+    for _ in 0..m {
+        let mut col = Vec::with_capacity(n);
+
+        for _ in 0..n {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+
+            // Map upper 53 bits uniformly into [-1.0, 1.0].
+            let unit = ((z >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64));
+            col.push(2.0 * unit - 1.0);
+        }
+
+        x.push(col);
+    }
+
+    let mut bx = block_matvec(b, &x);
+    let kept_x = svqb_b_orthonormalize(&mut x, &mut bx, None, 1e-12, true)?;
+
+    if kept_x < m {
+        return Err(MeshError::DegenerateCell { cell_index: 0 });
+    }
+
+    let mut ax = block_matvec(a, &x);
+    let mut evals = rayleigh_ritz_rotate(&mut x, &mut ax, &mut bx)?;
+
+    let mut p: Vec<Vec<f64>> = Vec::new();
+
+    let mut residuals: Vec<Vec<f64>> = vec![vec![0.0_f64; n]; m];
+    let mut rel_res = vec![0.0_f64; m];
+    let mut prec_tmp = vec![0.0_f64; n];
+
+    for iter in 0..=options.max_iters {
+        let mut max_rel_k = 0.0_f64;
+
+        for j in 0..m {
+            let lam = evals[j];
+            let r_j = &mut residuals[j];
+            let ax_j = &ax[j];
+            let bx_j = &bx[j];
+            let mut r_sq = 0.0_f64;
+
+            for i in 0..n {
+                let ri = ax_j[i] - lam * bx_j[i];
+                r_j[i] = ri;
+                r_sq += ri * ri;
+            }
+
+            let r_norm = norm_from_sq_or_scaled(r_sq, r_j);
+            let rel = lobpcg_relative_residual(r_norm, lam, &x[j], ax_j, bx_j, a_scale);
+            rel_res[j] = rel;
+
+            if j < k {
+                max_rel_k = Float::max(max_rel_k, rel);
+            }
+        }
+
+        if max_rel_k <= options.tol || iter == options.max_iters {
+            // Recompute exact A*X and B*X, re-orthonormalize, and verify true residuals.
+            bx = block_matvec(b, &x);
+            let kept = svqb_b_orthonormalize(&mut x, &mut bx, None, 1e-12, true)?;
+
+            if kept < k {
+                return Err(MeshError::DegenerateCell { cell_index: 0 });
+            }
+
+            ax = block_matvec(a, &x);
+            evals = rayleigh_ritz_rotate(&mut x, &mut ax, &mut bx)?;
+
+            let mut true_res_norms = Vec::with_capacity(k);
+            let mut true_max_rel = 0.0_f64;
+
+            for j in 0..k {
+                let lam = evals[j];
+                let r_j = &mut residuals[j];
+                let mut r_sq = 0.0_f64;
+
+                for i in 0..n {
+                    let ri = ax[j][i] - lam * bx[j][i];
+                    r_j[i] = ri;
+                    r_sq += ri * ri;
+                }
+
+                let r_norm = norm_from_sq_or_scaled(r_sq, r_j);
+                let rel = lobpcg_relative_residual(r_norm, lam, &x[j], &ax[j], &bx[j], a_scale);
+
+                true_res_norms.push(r_norm);
+                true_max_rel = Float::max(true_max_rel, rel);
+            }
+
+            if true_max_rel <= options.tol || iter == options.max_iters {
+                let evecs = pack_column_vectors(n, &x[..k]);
+
+                return Ok((
+                    evals[..k].to_vec(),
+                    evecs,
+                    LobpcgReport {
+                        iterations: iter,
+                        residual_norms: true_res_norms,
+                        max_relative_residual: true_max_rel,
+                        converged: true_max_rel <= options.tol,
+                    },
+                ));
+            }
+
+            // Drift detected: drop P and continue from refreshed X, AX, BX.
+            p.clear();
+            continue;
+        }
+
+        // Collect active (unconverged) preconditioned residuals W.
+        let mut w: Vec<Vec<f64>> = Vec::with_capacity(m);
+        let mut active_indices: Vec<usize> = Vec::with_capacity(m);
+
+        for j in 0..m {
+            let lock_thresh = if j < k {
+                0.25 * options.tol
+            } else {
+                options.tol
+            };
+
+            if rel_res[j] <= lock_thresh {
+                continue;
+            }
+
+            active_indices.push(j);
+
+            if let Some(ref precond) = prec {
+                let _ = precond.apply_and_dot(&residuals[j], &mut prec_tmp);
+                w.push(prec_tmp.clone());
+            } else {
+                w.push(residuals[j].clone());
+            }
+        }
+
+        // Project W B-orthogonal to X once before B*W, then refine once after B*W.
+        project_b_orthogonal_values_only(&mut w, &x, &bx);
+        let mut bw = block_matvec(b, &w);
+        project_b_orthogonal_once(&mut w, &mut bw, None, &x, &bx, None);
+
+        let _w_kept = svqb_b_orthonormalize(&mut w, &mut bw, None, 1e-10, false)?;
+
+        // If preconditioning mapped every active residual into span(X), fall back to
+        // unpreconditioned residuals for this step so search progress never stalls.
+        if w.is_empty() && prec.is_some() && !active_indices.is_empty() {
+            for &j in &active_indices {
+                w.push(residuals[j].clone());
+            }
+
+            project_b_orthogonal_values_only(&mut w, &x, &bx);
+            bw = block_matvec(b, &w);
+            project_b_orthogonal_once(&mut w, &mut bw, None, &x, &bx, None);
+            let _ = svqb_b_orthonormalize(&mut w, &mut bw, None, 1e-10, false)?;
+        }
+
+        let aw = block_matvec(a, &w);
+
+        // Project previous search directions P B-orthogonal to [X, W], then compute exact B*P
+        // and A*P after SVQB orthonormalization so H = Sᵀ A S never suffers AP cancellation drift.
+        let mut bp: Vec<Vec<f64>> = Vec::new();
+        let mut ap: Vec<Vec<f64>> = Vec::new();
+
+        if !p.is_empty() {
+            let p_orig_norms: Vec<f64> = p.iter().map(|v| vec_norm2(v)).collect();
+
+            project_b_orthogonal_values_only(&mut p, &x, &bx);
+            project_b_orthogonal_values_only(&mut p, &w, &bw);
+
+            let mut keep_idx = 0_usize;
+
+            for i in 0..p.len() {
+                let new_norm = vec_norm2(&p[i]);
+
+                if p_orig_norms[i] > 0.0 && new_norm > 1e-6 * p_orig_norms[i] {
+                    if keep_idx != i {
+                        p.swap(keep_idx, i);
+                    }
+
+                    keep_idx += 1;
+                }
+            }
+
+            p.truncate(keep_idx);
+
+            if !p.is_empty() {
+                bp = block_matvec(b, &p);
+                project_b_orthogonal_once(&mut p, &mut bp, None, &x, &bx, None);
+                project_b_orthogonal_once(&mut p, &mut bp, None, &w, &bw, None);
+
+                let _p_kept = svqb_b_orthonormalize(&mut p, &mut bp, None, 1e-8, false)?;
+                ap = block_matvec(a, &p);
+            }
+        }
+
+        let w_len = w.len();
+        let p_len = p.len();
+
+        if w_len == 0 && p_len == 0 {
+            bx = block_matvec(b, &x);
+            ax = block_matvec(a, &x);
+            evals = rayleigh_ritz_rotate(&mut x, &mut ax, &mut bx)?;
+
+            let mut true_res_norms = Vec::with_capacity(k);
+            let mut true_max_rel = 0.0_f64;
+
+            for j in 0..k {
+                let lam = evals[j];
+                let mut r_sq = 0.0_f64;
+
+                for i in 0..n {
+                    let ri = ax[j][i] - lam * bx[j][i];
+                    residuals[j][i] = ri;
+                    r_sq += ri * ri;
+                }
+
+                let r_norm = norm_from_sq_or_scaled(r_sq, &residuals[j]);
+                let rel = lobpcg_relative_residual(r_norm, lam, &x[j], &ax[j], &bx[j], a_scale);
+                true_res_norms.push(r_norm);
+                true_max_rel = Float::max(true_max_rel, rel);
+            }
+
+            let evecs = pack_column_vectors(n, &x[..k]);
+
+            return Ok((
+                evals[..k].to_vec(),
+                evecs,
+                LobpcgReport {
+                    iterations: iter,
+                    residual_norms: true_res_norms,
+                    max_relative_residual: true_max_rel,
+                    converged: true_max_rel <= options.tol,
+                },
+            ));
+        }
+
+        // Form symmetric projected stiffness H = Sᵀ (A S) on the B-orthonormal basis S = [X, W, P].
+        let q = m + w_len + p_len;
+        let mut h = vec![0.0_f64; q * q];
+
+        for row_idx in 0..q {
+            let s_row: &[f64] = if row_idx < m {
+                &x[row_idx]
+            } else if row_idx < m + w_len {
+                &w[row_idx - m]
+            } else {
+                &p[row_idx - m - w_len]
+            };
+
+            for col_idx in row_idx..q {
+                let as_col: &[f64] = if col_idx < m {
+                    &ax[col_idx]
+                } else if col_idx < m + w_len {
+                    &aw[col_idx - m]
+                } else {
+                    &ap[col_idx - m - w_len]
+                };
+
+                let val = dot(s_row, as_col);
+                h[row_idx * q + col_idx] = val;
+                h[col_idx * q + row_idx] = val;
+            }
+        }
+
+        let (theta, modes) = symmetric_tridiag_eigen_flat(q, h)?;
+        evals.clear();
+        evals.extend_from_slice(&theta[..m]);
+
+        // Update search directions P_new = W C_W + P C_P and iterates X_new = X C_X + P_new.
+        let mut p_new: Vec<Vec<f64>> = Vec::with_capacity(m);
+
+        let mut x_new: Vec<Vec<f64>> = Vec::with_capacity(m);
+        let mut ax_new: Vec<Vec<f64>> = Vec::with_capacity(m);
+        let mut bx_new: Vec<Vec<f64>> = Vec::with_capacity(m);
+
+        for mode in 0..m {
+            let c_mode = &modes[mode * q..(mode + 1) * q];
+
+            let mut p_col = vec![0.0_f64; n];
+            let mut ap_col = vec![0.0_f64; n];
+            let mut bp_col = vec![0.0_f64; n];
+            let mut p_coeff_sq = 0.0_f64;
+
+            for wi in 0..w_len {
+                let coeff = c_mode[m + wi];
+
+                if coeff != 0.0 {
+                    p_coeff_sq += coeff * coeff;
+                    axpy(coeff, &w[wi], &mut p_col);
+                    axpy(coeff, &aw[wi], &mut ap_col);
+                    axpy(coeff, &bw[wi], &mut bp_col);
+                }
+            }
+
+            for pi in 0..p_len {
+                let coeff = c_mode[m + w_len + pi];
+
+                if coeff != 0.0 {
+                    p_coeff_sq += coeff * coeff;
+                    axpy(coeff, &p[pi], &mut p_col);
+                    axpy(coeff, &ap[pi], &mut ap_col);
+                    axpy(coeff, &bp[pi], &mut bp_col);
+                }
+            }
+
+            let mut x_col = p_col.clone();
+            let mut ax_col = ap_col;
+            let mut bx_col = bp_col;
+
+            for xi in 0..m {
+                let coeff = c_mode[xi];
+
+                if coeff != 0.0 {
+                    axpy(coeff, &x[xi], &mut x_col);
+                    axpy(coeff, &ax[xi], &mut ax_col);
+                    axpy(coeff, &bx[xi], &mut bx_col);
+                }
+            }
+
+            x_new.push(x_col);
+            ax_new.push(ax_col);
+            bx_new.push(bx_col);
+
+            if p_coeff_sq > 1e-24 {
+                p_new.push(p_col);
+            }
+        }
+
+        x = x_new;
+        ax = ax_new;
+        bx = bx_new;
+        p = p_new;
+
+        // Periodic refresh of recurred A*X, B*X and B-orthogonality to prevent drift.
+        if (iter + 1) % 25 == 0 {
+            bx = block_matvec(b, &x);
+            let _ = svqb_b_orthonormalize(&mut x, &mut bx, None, 1e-12, true)?;
+            ax = block_matvec(a, &x);
+            evals = rayleigh_ritz_rotate(&mut x, &mut ax, &mut bx)?;
+        }
+    }
+
+    unreachable!("LOBPCG loop always exits at iter == options.max_iters")
+}
+
 // ---------------------------------------------------------------------------
 // Internal linear algebra helpers
 // ---------------------------------------------------------------------------
 
 #[inline]
 fn matvec_into(a: &SparseCsrMatrix, x: &[f64], out: &mut [f64]) {
+    let row_ptr = a.row_ptr();
+    let col_idx = a.col_idx();
+    let values = a.values();
+
     for (row, out_val) in out.iter_mut().enumerate() {
+        let start = row_ptr[row];
+        let end = row_ptr[row + 1];
         let mut sum = 0.0_f64;
 
-        for (col, val) in a.row_entries(row) {
-            sum += val * x[col];
+        for p in start..end {
+            sum += values[p] * x[col_idx[p]];
         }
 
         *out_val = sum;
+    }
+}
+
+/// Fused sparse matrix-vector product `out = A x` and inner product `xᵀ (A x)`.
+#[inline]
+fn matvec_and_dot(a: &SparseCsrMatrix, x: &[f64], out: &mut [f64]) -> f64 {
+    let row_ptr = a.row_ptr();
+    let col_idx = a.col_idx();
+    let values = a.values();
+    let mut xax = 0.0_f64;
+
+    for (row, out_val) in out.iter_mut().enumerate() {
+        let start = row_ptr[row];
+        let end = row_ptr[row + 1];
+        let mut sum = 0.0_f64;
+
+        for p in start..end {
+            sum += values[p] * x[col_idx[p]];
+        }
+
+        *out_val = sum;
+        xax += x[row] * sum;
+    }
+
+    xax
+}
+
+#[inline]
+fn axpy(alpha: f64, x: &[f64], y: &mut [f64]) {
+    for (yi, &xi) in y.iter_mut().zip(x.iter()) {
+        *yi += alpha * xi;
+    }
+}
+
+#[inline]
+fn norm_from_sq_or_scaled(norm_sq: f64, v: &[f64]) -> f64 {
+    if norm_sq == 0.0 {
+        return 0.0;
+    }
+
+    if norm_sq.is_finite() && norm_sq > NORM_SQ_SAFE_MIN && norm_sq < NORM_SQ_SAFE_MAX {
+        Elementary::sqrt(norm_sq)
+    } else {
+        vec_norm2(v)
     }
 }
 
@@ -1421,6 +2513,696 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter()
         .zip(b.iter())
         .fold(0.0_f64, |acc, (&x, &y)| acc + x * y)
+}
+
+fn block_matvec(a: &SparseCsrMatrix, vecs: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = a.nrows();
+    let mut out = Vec::with_capacity(vecs.len());
+
+    for v in vecs {
+        let mut y = vec![0.0_f64; n];
+        matvec_into(a, v, &mut y);
+        out.push(y);
+    }
+
+    out
+}
+
+#[inline]
+fn lobpcg_relative_residual(
+    res_norm: f64,
+    lambda: f64,
+    x: &[f64],
+    ax: &[f64],
+    bx: &[f64],
+    a_scale: f64,
+) -> f64 {
+    let ax_norm = vec_norm2(ax);
+    let bx_norm = vec_norm2(bx);
+    let x_norm = vec_norm2(x);
+    let denom = Float::max(
+        Float::max(ax_norm, Magnitude::abs(lambda) * bx_norm),
+        Float::max(a_scale * x_norm * 1e-2, 1e-30),
+    );
+
+    res_norm / denom
+}
+
+fn project_b_orthogonal_values_only(
+    target: &mut [Vec<f64>],
+    basis: &[Vec<f64>],
+    basis_b: &[Vec<f64>],
+) {
+    for t in target.iter_mut() {
+        for (bj, bbj) in basis.iter().zip(basis_b.iter()) {
+            let c = dot(bbj, t);
+
+            if c != 0.0 {
+                axpy(-c, bj, t);
+            }
+        }
+    }
+}
+
+fn project_b_orthogonal_once(
+    target: &mut [Vec<f64>],
+    target_b: &mut [Vec<f64>],
+    mut target_a: Option<&mut [Vec<f64>]>,
+    basis: &[Vec<f64>],
+    basis_b: &[Vec<f64>],
+    basis_a: Option<&[Vec<f64>]>,
+) {
+    for idx in 0..target.len() {
+        for j in 0..basis.len() {
+            let c = dot(&basis_b[j], &target[idx]);
+
+            if c != 0.0 {
+                axpy(-c, &basis[j], &mut target[idx]);
+                axpy(-c, &basis_b[j], &mut target_b[idx]);
+
+                if let (Some(ta), Some(ba)) = (target_a.as_deref_mut(), basis_a) {
+                    axpy(-c, &ba[j], &mut ta[idx]);
+                }
+            }
+        }
+    }
+}
+
+/// Rank-revealing SVQB `B`-orthonormalization of a block of column vectors `vecs` (with matching
+/// `b_vecs = B * vecs` and optional `a_vecs = A * vecs`), dropping numerically dependent columns.
+fn svqb_b_orthonormalize(
+    vecs: &mut Vec<Vec<f64>>,
+    b_vecs: &mut Vec<Vec<f64>>,
+    mut a_vecs: Option<&mut Vec<Vec<f64>>>,
+    drop_tol: f64,
+    strict_spd_check: bool,
+) -> Result<usize, MeshError> {
+    for pass in 0..2 {
+        let count = vecs.len();
+
+        if count == 0 {
+            return Ok(0);
+        }
+
+        let n = vecs[0].len();
+        let mut kept_v = Vec::with_capacity(count);
+        let mut kept_bv = Vec::with_capacity(count);
+        let mut kept_av = a_vecs.as_ref().map(|_| Vec::with_capacity(count));
+
+        for idx in 0..count {
+            let ip = dot(&vecs[idx], &b_vecs[idx]);
+            let vn = vec_norm2(&vecs[idx]);
+            let bvn = vec_norm2(&b_vecs[idx]);
+
+            if !ip.is_finite() {
+                return Err(MeshError::NonFiniteCoordinate);
+            }
+
+            if vn == 0.0 {
+                continue;
+            }
+
+            if strict_spd_check && ip < -1e-10 * vn * bvn {
+                return Err(MeshError::DegenerateCell { cell_index: 0 });
+            }
+
+            if ip <= 1e-28 * vn * bvn || ip <= 0.0 {
+                if strict_spd_check {
+                    return Err(MeshError::DegenerateCell { cell_index: 0 });
+                }
+
+                continue;
+            }
+
+            let inv_s = 1.0 / Elementary::sqrt(ip);
+            let mut v_scaled = vecs[idx].clone();
+            let mut bv_scaled = b_vecs[idx].clone();
+
+            for x in &mut v_scaled {
+                *x *= inv_s;
+            }
+
+            for x in &mut bv_scaled {
+                *x *= inv_s;
+            }
+
+            kept_v.push(v_scaled);
+            kept_bv.push(bv_scaled);
+
+            if let (Some(av_src), Some(av_dst)) = (a_vecs.as_deref(), kept_av.as_mut()) {
+                let mut av_scaled = av_src[idx].clone();
+
+                for x in &mut av_scaled {
+                    *x *= inv_s;
+                }
+
+                av_dst.push(av_scaled);
+            }
+        }
+
+        let s = kept_v.len();
+
+        if s == 0 {
+            vecs.clear();
+            b_vecs.clear();
+
+            if let Some(av) = a_vecs.as_deref_mut() {
+                av.clear();
+            }
+
+            return Ok(0);
+        }
+
+        if s == 1 {
+            *vecs = kept_v;
+            *b_vecs = kept_bv;
+
+            if let (Some(av_dst), Some(av_src)) = (a_vecs.as_deref_mut(), kept_av) {
+                *av_dst = av_src;
+            }
+
+            return Ok(1);
+        }
+
+        // Form symmetric Gram matrix G = Vᵀ B V (unit diagonal).
+        let mut gram = vec![0.0_f64; s * s];
+
+        for i in 0..s {
+            gram[i * s + i] = 1.0;
+
+            for j in (i + 1)..s {
+                let val = f64::midpoint(dot(&kept_v[i], &kept_bv[j]), dot(&kept_v[j], &kept_bv[i]));
+                gram[i * s + j] = val;
+                gram[j * s + i] = val;
+            }
+        }
+
+        let (g_evals, g_modes) = symmetric_tridiag_eigen_flat(s, gram)?;
+        let g_max = g_evals[s - 1];
+
+        if !g_max.is_finite() || g_max <= 0.0 {
+            return Err(MeshError::DegenerateCell { cell_index: 0 });
+        }
+
+        if strict_spd_check && g_evals[0] <= CHOLESKY_PIVOT_REL_TOL * g_max {
+            return Err(MeshError::DegenerateCell { cell_index: 0 });
+        }
+
+        let thresh = drop_tol * g_max;
+        let mut first_kept = s;
+
+        for (r, &ev) in g_evals.iter().enumerate() {
+            if ev > thresh {
+                first_kept = r;
+                break;
+            }
+        }
+
+        let out_count = s - first_kept;
+        let mut new_v = Vec::with_capacity(out_count);
+        let mut new_bv = Vec::with_capacity(out_count);
+        let mut new_av = a_vecs.as_ref().map(|_| Vec::with_capacity(out_count));
+
+        for r in first_kept..s {
+            let inv_sqrt = 1.0 / Elementary::sqrt(g_evals[r]);
+            let u = &g_modes[r * s..(r + 1) * s];
+
+            let mut v_col = vec![0.0_f64; n];
+            let mut bv_col = vec![0.0_f64; n];
+            let mut av_col = a_vecs.as_ref().map(|_| vec![0.0_f64; n]);
+
+            for i in 0..s {
+                let coeff = u[i] * inv_sqrt;
+
+                if coeff != 0.0 {
+                    axpy(coeff, &kept_v[i], &mut v_col);
+                    axpy(coeff, &kept_bv[i], &mut bv_col);
+
+                    if let (Some(av_src), Some(av_dst)) = (kept_av.as_deref(), av_col.as_mut()) {
+                        axpy(coeff, &av_src[i], av_dst);
+                    }
+                }
+            }
+
+            new_v.push(v_col);
+            new_bv.push(bv_col);
+
+            if let (Some(av_vec), Some(col)) = (new_av.as_mut(), av_col) {
+                av_vec.push(col);
+            }
+        }
+
+        *vecs = new_v;
+        *b_vecs = new_bv;
+
+        if let (Some(av_dst), Some(av_src)) = (a_vecs.as_deref_mut(), new_av) {
+            *av_dst = av_src;
+        }
+
+        // One pass suffices when well-conditioned; run a second pass only if near-collinear.
+        if pass == 1 || first_kept == s || g_evals[first_kept] >= 1e-4 * g_max {
+            return Ok(vecs.len());
+        }
+    }
+
+    Ok(vecs.len())
+}
+
+/// Perform exact Rayleigh–Ritz diagonalization on a `B`-orthonormal block `(x, ax, bx)` and
+/// rotate all three blocks in-place into ascending Ritz order.
+fn rayleigh_ritz_rotate(
+    x: &mut Vec<Vec<f64>>,
+    ax: &mut Vec<Vec<f64>>,
+    bx: &mut Vec<Vec<f64>>,
+) -> Result<Vec<f64>, MeshError> {
+    let m = x.len();
+
+    if m == 0 {
+        return Ok(Vec::new());
+    }
+
+    let n = x[0].len();
+    let mut h = vec![0.0_f64; m * m];
+
+    for i in 0..m {
+        h[i * m + i] = dot(&x[i], &ax[i]);
+
+        for j in (i + 1)..m {
+            let val = f64::midpoint(dot(&x[i], &ax[j]), dot(&x[j], &ax[i]));
+            h[i * m + j] = val;
+            h[j * m + i] = val;
+        }
+    }
+
+    let (evals, modes) = symmetric_tridiag_eigen_flat(m, h)?;
+
+    let mut x_new = Vec::with_capacity(m);
+    let mut ax_new = Vec::with_capacity(m);
+    let mut bx_new = Vec::with_capacity(m);
+
+    for mode in 0..m {
+        let u = &modes[mode * m..(mode + 1) * m];
+        let mut x_col = vec![0.0_f64; n];
+        let mut ax_col = vec![0.0_f64; n];
+        let mut bx_col = vec![0.0_f64; n];
+
+        for i in 0..m {
+            let coeff = u[i];
+
+            if coeff != 0.0 {
+                axpy(coeff, &x[i], &mut x_col);
+                axpy(coeff, &ax[i], &mut ax_col);
+                axpy(coeff, &bx[i], &mut bx_col);
+            }
+        }
+
+        x_new.push(x_col);
+        ax_new.push(ax_col);
+        bx_new.push(bx_col);
+    }
+
+    *x = x_new;
+    *ax = ax_new;
+    *bx = bx_new;
+
+    Ok(evals)
+}
+
+fn pack_column_vectors(n: usize, cols: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let k = cols.len();
+    let mut out = vec![vec![0.0_f64; k]; n];
+
+    for (mode, col) in cols.iter().enumerate() {
+        for (row, &val) in col.iter().enumerate() {
+            out[row][mode] = val;
+        }
+    }
+
+    out
+}
+
+/// Householder tridiagonalization (`tred2`) followed by implicit QL with Wilkinson shifts (`tql2`)
+/// operating on a flat row-major symmetric `n × n` matrix.
+///
+/// Returns `(sorted_eigenvalues, sorted_mode_major_eigenvectors)` where mode `m` occupies
+/// `sorted_mode_major_eigenvectors[m * n .. (m + 1) * n]`.
+fn symmetric_tridiag_eigen_flat(
+    n: usize,
+    mut z: Vec<f64>,
+) -> Result<(Vec<f64>, Vec<f64>), MeshError> {
+    if n == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    if n == 1 {
+        if !z[0].is_finite() {
+            return Err(MeshError::NonFiniteCoordinate);
+        }
+
+        return Ok((vec![z[0]], vec![1.0]));
+    }
+
+    let max_abs = z
+        .iter()
+        .fold(0.0_f64, |acc, &v| Float::max(acc, Magnitude::abs(v)));
+
+    if !max_abs.is_finite() {
+        return Err(MeshError::NonFiniteCoordinate);
+    }
+
+    if max_abs == 0.0 {
+        let mut eye = vec![0.0_f64; n * n];
+
+        for i in 0..n {
+            eye[i * n + i] = 1.0;
+        }
+
+        return Ok((vec![0.0; n], eye));
+    }
+
+    // Scale extreme matrices into unit range to eliminate intermediate underflow/overflow.
+    let rescale = if max_abs > 1e100 || max_abs < 1e-100 {
+        let inv = 1.0 / max_abs;
+
+        for v in &mut z {
+            *v *= inv;
+        }
+
+        max_abs
+    } else {
+        1.0
+    };
+
+    let mut d = vec![0.0_f64; n];
+    let mut e = vec![0.0_f64; n];
+
+    // Phase 1: Contiguous row-major Householder tridiagonalization (EISPACK tred2).
+    for i in (1..n).rev() {
+        let l = i - 1;
+        let i_row = i * n;
+        let mut h = 0.0_f64;
+        let mut scale = 0.0_f64;
+
+        if l > 0 {
+            for k in 0..=l {
+                scale += Magnitude::abs(z[i_row + k]);
+            }
+
+            if scale == 0.0 {
+                e[i] = z[i_row + l];
+            } else {
+                for k in 0..=l {
+                    let v = z[i_row + k] / scale;
+                    z[i_row + k] = v;
+                    h += v * v;
+                }
+
+                let f0 = z[i_row + l];
+                let g = if f0 >= 0.0 {
+                    -Elementary::sqrt(h)
+                } else {
+                    Elementary::sqrt(h)
+                };
+
+                e[i] = scale * g;
+                h -= f0 * g;
+                z[i_row + l] = f0 - g;
+
+                // Form e[0..=l] = A_sub * u using only contiguous lower-triangle row reads.
+                for slot in &mut e[..=l] {
+                    *slot = 0.0;
+                }
+
+                for j in 0..=l {
+                    let uj = z[i_row + j];
+                    let j_row = j * n;
+                    let mut g_acc = z[j_row + j] * uj;
+
+                    for k in 0..j {
+                        let zjk = z[j_row + k];
+                        g_acc += zjk * z[i_row + k];
+                        e[k] += zjk * uj;
+                    }
+
+                    e[j] += g_acc;
+                }
+
+                let mut f = 0.0_f64;
+
+                for j in 0..=l {
+                    let uj = z[i_row + j];
+                    let pj = e[j] / h;
+                    e[j] = pj;
+                    f += pj * uj;
+                    z[j * n + i] = uj / h;
+                }
+
+                let hh = f / (h + h);
+
+                for j in 0..=l {
+                    e[j] -= hh * z[i_row + j];
+                }
+
+                // Rank-2 symmetric update of the lower triangle: A_sub -= u qᵀ + q uᵀ.
+                for j in 0..=l {
+                    let uj = z[i_row + j];
+                    let qj = e[j];
+                    let j_row = j * n;
+
+                    for k in 0..=j {
+                        z[j_row + k] -= uj * e[k] + qj * z[i_row + k];
+                    }
+                }
+            }
+        } else {
+            e[i] = z[i_row + l];
+        }
+
+        d[i] = h;
+    }
+
+    // Phase 2: Accumulate orthogonal transformation Q in contiguous row-major order.
+    d[0] = 0.0;
+    e[0] = 0.0;
+    let mut work = vec![0.0_f64; n];
+
+    for i in 0..n {
+        let i_row = i * n;
+
+        if d[i] != 0.0 {
+            for slot in &mut work[..i] {
+                *slot = 0.0;
+            }
+
+            for m in 0..i {
+                let um = z[i_row + m];
+                let q_row = &z[m * n..m * n + i];
+
+                for (wj, &qmj) in work[..i].iter_mut().zip(q_row.iter()) {
+                    *wj += um * qmj;
+                }
+            }
+
+            for k in 0..i {
+                let uk_div_h = z[k * n + i];
+                let q_row = &mut z[k * n..k * n + i];
+
+                for (qkj, &wj) in q_row.iter_mut().zip(work[..i].iter()) {
+                    *qkj -= uk_div_h * wj;
+                }
+            }
+        }
+
+        d[i] = z[i_row + i];
+        z[i_row + i] = 1.0;
+
+        for j in 0..i {
+            z[i_row + j] = 0.0;
+            z[j * n + i] = 0.0;
+        }
+    }
+
+    // Transpose Q into mode-major Qᵀ so every Givens rotation in tql2 streams two contiguous rows.
+    let mut qt = vec![0.0_f64; n * n];
+
+    for row in 0..n {
+        let r_off = row * n;
+
+        for col in 0..n {
+            qt[col * n + row] = z[r_off + col];
+        }
+    }
+
+    drop(z);
+
+    // Phase 3: Implicit QL with Wilkinson shifts (EISPACK tql2) on tridiagonal (d, e).
+    for i in 1..n {
+        e[i - 1] = e[i];
+    }
+
+    e[n - 1] = 0.0;
+
+    let mut f = 0.0_f64;
+    let mut tst1 = 0.0_f64;
+    let mut stalled_at: Option<usize> = None;
+
+    for l in 0..n {
+        tst1 = Float::max(tst1, Magnitude::abs(d[l]) + Magnitude::abs(e[l]));
+
+        let mut m = l;
+
+        while m < n - 1 {
+            if Magnitude::abs(e[m]) <= f64::EPSILON * tst1 {
+                break;
+            }
+
+            m += 1;
+        }
+
+        if m == l {
+            d[l] += f;
+            continue;
+        }
+
+        let mut iter = 0_usize;
+
+        loop {
+            iter += 1;
+
+            if iter > MAX_TQL2_ITERS_PER_EVAL {
+                stalled_at = Some(l);
+                break;
+            }
+
+            let g = d[l];
+            let mut p = (d[l + 1] - g) / (2.0 * e[l]);
+            let r = Float::hypot(p, 1.0);
+            let shift_denom = if p >= 0.0 { p + r } else { p - r };
+
+            d[l] = e[l] / shift_denom;
+            d[l + 1] = e[l] * shift_denom;
+            let dl1 = d[l + 1];
+            let h_shift = g - d[l];
+
+            for dk in &mut d[(l + 2)..n] {
+                *dk -= h_shift;
+            }
+
+            f += h_shift;
+
+            p = d[m];
+            let mut c = 1.0_f64;
+            let mut c2 = 1.0_f64;
+            let mut c3 = 1.0_f64;
+            let el1 = e[l + 1];
+            let mut s = 0.0_f64;
+            let mut s2 = 0.0_f64;
+
+            for i in (l..m).rev() {
+                c3 = c2;
+                c2 = c;
+                s2 = s;
+                let g_rot = c * e[i];
+                let h_rot = c * p;
+                let r_rot = Float::hypot(p, e[i]);
+
+                e[i + 1] = s * r_rot;
+                s = e[i] / r_rot;
+                c = p / r_rot;
+                p = c * d[i] - s * g_rot;
+                d[i + 1] = h_rot + s * (c * g_rot + s * d[i]);
+
+                let (left, right) = qt.split_at_mut((i + 1) * n);
+                let row_i = &mut left[i * n..(i + 1) * n];
+                let row_ip1 = &mut right[..n];
+
+                for (xi, xip1) in row_i.iter_mut().zip(row_ip1.iter_mut()) {
+                    let h_val = *xip1;
+                    *xip1 = s * *xi + c * h_val;
+                    *xi = c * *xi - s * h_val;
+                }
+            }
+
+            p = -s * s2 * c3 * el1 * e[l] / dl1;
+            e[l] = s * p;
+            d[l] = c * p;
+
+            if Magnitude::abs(e[l]) <= f64::EPSILON * tst1 {
+                break;
+            }
+        }
+
+        if stalled_at.is_some() {
+            break;
+        }
+
+        d[l] += f;
+    }
+
+    if let Some(start_l) = stalled_at {
+        // Reconstruct remaining tridiagonal matrix and finish cleanly with cyclic Jacobi.
+        for dk in &mut d[start_l..n] {
+            *dk += f;
+        }
+
+        let mut tridiag = vec![0.0_f64; n * n];
+
+        for i in 0..n {
+            tridiag[i * n + i] = d[i];
+
+            if i >= start_l && i + 1 < n {
+                tridiag[i * n + (i + 1)] = e[i];
+                tridiag[(i + 1) * n + i] = e[i];
+            }
+        }
+
+        let (mut evals, v_sub) =
+            jacobi_symmetric_eigen_flat(n, tridiag, DEFAULT_JACOBI_SWEEPS, 1e-14)?;
+        let mut combined = vec![0.0_f64; n * n];
+
+        for mode in 0..n {
+            let v_mode = &v_sub[mode * n..(mode + 1) * n];
+            let out_row = &mut combined[mode * n..(mode + 1) * n];
+
+            for k in 0..n {
+                let coeff = v_mode[k];
+
+                if coeff != 0.0 {
+                    axpy(coeff, &qt[k * n..(k + 1) * n], out_row);
+                }
+            }
+        }
+
+        if rescale != 1.0 {
+            for ev in &mut evals {
+                *ev *= rescale;
+            }
+        }
+
+        return Ok((evals, combined));
+    }
+
+    if d.iter().any(|v| !v.is_finite()) || qt.iter().any(|v| !v.is_finite()) {
+        return Err(MeshError::NonFiniteCoordinate);
+    }
+
+    if rescale != 1.0 {
+        for ev in &mut d {
+            *ev *= rescale;
+        }
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&i, &j| d[i].total_cmp(&d[j]));
+
+    let evals: Vec<f64> = order.iter().map(|&i| d[i]).collect();
+    let mut qt_sorted = Vec::with_capacity(n * n);
+
+    for &orig_mode in &order {
+        qt_sorted.extend_from_slice(&qt[orig_mode * n..(orig_mode + 1) * n]);
+    }
+
+    Ok((evals, qt_sorted))
 }
 
 fn vec_norm2(v: &[f64]) -> f64 {
@@ -1715,8 +3497,9 @@ mod tests {
     use thaum::{Elementary, Magnitude};
 
     use super::{
-        CooBuilder, SparseCsrMatrix, jacobi_symmetric_eigen, solve_generalized_spd_eigen,
-        solve_spd_cg,
+        CooBuilder, LobpcgOptions, SparseCsrMatrix, SpdPreconditioner, jacobi_symmetric_eigen,
+        solve_generalized_spd_eigen, solve_generalized_spd_lobpcg, solve_spd_cg, solve_spd_pcg,
+        symmetric_tridiag_eigen,
     };
     use crate::mesh::MeshError;
 
@@ -2185,5 +3968,297 @@ mod tests {
                 assert!(Magnitude::abs(ax[i] - sl_evals[mode] * bx[i]) < 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn pcg_ssor_and_ic0_converge_and_stabilize_non_m_matrices() {
+        // 1. 1D Poisson n = 40: IC(0) on a tridiagonal matrix is exact Cholesky (1 iteration!).
+        let n = 40;
+        let mut builder = CooBuilder::new(n, n);
+
+        for e in 0..(n - 1) {
+            builder.add_local_matrix(&[e, e + 1], &[1.0, -1.0, -1.0, 1.0]);
+        }
+
+        let k = builder.build().unwrap();
+        let mut rhs = vec![1.0; n];
+        let k_bc = k
+            .apply_homogeneous_dirichlet(&mut rhs, &[0, n - 1])
+            .unwrap();
+
+        let (u_jac, rep_jac) = solve_spd_cg(&k_bc, &rhs, 1e-13, 500).unwrap();
+        let (u_ssor, rep_ssor) = solve_spd_pcg(
+            &k_bc,
+            &rhs,
+            SpdPreconditioner::Ssor { omega: 1.5 },
+            1e-13,
+            500,
+        )
+        .unwrap();
+        let (u_ic0, rep_ic0) =
+            solve_spd_pcg(&k_bc, &rhs, SpdPreconditioner::Ic0, 1e-13, 500).unwrap();
+
+        assert!(rep_jac.converged);
+        assert!(rep_ssor.converged);
+        assert!(rep_ic0.converged);
+        assert!(rep_ssor.iterations < rep_jac.iterations);
+        assert!(
+            rep_ic0.iterations <= 2,
+            "IC(0) on tridiagonal 1D Poisson should be exact in <= 2 iters, got {}",
+            rep_ic0.iterations
+        );
+
+        for i in 0..n {
+            assert!(Magnitude::abs(u_ssor[i] - u_jac[i]) < 1e-10);
+            assert!(Magnitude::abs(u_ic0[i] - u_jac[i]) < 1e-10);
+        }
+
+        // 2. Strictly SPD non-M-matrix 4-cycle where unshifted IC(0) hits negative pivot at row 3
+        //    (eigenvalues 1 +/- sqrt(2)*0.68 > 0.038, unshifted L_33^2 = -2.768 < 0).
+        let a_val = 0.68;
+        let non_m = SparseCsrMatrix::from_triplets(
+            4,
+            4,
+            [
+                (0, 0, 1.0),
+                (0, 1, a_val),
+                (0, 3, -a_val),
+                (1, 0, a_val),
+                (1, 1, 1.0),
+                (1, 2, a_val),
+                (2, 1, a_val),
+                (2, 2, 1.0),
+                (2, 3, a_val),
+                (3, 0, -a_val),
+                (3, 2, a_val),
+                (3, 3, 1.0),
+            ],
+        )
+        .unwrap();
+        let x_true = [1.0, -2.0, 0.5, 1.25];
+        let b = non_m.matvec(&x_true).unwrap();
+
+        let (x_ic0, rep) = solve_spd_pcg(&non_m, &b, SpdPreconditioner::Ic0, 1e-13, 100).unwrap();
+
+        assert!(rep.converged);
+
+        for (got, expected) in x_ic0.iter().zip(x_true.iter()) {
+            assert!(Magnitude::abs(got - expected) < 1e-11);
+        }
+
+        // 3. Invalid SSOR omega parameters rejected cleanly.
+        assert_eq!(
+            solve_spd_pcg(
+                &non_m,
+                &b,
+                SpdPreconditioner::Ssor { omega: 0.0 },
+                1e-12,
+                10
+            ),
+            Err(MeshError::NonPositiveSpacing)
+        );
+        assert_eq!(
+            solve_spd_pcg(
+                &non_m,
+                &b,
+                SpdPreconditioner::Ssor { omega: 2.0 },
+                1e-12,
+                10
+            ),
+            Err(MeshError::NonPositiveSpacing)
+        );
+        assert_eq!(
+            solve_spd_pcg(
+                &non_m,
+                &b,
+                SpdPreconditioner::Ssor { omega: f64::NAN },
+                1e-12,
+                10
+            ),
+            Err(MeshError::NonFiniteCoordinate)
+        );
+    }
+
+    #[test]
+    fn symmetric_tridiag_eigen_matches_jacobi_and_handles_extreme_scales() {
+        let sym = vec![
+            vec![4.0, 1.0, -2.0, 2.0],
+            vec![1.0, 2.0, 0.0, 1.0],
+            vec![-2.0, 0.0, 3.0, -2.0],
+            vec![2.0, 1.0, -2.0, -1.0],
+        ];
+
+        let (ev_j, _) = jacobi_symmetric_eigen(&sym, 100, 1e-14).unwrap();
+        let (ev_h, vecs_h) = symmetric_tridiag_eigen(&sym).unwrap();
+
+        for (got, expected) in ev_h.iter().zip(ev_j.iter()) {
+            assert!(Magnitude::abs(got - expected) < 1e-12);
+        }
+
+        for m in 0..4 {
+            for i in 0..4 {
+                let av: f64 = (0..4).map(|j| sym[i][j] * vecs_h[j][m]).sum();
+                assert!(Magnitude::abs(av - ev_h[m] * vecs_h[i][m]) < 1e-12);
+            }
+
+            for k in 0..4 {
+                let ip: f64 = (0..4).map(|i| vecs_h[i][m] * vecs_h[i][k]).sum();
+                let expected = if m == k { 1.0 } else { 0.0 };
+                assert!(Magnitude::abs(ip - expected) < 1e-12);
+            }
+        }
+
+        // Extreme scaling (1e200 and 1e-200) must not overflow or underflow.
+        for scale in [1e200_f64, 1e-200_f64] {
+            let mat = vec![vec![3.0 * scale, scale], vec![scale, 3.0 * scale]];
+            let (ev, _) = symmetric_tridiag_eigen(&mat).unwrap();
+
+            assert!(Magnitude::abs(ev[0] - 2.0 * scale) <= 1e-13 * scale);
+            assert!(Magnitude::abs(ev[1] - 4.0 * scale) <= 1e-13 * scale);
+        }
+    }
+
+    #[test]
+    fn lobpcg_recovers_generalized_eigenmodes_across_preconditioners_and_scales() {
+        // 1D P1 Sturm-Liouville generalized eigenproblem (39 interior DOFs).
+        let elems = 40;
+        let nodes = elems + 1;
+        let h = 1.0 / (elems as f64);
+
+        let mut kb = CooBuilder::new(nodes, nodes);
+        let mut mb = CooBuilder::new(nodes, nodes);
+        let k_loc = [1.0 / h, -1.0 / h, -1.0 / h, 1.0 / h];
+        let m_loc = [h / 3.0, h / 6.0, h / 6.0, h / 3.0];
+
+        for e in 0..elems {
+            kb.add_local_matrix(&[e, e + 1], &k_loc);
+            mb.add_local_matrix(&[e, e + 1], &m_loc);
+        }
+
+        let k_full = kb.build().unwrap();
+        let m_full = mb.build().unwrap();
+        let free: Vec<usize> = (1..(nodes - 1)).collect();
+
+        let k_ff = k_full.extract_submatrix(&free, &free).unwrap();
+        let m_ff = m_full.extract_submatrix(&free, &free).unwrap();
+        let (dense_evals, _) = solve_generalized_spd_eigen(&k_ff, &m_ff, 1e-13).unwrap();
+
+        let num_modes = 5;
+
+        for prec in [
+            Some(SpdPreconditioner::Ic0),
+            Some(SpdPreconditioner::Ssor { omega: 1.3 }),
+            Some(SpdPreconditioner::Jacobi),
+            None,
+        ] {
+            let mut opts = LobpcgOptions::new(num_modes);
+            opts.tol = 1e-13;
+            opts.max_iters = 500;
+            opts.preconditioner = prec;
+
+            let (evals, evecs, report) = solve_generalized_spd_lobpcg(&k_ff, &m_ff, &opts).unwrap();
+
+            assert!(
+                report.converged,
+                "LOBPCG failed to converge with prec={prec:?}: max_rel={}",
+                report.max_relative_residual
+            );
+            assert_eq!(evals.len(), num_modes);
+            assert_eq!(evecs.len(), free.len());
+
+            for m in 0..num_modes {
+                let rel_ev = Magnitude::abs(evals[m] - dense_evals[m]) / dense_evals[m];
+                assert!(
+                    rel_ev < 1e-11,
+                    "mode {m} eigenvalue mismatch with prec={prec:?}: got {}, expected {}",
+                    evals[m],
+                    dense_evals[m]
+                );
+                assert!(
+                    report.residual_norms[m] < 1e-11,
+                    "mode {m} residual {} >= 1e-11 (prec={prec:?})",
+                    report.residual_norms[m]
+                );
+            }
+
+            // Check B-orthonormality X^T M X = I.
+            let cols: Vec<Vec<f64>> = (0..num_modes)
+                .map(|m| evecs.iter().map(|row| row[m]).collect())
+                .collect();
+
+            for (i, col_i) in cols.iter().enumerate() {
+                let bxi = m_ff.matvec(col_i).unwrap();
+
+                for (j, col_j) in cols.iter().enumerate() {
+                    let ip: f64 = col_j.iter().zip(bxi.iter()).map(|(&u, &v)| u * v).sum();
+                    let expected = if i == j { 1.0 } else { 0.0 };
+                    assert!(Magnitude::abs(ip - expected) < 1e-11);
+                }
+            }
+        }
+
+        // Singular A with zero mode and k == n (full subspace in 1 shot).
+        let a_sing = SparseCsrMatrix::from_triplets(
+            3,
+            3,
+            [
+                (0, 0, 2.0),
+                (0, 1, -2.0),
+                (1, 0, -2.0),
+                (1, 1, 5.0),
+                (1, 2, -3.0),
+                (2, 1, -3.0),
+                (2, 2, 3.0),
+            ],
+        )
+        .unwrap();
+        let b_spd = SparseCsrMatrix::from_triplets(
+            3,
+            3,
+            [
+                (0, 0, 4.0),
+                (0, 1, 1.0),
+                (1, 0, 1.0),
+                (1, 1, 3.0),
+                (1, 2, 0.5),
+                (2, 1, 0.5),
+                (2, 2, 2.0),
+            ],
+        )
+        .unwrap();
+
+        let (dense_ev, _) = solve_generalized_spd_eigen(&a_sing, &b_spd, 1e-13).unwrap();
+        let (lob_ev, _, lob_rep) =
+            solve_generalized_spd_lobpcg(&a_sing, &b_spd, &LobpcgOptions::new(3)).unwrap();
+
+        assert!(lob_rep.converged);
+
+        for (got, expected) in lob_ev.iter().zip(dense_ev.iter()) {
+            assert!(Magnitude::abs(got - expected) < 1e-12);
+        }
+
+        // Error checks: k > n and singular B.
+        assert_eq!(
+            solve_generalized_spd_lobpcg(&a_sing, &b_spd, &LobpcgOptions::new(4)),
+            Err(MeshError::FieldLengthMismatch {
+                expected: 3,
+                actual: 4,
+            })
+        );
+
+        let singular_b = SparseCsrMatrix::from_triplets(
+            2,
+            2,
+            [(0, 0, 7.0), (0, 1, 7.0), (1, 0, 7.0), (1, 1, 7.0)],
+        )
+        .unwrap();
+        assert!(matches!(
+            solve_generalized_spd_lobpcg(
+                &SparseCsrMatrix::identity(2),
+                &singular_b,
+                &LobpcgOptions::new(1)
+            ),
+            Err(MeshError::DegenerateCell { .. })
+        ));
     }
 }

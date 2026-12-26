@@ -6,15 +6,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use thaum::Coordinate;
 use thaum::f64::{Length, Volume};
+use thaum::{Coordinate, Float};
 use thaum_geometry::Point3;
 
 use crate::extrude::{
     BoundaryTopologyReport, Polygon2D, check_watertight_surface, triangulate_polygon_2d,
 };
 use crate::generate::predicates::{
-    TetMeshQualityReport, canonical_edge, orient3d_exact, triangle_solid_angle,
+    TetMeshQualityReport, canonical_edge, orient2d_exact, orient3d_exact, triangle_solid_angle,
 };
 use crate::mesh::{
     BoundaryTag, CellVertices, Mesh, MeshError, RegionId, cross3, dot3, norm3, point_from_si,
@@ -653,4 +653,464 @@ pub(super) fn point_triangle_distance(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: 
     ];
 
     norm3(sub3(p, proj))
+}
+
+// ---------------------------------------------------------------------------
+// AABB / BVH acceleration structure for closed triangular PLC surface queries
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    min: [f64; 3],
+    max: [f64; 3],
+    left_or_first: usize,
+    right_or_count: usize,
+    is_leaf: bool,
+}
+
+/// Flat axis-aligned bounding-box hierarchy (BVH) over a closed triangular PLC surface for
+/// `O(log F)` clearance distance pruning and exact Simulation-of-Simplicity point-in-surface
+/// classification during optional interior lattice seeding.
+pub(super) struct SurfaceBvh3D {
+    tris: Vec<[[f64; 3]; 3]>,
+    nodes: Vec<BvhNode>,
+}
+
+impl SurfaceBvh3D {
+    const LEAF_THRESHOLD: usize = 4;
+    const MAX_DEPTH: usize = 60;
+
+    /// Build a balanced median-split AABB BVH over `faces` indexed into `pts` in `O(F log F)`.
+    pub(super) fn build(pts: &[[f64; 3]], faces: &[([usize; 3], BoundaryTag)]) -> Self {
+        let mut entries: Vec<([[f64; 3]; 3], [f64; 3])> = faces
+            .iter()
+            .map(|&(f, _)| {
+                let a = pts[f[0]];
+                let b = pts[f[1]];
+                let c = pts[f[2]];
+                let centroid = [
+                    (a[0] + b[0] + c[0]) / 3.0,
+                    (a[1] + b[1] + c[1]) / 3.0,
+                    (a[2] + b[2] + c[2]) / 3.0,
+                ];
+
+                ([a, b, c], centroid)
+            })
+            .collect();
+
+        let mut nodes = Vec::with_capacity(faces.len().saturating_mul(2).max(1));
+
+        if !entries.is_empty() {
+            let len = entries.len();
+            Self::build_node(&mut entries, 0, len, 0, &mut nodes);
+        }
+
+        let tris = entries.into_iter().map(|(tri, _)| tri).collect();
+
+        Self { tris, nodes }
+    }
+
+    fn build_node(
+        entries: &mut [([[f64; 3]; 3], [f64; 3])],
+        start: usize,
+        end: usize,
+        depth: usize,
+        nodes: &mut Vec<BvhNode>,
+    ) -> usize {
+        let mut min_c = [f64::INFINITY; 3];
+        let mut max_c = [f64::NEG_INFINITY; 3];
+        let mut c_min = [f64::INFINITY; 3];
+        let mut c_max = [f64::NEG_INFINITY; 3];
+
+        for &(tri, cen) in &entries[start..end] {
+            for p in tri {
+                for k in 0..3 {
+                    min_c[k] = Float::min(min_c[k], p[k]);
+                    max_c[k] = Float::max(max_c[k], p[k]);
+                }
+            }
+
+            for k in 0..3 {
+                c_min[k] = Float::min(c_min[k], cen[k]);
+                c_max[k] = Float::max(c_max[k], cen[k]);
+            }
+        }
+
+        let count = end - start;
+        let node_idx = nodes.len();
+
+        if count <= Self::LEAF_THRESHOLD || depth >= Self::MAX_DEPTH {
+            nodes.push(BvhNode {
+                min: min_c,
+                max: max_c,
+                left_or_first: start,
+                right_or_count: count,
+                is_leaf: true,
+            });
+
+            return node_idx;
+        }
+
+        let ext = [
+            c_max[0] - c_min[0],
+            c_max[1] - c_min[1],
+            c_max[2] - c_min[2],
+        ];
+        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+            0
+        } else if ext[1] >= ext[2] {
+            1
+        } else {
+            2
+        };
+
+        let mid_offset = count / 2;
+        entries[start..end]
+            .select_nth_unstable_by(mid_offset, |a, b| a.1[axis].total_cmp(&b.1[axis]));
+        let mid = start + mid_offset;
+
+        nodes.push(BvhNode {
+            min: min_c,
+            max: max_c,
+            left_or_first: 0,
+            right_or_count: 0,
+            is_leaf: false,
+        });
+
+        let left = Self::build_node(entries, start, mid, depth + 1, nodes);
+        let right = Self::build_node(entries, mid, end, depth + 1, nodes);
+
+        nodes[node_idx].left_or_first = left;
+        nodes[node_idx].right_or_count = right;
+
+        node_idx
+    }
+
+    /// Return `true` iff any surface triangle lies strictly closer than `clearance` to `p`.
+    pub(super) fn has_triangle_within_distance(&self, p: [f64; 3], clearance: f64) -> bool {
+        if self.nodes.is_empty() || clearance <= 0.0 {
+            return false;
+        }
+
+        let clearance_sq = clearance * clearance;
+
+        if aabb_point_dist_sq(self.nodes[0].min, self.nodes[0].max, p) >= clearance_sq {
+            return false;
+        }
+
+        let mut stack = [0_usize; 64];
+        let mut sp = 1_usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = self.nodes[stack[sp]];
+
+            if node.is_leaf {
+                let first = node.left_or_first;
+                let end = first + node.right_or_count;
+
+                for &[a, b, c] in &self.tris[first..end] {
+                    if point_triangle_distance(p, a, b, c) < clearance {
+                        return true;
+                    }
+                }
+            } else {
+                let left = node.left_or_first;
+                let right = node.right_or_count;
+                let d_left = aabb_point_dist_sq(self.nodes[left].min, self.nodes[left].max, p);
+                let d_right = aabb_point_dist_sq(self.nodes[right].min, self.nodes[right].max, p);
+
+                // Push farther child first so closer child is visited first for early exit.
+                if d_left < d_right {
+                    if d_right < clearance_sq {
+                        stack[sp] = right;
+                        sp += 1;
+                    }
+
+                    if d_left < clearance_sq {
+                        stack[sp] = left;
+                        sp += 1;
+                    }
+                } else {
+                    if d_left < clearance_sq {
+                        stack[sp] = left;
+                        sp += 1;
+                    }
+
+                    if d_right < clearance_sq {
+                        stack[sp] = right;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Exact Simulation-of-Simplicity `+X` ray-parity test returning `true` iff `p` lies strictly
+    /// inside the closed surface represented by this BVH.
+    pub(super) fn point_inside(&self, p: [f64; 3]) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+
+        let root = self.nodes[0];
+
+        if p[0] < root.min[0]
+            || p[0] > root.max[0]
+            || p[1] < root.min[1]
+            || p[1] > root.max[1]
+            || p[2] < root.min[2]
+            || p[2] > root.max[2]
+        {
+            return false;
+        }
+
+        let mut crossings = 0_usize;
+        let mut stack = [0_usize; 64];
+        let mut sp = 1_usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = self.nodes[stack[sp]];
+
+            if p[0] > node.max[0]
+                || p[1] < node.min[1]
+                || p[1] > node.max[1]
+                || p[2] < node.min[2]
+                || p[2] > node.max[2]
+            {
+                continue;
+            }
+
+            if node.is_leaf {
+                let first = node.left_or_first;
+                let end = first + node.right_or_count;
+
+                for &[a, b, c] in &self.tris[first..end] {
+                    if ray_pos_x_hits_triangle_sos(p, a, b, c) {
+                        crossings += 1;
+                    }
+                }
+            } else {
+                stack[sp] = node.left_or_first;
+                sp += 1;
+                stack[sp] = node.right_or_count;
+                sp += 1;
+            }
+        }
+
+        (crossings & 1) == 1
+    }
+}
+
+#[inline]
+fn aabb_point_dist_sq(min: [f64; 3], max: [f64; 3], p: [f64; 3]) -> f64 {
+    let dx = if p[0] < min[0] {
+        min[0] - p[0]
+    } else if p[0] > max[0] {
+        p[0] - max[0]
+    } else {
+        0.0
+    };
+
+    let dy = if p[1] < min[1] {
+        min[1] - p[1]
+    } else if p[1] > max[1] {
+        p[1] - max[1]
+    } else {
+        0.0
+    };
+
+    let dz = if p[2] < min[2] {
+        min[2] - p[2]
+    } else if p[2] > max[2] {
+        p[2] - max[2]
+    } else {
+        0.0
+    };
+
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Exact Simulation-of-Simplicity test for whether the infinitesimally perturbed `+X` ray
+/// `R(t) = (p[0] + t, p[1] + eps, p[2] + eps^2)` (`t > 0`, `eps -> 0+`) intersects triangle
+/// `[a, b, c]`.
+#[inline]
+fn ray_pos_x_hits_triangle_sos(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> bool {
+    let max_x = Float::max(a[0], Float::max(b[0], c[0]));
+
+    if p[0] > max_x {
+        return false;
+    }
+
+    let min_y = Float::min(a[1], Float::min(b[1], c[1]));
+    let max_y = Float::max(a[1], Float::max(b[1], c[1]));
+
+    if p[1] < min_y || p[1] > max_y {
+        return false;
+    }
+
+    let min_z = Float::min(a[2], Float::min(b[2], c[2]));
+    let max_z = Float::max(a[2], Float::max(b[2], c[2]));
+
+    if p[2] < min_z || p[2] > max_z {
+        return false;
+    }
+
+    let ayz = [a[1], a[2]];
+    let byz = [b[1], b[2]];
+    let cyz = [c[1], c[2]];
+    let pyz = [p[1], p[2]];
+
+    let tri_area2 = orient2d_exact(ayz, byz, cyz);
+
+    if tri_area2 == 0.0 {
+        return false;
+    }
+
+    let tri_sign = if tri_area2 > 0.0 { 1_i8 } else { -1_i8 };
+
+    let edge_side = |u: [f64; 2], v: [f64; 2]| -> i8 {
+        let o = orient2d_exact(u, v, pyz);
+
+        if o > 0.0 {
+            1
+        } else if o < 0.0 {
+            -1
+        } else if u[1] != v[1] {
+            if u[1] > v[1] { 1 } else { -1 }
+        } else if v[0] > u[0] {
+            1
+        } else {
+            -1
+        }
+    };
+
+    if edge_side(ayz, byz) != tri_sign
+        || edge_side(byz, cyz) != tri_sign
+        || edge_side(cyz, ayz) != tri_sign
+    {
+        return false;
+    }
+
+    let o3 = orient3d_exact(a, b, c, p);
+
+    if o3 != 0.0 {
+        let o3_sign = if o3 > 0.0 { 1_i8 } else { -1_i8 };
+        return o3_sign == -tri_sign;
+    }
+
+    let ny = orient2d_exact([a[2], a[0]], [b[2], b[0]], [c[2], c[0]]);
+
+    if ny != 0.0 {
+        let ny_sign = if ny > 0.0 { 1_i8 } else { -1_i8 };
+        return ny_sign == -tri_sign;
+    }
+
+    let nz = orient2d_exact([a[0], a[1]], [b[0], b[1]], [c[0], c[1]]);
+
+    if nz != 0.0 {
+        let nz_sign = if nz > 0.0 { 1_i8 } else { -1_i8 };
+        return nz_sign == -tri_sign;
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use thaum::f64::millimeter;
+    use thaum_geometry::f64::Frame;
+
+    use super::{SurfaceBvh3D, SurfacePlc3D, point_inside_closed_surface, point_triangle_distance};
+    use crate::extrude::Polygon2D;
+    use crate::mesh::{BoundaryTag, point_from_si, point_si};
+
+    struct TestFrame;
+    impl Frame for TestFrame {}
+
+    #[test]
+    fn surface_bvh_matches_exact_solid_angle_and_bruteforce_distance_on_l_prism() {
+        let l_poly = Polygon2D::new(vec![
+            [0.0 * millimeter, 0.0 * millimeter],
+            [6.0 * millimeter, 0.0 * millimeter],
+            [6.0 * millimeter, 2.0 * millimeter],
+            [2.0 * millimeter, 2.0 * millimeter],
+            [2.0 * millimeter, 6.0 * millimeter],
+            [0.0 * millimeter, 6.0 * millimeter],
+        ])
+        .unwrap();
+
+        let plc = SurfacePlc3D::<TestFrame>::prism(
+            &l_poly,
+            0.0 * millimeter,
+            2.0 * millimeter,
+            BoundaryTag(1),
+            BoundaryTag(2),
+            BoundaryTag(3),
+        )
+        .unwrap();
+
+        let pts: Vec<[f64; 3]> = plc.vertices().iter().map(|&p| point_si(p)).collect();
+        let faces: Vec<([usize; 3], BoundaryTag)> = plc
+            .faces()
+            .iter()
+            .zip(plc.face_tags().iter())
+            .map(|(&f, &t)| (f, t))
+            .collect();
+
+        let bvh = SurfaceBvh3D::build(&pts, &faces);
+
+        // Include exact edge/diagonal-aligned points (like y = 1mm, z = 1mm) to exercise SoS.
+        let queries = [
+            [1.0e-3, 1.0e-3, 1.0e-3], // inside (aligned with box diagonal!)
+            [4.0e-3, 1.0e-3, 1.0e-3], // inside lower arm
+            [1.0e-3, 4.0e-3, 1.0e-3], // inside upper arm
+            [4.0e-3, 4.0e-3, 1.0e-3], // outside concave pocket
+            [2.5e-3, 2.5e-3, 1.0e-3], // outside near re-entrant corner
+            [-1.0e-3, 1.0e-3, 1.0e-3],
+            [7.0e-3, 1.0e-3, 1.0e-3],
+            [1.0e-3, 2.0e-3, 1.0e-3], // aligned with interior concave plane y = 2mm!
+            [2.0e-3, 1.0e-3, 1.0e-3], // aligned with x = 2mm!
+        ];
+
+        for q in queries {
+            let bvh_in = bvh.point_inside(q);
+            let sa_in = point_inside_closed_surface(q, &pts, &faces);
+
+            assert_eq!(bvh_in, sa_in, "BVH inside mismatch at {q:?}");
+
+            let brute_min = faces
+                .iter()
+                .map(|&(f, _)| point_triangle_distance(q, pts[f[0]], pts[f[1]], pts[f[2]]))
+                .fold(f64::INFINITY, f64::min);
+
+            assert!(bvh.has_triangle_within_distance(q, brute_min * 1.01 + 1e-12));
+            assert!(!bvh.has_triangle_within_distance(q, brute_min * 0.99));
+        }
+
+        // Also test box domain where center (2, 2, 2) hits the right face's diagonal edge!
+        let box_plc = SurfacePlc3D::<TestFrame>::box_domain(
+            point_from_si([0.0, 0.0, 0.0]),
+            point_from_si([4.0, 4.0, 4.0]),
+            BoundaryTag(1),
+        )
+        .unwrap();
+        let box_pts: Vec<[f64; 3]> = box_plc.vertices().iter().map(|&p| point_si(p)).collect();
+        let box_faces: Vec<([usize; 3], BoundaryTag)> = box_plc
+            .faces()
+            .iter()
+            .zip(box_plc.face_tags().iter())
+            .map(|(&f, &t)| (f, t))
+            .collect();
+        let box_bvh = SurfaceBvh3D::build(&box_pts, &box_faces);
+
+        assert!(box_bvh.point_inside([2.0, 2.0, 2.0]));
+        assert!(!box_bvh.point_inside([5.0, 2.0, 2.0]));
+    }
 }

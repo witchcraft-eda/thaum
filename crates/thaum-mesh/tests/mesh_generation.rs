@@ -672,3 +672,297 @@ fn rivara_2d_corner_singularity_refinement_preserves_area_and_quality() {
     );
     let _ = Cell::triangle([0, 1, 2], RegionId(0));
 }
+
+fn test_splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+#[test]
+fn bowyer_watson_3d_handles_5x5x5_cospherical_grid_and_large_random_cloud() {
+    // 1. 5x5x5 regular cospherical grid (125 points, dense exact cospherical octuplets).
+    let mut grid = Vec::with_capacity(125);
+
+    for iz in 0..5 {
+        for iy in 0..5 {
+            for ix in 0..5 {
+                grid.push(pt3(
+                    (ix as f64) * 1.0 * millimeter,
+                    (iy as f64) * 1.0 * millimeter,
+                    (iz as f64) * 1.0 * millimeter,
+                ));
+            }
+        }
+    }
+
+    let grid_res = tetrahedralize_point_cloud_3d(&grid, RegionId(1), BoundaryTag(1)).unwrap();
+
+    assert_eq!(grid_res.quality.inverted_count, 0);
+    assert!(grid_res.boundary_report.is_watertight_manifold);
+    assert_eq!(grid_res.boundary_report.euler_characteristic, 2);
+
+    let expected_grid_vol = (4.0 * millimeter) * (4.0 * millimeter) * (4.0 * millimeter);
+    let grid_rel_err = (grid_res.mesh.total_volume().unwrap() - expected_grid_vol)
+        .abs()
+        .into_si()
+        / expected_grid_vol.into_si();
+
+    assert!(grid_rel_err < 1e-12, "5x5x5 grid vol err={grid_rel_err}");
+
+    // 2. 1,500 random points inside [0, 10]^3 mm + 8 cube corners (exact convex hull volume).
+    let mut pts = Vec::with_capacity(1_508);
+
+    for iz in [0.0, 10.0] {
+        for iy in [0.0, 10.0] {
+            for ix in [0.0, 10.0] {
+                pts.push(pt3(ix * millimeter, iy * millimeter, iz * millimeter));
+            }
+        }
+    }
+
+    let mut rng = 0x0bad_c0de_1234_5678_u64;
+
+    for _ in 0..1_500 {
+        let u = |s: &mut u64| -> f64 {
+            ((test_splitmix64(s) >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+        };
+        let x = 0.05 + 9.9 * u(&mut rng);
+        let y = 0.05 + 9.9 * u(&mut rng);
+        let z = 0.05 + 9.9 * u(&mut rng);
+        pts.push(pt3(x * millimeter, y * millimeter, z * millimeter));
+    }
+
+    let res = tetrahedralize_point_cloud_3d(&pts, RegionId(2), BoundaryTag(2)).unwrap();
+
+    assert_eq!(res.quality.inverted_count, 0);
+    assert!(res.boundary_report.is_watertight_manifold);
+    assert_eq!(res.boundary_report.euler_characteristic, 2);
+    assert!(res.mesh.cell_count() > 5_000);
+
+    let expected_vol = (10.0 * millimeter) * (10.0 * millimeter) * (10.0 * millimeter);
+    let rel_err = (res.mesh.total_volume().unwrap() - expected_vol)
+        .abs()
+        .into_si()
+        / expected_vol.into_si();
+
+    assert!(
+        rel_err < 1e-12,
+        "1508-point cloud hull volume mismatch: {rel_err}"
+    );
+}
+
+#[test]
+fn surface_plc_3d_recovers_nonconvex_u_prism_with_bvh_interior_seeding_and_bfs_parity() {
+    let u_poly = Polygon2D::new(vec![
+        [0.0 * millimeter, 0.0 * millimeter],
+        [8.0 * millimeter, 0.0 * millimeter],
+        [8.0 * millimeter, 6.0 * millimeter],
+        [6.0 * millimeter, 6.0 * millimeter],
+        [6.0 * millimeter, 2.0 * millimeter],
+        [2.0 * millimeter, 2.0 * millimeter],
+        [2.0 * millimeter, 6.0 * millimeter],
+        [0.0 * millimeter, 6.0 * millimeter],
+    ])
+    .unwrap();
+
+    let u_plc = SurfacePlc3D::<DieFrame>::prism(
+        &u_poly,
+        0.0 * millimeter,
+        3.0 * millimeter,
+        BoundaryTag(11),
+        BoundaryTag(12),
+        BoundaryTag(13),
+    )
+    .unwrap();
+
+    let opts = TetGenOptions::new()
+        .with_region(RegionId(5))
+        .with_interior_grid_spacing(1.0 * millimeter)
+        .with_min_dihedral_deg(12.0)
+        .with_sliver_exudation_passes(2);
+
+    let res = tetrahedralize_surface_plc_3d(&u_plc, &opts).unwrap();
+
+    assert_eq!(res.quality.inverted_count, 0);
+    assert!(res.boundary_report.is_watertight_manifold);
+    assert_eq!(res.boundary_report.euler_characteristic, 2);
+
+    let expected_vol = u_poly.area() * (3.0 * millimeter);
+    let rel_err = (res.mesh.total_volume().unwrap() - expected_vol)
+        .abs()
+        .into_si()
+        / expected_vol.into_si();
+
+    assert!(rel_err < 1e-12, "non-convex U-prism volume err={rel_err}");
+
+    // Verify all three explicit boundary tags (bottom=11, top=12, side=13) survived extraction.
+    let has_tag = |tag: BoundaryTag| res.mesh.boundary_faces().iter().any(|bf| bf.tag == tag);
+
+    assert!(has_tag(BoundaryTag(11)));
+    assert!(has_tag(BoundaryTag(12)));
+    assert!(has_tag(BoundaryTag(13)));
+}
+
+#[test]
+#[ignore = "Release-mode empirical O(N log N) scaling benchmark; run with --release -- --ignored --nocapture"]
+fn bowyer_watson_3d_release_scaling_benchmark() {
+    use std::time::Instant;
+
+    // 1. Predicate throughput benchmark (fast path + forced cospherical Stage B/C/D).
+    let n_pred = 2_000_000_usize;
+    let t0 = Instant::now();
+    let mut acc = 0.0_f64;
+
+    for i in 0..n_pred {
+        let d = (i as f64) * 1e-6;
+        acc += orient3d_exact([0.0, 0.0, 0.0], [1.0, d, 0.0], [0.0, 1.0, d], [d, 0.0, 1.0]);
+    }
+
+    let o3d_ns = t0.elapsed().as_nanos() as f64 / (n_pred as f64);
+
+    let t1 = Instant::now();
+
+    for i in 0..n_pred {
+        let d = (i as f64) * 1e-6;
+        acc += insphere3d_exact(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.25 + d * 1e-3, 0.25, 0.25],
+        );
+    }
+
+    let isp_fast_ns = t1.elapsed().as_nanos() as f64 / (n_pred as f64);
+
+    let n_cosph = 100_000_usize;
+    let t2 = Instant::now();
+
+    for i in 0..n_cosph {
+        let off = 1e6 + 0.123_456_789 + (i as f64) * 1e-3;
+        acc += insphere3d_exact(
+            [off + 1.0, off, off],
+            [off, off + 1.0, off],
+            [off, off, off + 1.0],
+            [off - 1.0, off, off],
+            [off, off - 1.0, off],
+        );
+    }
+
+    let isp_exact_ns = t2.elapsed().as_nanos() as f64 / (n_cosph as f64);
+
+    println!(
+        "Predicates: orient3d={o3d_ns:.1} ns, insphere_fast={isp_fast_ns:.1} ns, insphere_cospherical_stageD={isp_exact_ns:.1} ns (acc={acc:.3e})"
+    );
+
+    // 2. 3D Bowyer–Watson scaling across N = 1_000, 10_000, 50_000 points.
+    let mut prev_per_nlogn = 0.0_f64;
+
+    for &n in &[1_000_usize, 10_000_usize, 50_000_usize] {
+        let mut pts = Vec::with_capacity(n + 8);
+
+        for iz in [0.0, 100.0] {
+            for iy in [0.0, 100.0] {
+                for ix in [0.0, 100.0] {
+                    pts.push(pt3(ix * millimeter, iy * millimeter, iz * millimeter));
+                }
+            }
+        }
+
+        let mut rng = 0xfeed_face_cafe_0001_u64 ^ (n as u64);
+
+        for _ in 0..n {
+            let u = |s: &mut u64| -> f64 {
+                ((test_splitmix64(s) >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+            };
+            pts.push(pt3(
+                (0.1 + 99.8 * u(&mut rng)) * millimeter,
+                (0.1 + 99.8 * u(&mut rng)) * millimeter,
+                (0.1 + 99.8 * u(&mut rng)) * millimeter,
+            ));
+        }
+
+        let start = Instant::now();
+        let res = tetrahedralize_point_cloud_3d(&pts, RegionId(0), BoundaryTag(1)).unwrap();
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
+
+        assert_eq!(res.quality.inverted_count, 0);
+        assert!(res.boundary_report.is_watertight_manifold);
+        assert_eq!(res.boundary_report.euler_characteristic, 2);
+
+        let expected_vol = (100.0 * millimeter) * (100.0 * millimeter) * (100.0 * millimeter);
+        let rel_err = (res.mesh.total_volume().unwrap() - expected_vol)
+            .abs()
+            .into_si()
+            / expected_vol.into_si();
+
+        assert!(rel_err < 1e-11, "volume err={rel_err} at N={n}");
+
+        let nlogn = (n as f64) * (n as f64).log2();
+        let ns_per_nlogn = (elapsed_ms * 1e6) / nlogn;
+
+        println!(
+            "BW3D N={n:>6}: tets={:>7}, elapsed={elapsed_ms:>8.2} ms, ns/(N log2 N)={ns_per_nlogn:>6.1}",
+            res.mesh.cell_count()
+        );
+
+        if prev_per_nlogn > 0.0 {
+            // Confirm near-O(N log N) scaling (not quadratic!): ratio of ns/(N log N) stays bounded.
+            assert!(
+                ns_per_nlogn < prev_per_nlogn * 2.5,
+                "scaling degraded unexpectedly: prev={prev_per_nlogn}, cur={ns_per_nlogn}"
+            );
+        }
+
+        prev_per_nlogn = ns_per_nlogn;
+    }
+
+    // 3. Surface PLC with dense BVH interior seeding + BFS parity classification (no exudation).
+    let l_poly = Polygon2D::new(vec![
+        [0.0 * millimeter, 0.0 * millimeter],
+        [12.0 * millimeter, 0.0 * millimeter],
+        [12.0 * millimeter, 4.0 * millimeter],
+        [4.0 * millimeter, 4.0 * millimeter],
+        [4.0 * millimeter, 12.0 * millimeter],
+        [0.0 * millimeter, 12.0 * millimeter],
+    ])
+    .unwrap();
+    let l_plc = SurfacePlc3D::<DieFrame>::prism(
+        &l_poly,
+        0.0 * millimeter,
+        4.0 * millimeter,
+        BoundaryTag(1),
+        BoundaryTag(2),
+        BoundaryTag(3),
+    )
+    .unwrap();
+    let plc_opts = TetGenOptions::new()
+        .with_region(RegionId(1))
+        .with_interior_grid_spacing(0.5 * millimeter)
+        .with_sliver_exudation_passes(0);
+
+    let t_plc = Instant::now();
+    let plc_res = tetrahedralize_surface_plc_3d(&l_plc, &plc_opts).unwrap();
+    let plc_ms = t_plc.elapsed().as_secs_f64() * 1e3;
+
+    assert_eq!(plc_res.quality.inverted_count, 0);
+    assert!(plc_res.boundary_report.is_watertight_manifold);
+    assert_eq!(plc_res.boundary_report.euler_characteristic, 2);
+
+    let expected_plc_vol = l_poly.area() * (4.0 * millimeter);
+    let plc_rel_err = (plc_res.mesh.total_volume().unwrap() - expected_plc_vol)
+        .abs()
+        .into_si()
+        / expected_plc_vol.into_si();
+
+    assert!(plc_rel_err < 1e-11, "PLC volume err={plc_rel_err}");
+
+    println!(
+        "PLC L-prism (0.5mm grid): verts={}, tets={}, elapsed={plc_ms:.2} ms",
+        plc_res.mesh.vertex_count(),
+        plc_res.mesh.cell_count()
+    );
+}

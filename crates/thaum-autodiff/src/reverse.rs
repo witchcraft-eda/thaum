@@ -1321,11 +1321,10 @@ where
 }
 
 #[cfg(feature = "alloc")]
-fn finish_dynamic_into<'t, X, Y>(
-    tape: &'t TypedReverseTape<'static, X::Scalar>,
+fn finish_contiguous_dynamic_into<X, Y>(
+    tape: &TypedReverseTape<'static, X::Scalar>,
     adjoints: &mut Vec<X::Scalar>,
-    vars: &[RevVar<'t, 'static, X::Scalar>],
-    output: RevQuantity<'t, 'static, Y>,
+    output: RevQuantity<'_, 'static, Y>,
     grad_out: &mut [X::Scalar],
 ) -> Result<Y, Error>
 where
@@ -1339,6 +1338,11 @@ where
     }
 
     let needed = tape.len();
+    let n = grad_out.len();
+
+    if needed < n {
+        return Err(Error::NonFinite);
+    }
 
     if adjoints.len() < needed {
         adjoints.resize(needed, X::Scalar::zero());
@@ -1347,19 +1351,81 @@ where
     tape.backward_into(output, adjoints)
         .map_err(|_| Error::NonFinite)?;
 
-    for &var in vars {
-        let id = var.id();
+    let input_adjoints = &adjoints[..n];
 
-        if id >= needed || !adjoints[id].is_finite() {
-            return Err(Error::NonFinite);
-        }
+    if !input_adjoints.iter().all(|g| g.is_finite()) {
+        return Err(Error::NonFinite);
     }
 
-    for (slot, &var) in grad_out.iter_mut().zip(vars) {
-        *slot = adjoints[var.id()];
-    }
+    grad_out.copy_from_slice(input_adjoints);
 
     Ok(Y::from_si(primal))
+}
+
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn run_dynamic_stack<const CAP: usize, F, X, Y, E>(
+    tape: &TypedReverseTape<'static, F>,
+    adjoints: &mut Vec<F>,
+    inputs: &[X],
+    model: impl for<'t, 's> FnOnce(
+        &'t TypedReverseTape<'static, F>,
+        RevSlice<'t, 'static, 's, X>,
+    ) -> Result<RevQuantity<'t, 'static, Y>, E>,
+    grad_out: &mut [F],
+) -> Result<Y, LinearizationError<E>>
+where
+    F: RealScalar,
+    X: Coordinate<Scalar = F>,
+    Y: Coordinate<Scalar = F>,
+{
+    tape.reset();
+
+    let dummy = tape.raw().constant(F::ZERO);
+    tape.reset();
+
+    let mut vars = [dummy; CAP];
+    let active = &mut vars[..inputs.len()];
+
+    for (slot, &x) in active.iter_mut().zip(inputs) {
+        *slot = tape.raw().var(x.into_si());
+    }
+
+    let slice = RevSlice::from_raw_slice(active);
+    let output = model(tape, slice).map_err(LinearizationError::Model)?;
+
+    finish_contiguous_dynamic_into::<X, Y>(tape, adjoints, output, grad_out).map_err(Into::into)
+}
+
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn run_dynamic_heap<F, X, Y, E>(
+    tape: &TypedReverseTape<'static, F>,
+    adjoints: &mut Vec<F>,
+    inputs: &[X],
+    model: impl for<'t, 's> FnOnce(
+        &'t TypedReverseTape<'static, F>,
+        RevSlice<'t, 'static, 's, X>,
+    ) -> Result<RevQuantity<'t, 'static, Y>, E>,
+    grad_out: &mut [F],
+) -> Result<Y, LinearizationError<E>>
+where
+    F: RealScalar,
+    X: Coordinate<Scalar = F>,
+    Y: Coordinate<Scalar = F>,
+{
+    tape.reset();
+
+    let mut vars = Vec::with_capacity(inputs.len());
+
+    for &x in inputs {
+        vars.push(tape.raw().var(x.into_si()));
+    }
+
+    let slice = RevSlice::from_raw_slice(&vars);
+    let output = model(tape, slice).map_err(LinearizationError::Model)?;
+
+    finish_contiguous_dynamic_into::<X, Y>(tape, adjoints, output, grad_out).map_err(Into::into)
 }
 
 #[cfg(feature = "alloc")]
@@ -1474,7 +1540,8 @@ impl<F: RealScalar> ReverseWorkspace<F> {
     }
 
     /// Evaluate a runtime-sized scalar physical model `&[X] -> Y` and write its canonical-SI
-    /// gradient into `grad_out`, reusing the workspace tape and adjoint buffers across calls.
+    /// gradient into `grad_out`, reusing the workspace tape and adjoint buffers across calls
+    /// with zero heap allocation on warm cycles.
     ///
     /// `grad_out` is left untouched if validation fails or any value or derivative is non-finite.
     ///
@@ -1497,33 +1564,16 @@ impl<F: RealScalar> ReverseWorkspace<F> {
         X: Coordinate<Scalar = F>,
         Y: Coordinate<Scalar = F>,
     {
-        if inputs.is_empty() {
-            return Err(Error::EmptySpace);
-        }
-
-        if grad_out.len() != inputs.len() {
-            return Err(Error::InvalidStep);
-        }
-
-        if !inputs.iter().all(|x| x.into_si().is_finite()) {
-            return Err(Error::NonFinite);
-        }
-
-        self.tape.reset();
-
-        let mut vars = Vec::with_capacity(inputs.len());
-
-        for &x in inputs {
-            vars.push(self.tape.raw().var(x.into_si()));
-        }
-
-        let slice = RevSlice::from_raw_slice(&vars);
-        let output = model(&self.tape, slice);
-
-        finish_dynamic_into::<X, Y>(&self.tape, &mut self.adjoints, &vars, output, grad_out)
+        self.try_gradient_dynamic_into(
+            inputs,
+            |tape, vars| Ok::<_, core::convert::Infallible>(model(tape, vars)),
+            grad_out,
+        )
+        .map_err(LinearizationError::into_differentiation)
     }
 
-    /// Fallible version of [`Self::gradient_dynamic_into`], preserving the model's error type.
+    /// Fallible version of [`Self::gradient_dynamic_into`], preserving the model's error type
+    /// with zero heap allocation on warm cycles.
     ///
     /// `grad_out` is left untouched if `model` fails or any value or derivative is non-finite.
     ///
@@ -1558,19 +1608,51 @@ impl<F: RealScalar> ReverseWorkspace<F> {
             return Err(Error::NonFinite.into());
         }
 
-        self.tape.reset();
-
-        let mut vars = Vec::with_capacity(inputs.len());
-
-        for &x in inputs {
-            vars.push(self.tape.raw().var(x.into_si()));
+        match inputs.len() {
+            1..=32 => run_dynamic_stack::<32, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            33..=128 => run_dynamic_stack::<128, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            129..=512 => run_dynamic_stack::<512, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            513..=1024 => run_dynamic_stack::<1024, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            1025..=4096 => run_dynamic_stack::<4096, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            4097..=8192 => run_dynamic_stack::<8192, F, X, Y, E>(
+                &self.tape,
+                &mut self.adjoints,
+                inputs,
+                model,
+                grad_out,
+            ),
+            _ => run_dynamic_heap(&self.tape, &mut self.adjoints, inputs, model, grad_out),
         }
-
-        let slice = RevSlice::from_raw_slice(&vars);
-        let output = model(&self.tape, slice).map_err(LinearizationError::Model)?;
-
-        finish_dynamic_into::<X, Y>(&self.tape, &mut self.adjoints, &vars, output, grad_out)
-            .map_err(Into::into)
     }
 }
 

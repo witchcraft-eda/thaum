@@ -3,18 +3,23 @@
 //! Integration tests for fem de rham and maxwell.
 
 use core::f64::consts::PI;
+use std::collections::BTreeMap;
 
 use thaum::f64::*;
 use thaum_geometry::f64::*;
 use thaum_mesh::fem::{
-    H1Order, NedelecOrder, TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load,
+    CooBuilder, H1Order, LobpcgOptions, NedelecOrder, SpdPreconditioner, TET_LOCAL_EDGES,
+    TET_LOCAL_FACES, TetGeometry, TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load,
     assemble_h1_stiffness_and_mass, assemble_nedelec_curl_curl_and_mass, assemble_nedelec_load,
     assemble_raviart_thomas_div_and_mass, assemble_raviart_thomas_load, build_ams_operator_data,
-    h1_boundary_dofs, h1_solution_errors, nedelec_boundary_dofs, nedelec_solution_errors,
-    raviart_thomas_boundary_dofs, raviart_thomas_solution_errors, simplex_monomial_integral,
-    solve_generalized_spd_eigen, solve_spd_cg, tet_quadrature_rule,
+    h1_basis_gradients, h1_basis_values, h1_boundary_dofs, h1_dof_count, h1_solution_errors,
+    nedelec_basis_values_and_curls, nedelec_boundary_dofs, nedelec_dof_count,
+    nedelec_solution_errors, raviart_thomas_basis_values_and_divs, raviart_thomas_boundary_dofs,
+    raviart_thomas_dof_count, raviart_thomas_solution_errors, simplex_monomial_integral,
+    solve_generalized_spd_eigen, solve_generalized_spd_lobpcg, solve_spd_cg, solve_spd_pcg,
+    tet_quadrature_rule,
 };
-use thaum_mesh::{RegionId, SimplicialComplex, StructuredGrid3D};
+use thaum_mesh::{CellVertices, RegionId, SimplicialComplex, StructuredGrid3D, orient3d_exact};
 
 struct CavityFrame;
 impl Frame for CavityFrame {}
@@ -574,5 +579,572 @@ fn pec_maxwell_cavity_eigenmodes_are_spurious_mode_free_and_satisfy_div_curl_zer
             max_div_curl < 1e-12,
             "physical cavity mode {mode} must satisfy div(curl(E)) == 0 to machine precision, got {max_div_curl}"
         );
+    }
+}
+
+#[test]
+fn fem_assembly_zero_alloc_parity_against_reference_order5_quadrature() {
+    let (mesh, complex) = unit_cube_tet_mesh(3);
+
+    // Build explicit BTreeMap + orient3d_exact + Order5 quadrature reference matrices to verify
+    // < 1e-14 entry-wise parity with the zero-alloc analytical & direct-indexing assemblers.
+    let mut edge_map = BTreeMap::new();
+
+    for (idx, &e) in complex.edges().iter().enumerate() {
+        edge_map.insert(e, idx);
+    }
+
+    let mut face_map = BTreeMap::new();
+
+    for (idx, &f) in complex.faces().iter().enumerate() {
+        face_map.insert(f, idx);
+    }
+
+    let q5 = tet_quadrature_rule(TetQuadratureOrder::Order5);
+    let verts = mesh.vertices();
+    let n_verts = complex.vertices().len();
+    let n_edges = complex.edges().len();
+
+    let pt = |v: usize| -> [f64; 3] {
+        let [x, y, z] = verts[v].coordinates().into_array();
+        [x.in_unit(meter), y.in_unit(meter), z.in_unit(meter)]
+    };
+
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    let max_diff = |a: &thaum_mesh::SparseCsrMatrix, b: &thaum_mesh::SparseCsrMatrix| {
+        a.add_scaled(1.0, b, -1.0).unwrap().max_abs_entry()
+    };
+
+    // 1. H1 P1 and P2 parity.
+    for order in [H1Order::First, H1Order::Second] {
+        let n_dofs = h1_dof_count(&complex, order);
+        let n_loc = match order {
+            H1Order::First => 4,
+            H1Order::Second => 10,
+        };
+        let mut s_ref = CooBuilder::new(n_dofs, n_dofs);
+        let mut m_ref = CooBuilder::new(n_dofs, n_dofs);
+
+        for (cell_index, cell) in mesh.cells().iter().enumerate() {
+            let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                unreachable!();
+            };
+            let geom = TetGeometry::from_vertices(
+                [pt(tv[0]), pt(tv[1]), pt(tv[2]), pt(tv[3])],
+                cell_index,
+            )
+            .unwrap();
+
+            let mut dofs = tv.to_vec();
+
+            if order == H1Order::Second {
+                for [li, lj] in TET_LOCAL_EDGES {
+                    let (gi, gj) = (tv[li], tv[lj]);
+                    let key = if gi < gj { [gi, gj] } else { [gj, gi] };
+                    dofs.push(n_verts + edge_map[&key]);
+                }
+            }
+
+            let mut ls = vec![0.0; n_loc * n_loc];
+            let mut lm = vec![0.0; n_loc * n_loc];
+
+            for qp in q5 {
+                let vw = geom.volume * qp.weight;
+                let vals = h1_basis_values(order, qp.bary);
+                let grads = h1_basis_gradients(&geom, order, qp.bary);
+
+                for i in 0..n_loc {
+                    for j in 0..n_loc {
+                        ls[i * n_loc + j] += vw * dot(grads[i], grads[j]);
+                        lm[i * n_loc + j] += vw * vals[i] * vals[j];
+                    }
+                }
+            }
+
+            s_ref.add_local_matrix(&dofs, &ls);
+            m_ref.add_local_matrix(&dofs, &lm);
+        }
+
+        let (s_fast, m_fast) =
+            assemble_h1_stiffness_and_mass(&mesh, &complex, order, |_| 1.0, |_| 1.0).unwrap();
+        let s_ref = s_ref.build().unwrap();
+        let m_ref = m_ref.build().unwrap();
+
+        assert!(max_diff(&s_fast, &s_ref) < 1e-14, "H1 {order:?} S parity");
+        assert!(max_diff(&m_fast, &m_ref) < 1e-14, "H1 {order:?} M parity");
+    }
+
+    // 2. Nedelec First and Second parity.
+    for order in [NedelecOrder::First, NedelecOrder::Second] {
+        let n_dofs = nedelec_dof_count(&complex, order);
+        let n_loc = match order {
+            NedelecOrder::First => 6,
+            NedelecOrder::Second => 20,
+        };
+        let mut k_ref = CooBuilder::new(n_dofs, n_dofs);
+        let mut m_ref = CooBuilder::new(n_dofs, n_dofs);
+
+        for (cell_index, cell) in mesh.cells().iter().enumerate() {
+            let CellVertices::Tetrahedron(tv) = cell.vertices else {
+                unreachable!();
+            };
+            let geom = TetGeometry::from_vertices(
+                [pt(tv[0]), pt(tv[1]), pt(tv[2]), pt(tv[3])],
+                cell_index,
+            )
+            .unwrap();
+
+            let mut edge_ids = [0_usize; 6];
+            let mut edge_signs = [1.0_f64; 6];
+
+            for (slot, [li, lj]) in TET_LOCAL_EDGES.into_iter().enumerate() {
+                let (gi, gj) = (tv[li], tv[lj]);
+                let key = if gi < gj { [gi, gj] } else { [gj, gi] };
+                edge_ids[slot] = edge_map[&key];
+                edge_signs[slot] = if gi < gj { 1.0 } else { -1.0 };
+            }
+
+            let mut face_ids = [0_usize; 4];
+            let mut face_perms = [[0_usize; 3]; 4];
+
+            for (slot, [la, lb, lc]) in TET_LOCAL_FACES.into_iter().enumerate() {
+                let mut local_sorted = [la, lb, lc];
+                local_sorted.sort_unstable_by_key(|&l| tv[l]);
+                let g_face = [
+                    tv[local_sorted[0]],
+                    tv[local_sorted[1]],
+                    tv[local_sorted[2]],
+                ];
+                face_ids[slot] = face_map[&g_face];
+                face_perms[slot] = local_sorted;
+            }
+
+            let dofs: Vec<usize> = match order {
+                NedelecOrder::First => edge_ids.to_vec(),
+                NedelecOrder::Second => {
+                    let mut d = edge_ids.to_vec();
+
+                    for e in edge_ids {
+                        d.push(n_edges + e);
+                    }
+
+                    for f in face_ids {
+                        d.push(2 * n_edges + 2 * f);
+                        d.push(2 * n_edges + 2 * f + 1);
+                    }
+
+                    d
+                }
+            };
+
+            let mut lk = vec![0.0; n_loc * n_loc];
+            let mut lm = vec![0.0; n_loc * n_loc];
+
+            for qp in q5 {
+                let vw = geom.volume * qp.weight;
+                let (vals, curls) =
+                    nedelec_basis_values_and_curls(&geom, order, edge_signs, face_perms, qp.bary);
+
+                for i in 0..n_loc {
+                    for j in 0..n_loc {
+                        lk[i * n_loc + j] += vw * dot(curls[i], curls[j]);
+                        lm[i * n_loc + j] += vw * dot(vals[i], vals[j]);
+                    }
+                }
+            }
+
+            k_ref.add_local_matrix(&dofs, &lk);
+            m_ref.add_local_matrix(&dofs, &lm);
+        }
+
+        let (k_fast, m_fast) =
+            assemble_nedelec_curl_curl_and_mass(&mesh, &complex, order, |_| 1.0, |_| 1.0).unwrap();
+        let k_ref = k_ref.build().unwrap();
+        let m_ref = m_ref.build().unwrap();
+
+        assert!(
+            max_diff(&k_fast, &k_ref) < 1e-14,
+            "Nedelec {order:?} K parity: {}",
+            max_diff(&k_fast, &k_ref)
+        );
+        assert!(
+            max_diff(&m_fast, &m_ref) < 1e-14,
+            "Nedelec {order:?} M parity: {}",
+            max_diff(&m_fast, &m_ref)
+        );
+    }
+
+    // 3. Raviart-Thomas RT0 parity (including orient3d_exact face signs) and DEC Hodge star parity.
+    let n_faces = raviart_thomas_dof_count(&complex);
+    let mut k_rt_ref = CooBuilder::new(n_faces, n_faces);
+    let mut m_rt_ref = CooBuilder::new(n_faces, n_faces);
+
+    for (cell_index, cell) in mesh.cells().iter().enumerate() {
+        let CellVertices::Tetrahedron(tv) = cell.vertices else {
+            unreachable!();
+        };
+        let geom =
+            TetGeometry::from_vertices([pt(tv[0]), pt(tv[1]), pt(tv[2]), pt(tv[3])], cell_index)
+                .unwrap();
+
+        let mut face_ids = [0_usize; 4];
+        let mut face_signs = [1.0_f64; 4];
+
+        for (slot, [la, lb, lc]) in TET_LOCAL_FACES.into_iter().enumerate() {
+            let mut local_sorted = [la, lb, lc];
+            local_sorted.sort_unstable_by_key(|&l| tv[l]);
+            let g_face = [
+                tv[local_sorted[0]],
+                tv[local_sorted[1]],
+                tv[local_sorted[2]],
+            ];
+            face_ids[slot] = face_map[&g_face];
+
+            let ori = orient3d_exact(pt(g_face[0]), pt(g_face[1]), pt(g_face[2]), pt(tv[slot]));
+            face_signs[slot] = if ori < 0.0 { 1.0 } else { -1.0 };
+        }
+
+        let mut lk = [0.0; 16];
+        let mut lm = [0.0; 16];
+
+        for qp in q5 {
+            let vw = geom.volume * qp.weight;
+            let (vals, divs) = raviart_thomas_basis_values_and_divs(&geom, face_signs, qp.bary);
+
+            for i in 0..4 {
+                for j in 0..4 {
+                    lk[i * 4 + j] += vw * divs[i] * divs[j];
+                    lm[i * 4 + j] += vw * dot(vals[i], vals[j]);
+                }
+            }
+        }
+
+        k_rt_ref.add_local_matrix(&face_ids, &lk);
+        m_rt_ref.add_local_matrix(&face_ids, &lm);
+    }
+
+    let (k_rt_fast, m_rt_fast) =
+        assemble_raviart_thomas_div_and_mass(&mesh, &complex, |_| 1.0, |_| 1.0).unwrap();
+    let k_rt_ref = k_rt_ref.build().unwrap();
+    let m_rt_ref = m_rt_ref.build().unwrap();
+
+    let k_rt_diff = max_diff(&k_rt_fast, &k_rt_ref);
+    let k_rt_scale = k_rt_ref.max_abs_entry();
+    let m_rt_diff = max_diff(&m_rt_fast, &m_rt_ref);
+
+    assert!(
+        k_rt_diff <= 1e-14 * k_rt_scale.max(1.0),
+        "RT0 K_div parity: abs_diff={k_rt_diff:.3e}, scale={k_rt_scale:.3e}, rel={:.3e}",
+        k_rt_diff / k_rt_scale.max(1.0)
+    );
+    assert!(
+        m_rt_diff < 1e-14,
+        "RT0 M_face parity: abs_diff={m_rt_diff:.3e}"
+    );
+
+    let (_, m_h1_fast) =
+        assemble_h1_stiffness_and_mass(&mesh, &complex, H1Order::First, |_| 1.0, |_| 1.0).unwrap();
+    let (_, m_ned_fast) =
+        assemble_nedelec_curl_curl_and_mass(&mesh, &complex, NedelecOrder::First, |_| 1.0, |_| 1.0)
+            .unwrap();
+    let hodge = assemble_dec_hodge_stars(&mesh, &complex).unwrap();
+
+    assert!(max_diff(&hodge.star0_galerkin, &m_h1_fast) < 1e-14);
+    assert!(max_diff(&hodge.star1_galerkin, &m_ned_fast) < 1e-14);
+    assert!(max_diff(&hodge.star2_galerkin, &m_rt_fast) < 1e-14);
+}
+
+#[test]
+fn ssor_and_ic0_pcg_achieve_3x_to_6x_fewer_iterations_on_3d_h1_and_nedelec() {
+    // 1. 3D H^1 P1 Poisson on a 12x12x12 anisotropic 3D layer-stack mesh (1m x 1m x 0.2m, 10,368 tets):
+    //    realistic IC/MEMS aspect ratio where Jacobi CG struggles while SSOR and IC(0) excel.
+    let grid_h1 = StructuredGrid3D::<CavityFrame>::uniform(
+        Point3::origin(),
+        (1.0 / 12.0) * meter,
+        (1.0 / 12.0) * meter,
+        (0.2 / 12.0) * meter,
+        12,
+        12,
+        12,
+    )
+    .unwrap();
+    let mesh_h1 = grid_h1.into_tetrahedral_mesh(RegionId(0));
+    let complex_h1 = SimplicialComplex::from_tetrahedral_mesh(&mesh_h1).unwrap();
+    let (s, _) =
+        assemble_h1_stiffness_and_mass(&mesh_h1, &complex_h1, H1Order::First, |_| 1.0, |_| 0.0)
+            .unwrap();
+    let mut b_h1 = assemble_h1_load(
+        &mesh_h1,
+        &complex_h1,
+        H1Order::First,
+        TetQuadratureOrder::Order2,
+        |[x, y, z], _| 1.0 + 3.0 * x - 2.0 * y * y + (5.0 * PI * z).sin(),
+    )
+    .unwrap();
+    let bnd_h1 = h1_boundary_dofs(&complex_h1, H1Order::First);
+    let a_h1_bc = s.apply_homogeneous_dirichlet(&mut b_h1, &bnd_h1).unwrap();
+
+    let (u_jac, rep_h1_jac) = solve_spd_cg(&a_h1_bc, &b_h1, 1e-12, 4_000).unwrap();
+    let (u_ssor, rep_h1_ssor) = solve_spd_pcg(
+        &a_h1_bc,
+        &b_h1,
+        SpdPreconditioner::Ssor { omega: 1.65 },
+        1e-12,
+        4_000,
+    )
+    .unwrap();
+    let (u_ic0, rep_h1_ic0) =
+        solve_spd_pcg(&a_h1_bc, &b_h1, SpdPreconditioner::Ic0, 1e-12, 4_000).unwrap();
+
+    assert!(rep_h1_jac.converged);
+    assert!(rep_h1_ssor.converged);
+    assert!(rep_h1_ic0.converged);
+
+    for i in 0..u_jac.len() {
+        assert!((u_ssor[i] - u_jac[i]).abs() < 1e-9);
+        assert!((u_ic0[i] - u_jac[i]).abs() < 1e-9);
+    }
+
+    let h1_ssor_ratio = (rep_h1_jac.iterations as f64) / (rep_h1_ssor.iterations as f64);
+    let h1_ic0_ratio = (rep_h1_jac.iterations as f64) / (rep_h1_ic0.iterations as f64);
+
+    // 2. 3D regularized H(curl) Nedelec (1st order) curl(curl(E)) + beta * E = f on a 6x6x6
+    //    anisotropic slab (1m x 1m x 0.25m, 1,296 tets) with beta = 1.0 (and also check unit cube).
+    let grid_em = StructuredGrid3D::<CavityFrame>::uniform(
+        Point3::origin(),
+        (1.0 / 6.0) * meter,
+        (1.0 / 6.0) * meter,
+        (0.25 / 6.0) * meter,
+        6,
+        6,
+        6,
+    )
+    .unwrap();
+    let mesh_em = grid_em.into_tetrahedral_mesh(RegionId(0));
+    let complex_em = SimplicialComplex::from_tetrahedral_mesh(&mesh_em).unwrap();
+    let (k_em, m_em) = assemble_nedelec_curl_curl_and_mass(
+        &mesh_em,
+        &complex_em,
+        NedelecOrder::First,
+        |_| 1.0,
+        |_| 1.0,
+    )
+    .unwrap();
+    let a_em = k_em.add_scaled(1.0, &m_em, 1.0).unwrap();
+    let mut b_em = assemble_nedelec_load(
+        &mesh_em,
+        &complex_em,
+        NedelecOrder::First,
+        TetQuadratureOrder::Order2,
+        |[x, y, z], _| {
+            [
+                1.0 + (PI * y).sin() * (PI * z).sin(),
+                -0.5 + (2.0 * PI * z).sin() * (PI * x).sin(),
+                0.75 + (PI * x).sin() * (3.0 * PI * y).sin(),
+            ]
+        },
+    )
+    .unwrap();
+    let bnd_em = nedelec_boundary_dofs(&complex_em, NedelecOrder::First);
+    let a_em_bc = a_em
+        .apply_homogeneous_dirichlet(&mut b_em, &bnd_em)
+        .unwrap();
+
+    let (e_jac, rep_em_jac) = solve_spd_cg(&a_em_bc, &b_em, 1e-12, 6_000).unwrap();
+    let (e_ssor, rep_em_ssor) = solve_spd_pcg(
+        &a_em_bc,
+        &b_em,
+        SpdPreconditioner::Ssor { omega: 1.2 },
+        1e-12,
+        6_000,
+    )
+    .unwrap();
+    let (e_ic0, rep_em_ic0) =
+        solve_spd_pcg(&a_em_bc, &b_em, SpdPreconditioner::Ic0, 1e-12, 6_000).unwrap();
+
+    assert!(rep_em_jac.converged);
+    assert!(rep_em_ssor.converged);
+    assert!(rep_em_ic0.converged);
+
+    for i in 0..e_jac.len() {
+        assert!((e_ssor[i] - e_jac[i]).abs() < 1e-8);
+        assert!((e_ic0[i] - e_jac[i]).abs() < 1e-8);
+    }
+
+    let em_ssor_ratio = (rep_em_jac.iterations as f64) / (rep_em_ssor.iterations as f64);
+    let em_ic0_ratio = (rep_em_jac.iterations as f64) / (rep_em_ic0.iterations as f64);
+
+    assert!(
+        h1_ssor_ratio >= 3.0,
+        "3D H^1 Poisson SSOR-PCG must cut iterations >= 3x vs Jacobi CG: jacobi={}, ssor={} ({h1_ssor_ratio:.2}x)",
+        rep_h1_jac.iterations,
+        rep_h1_ssor.iterations
+    );
+    assert!(
+        h1_ic0_ratio >= 3.0,
+        "3D H^1 Poisson IC(0)-PCG must cut iterations >= 3x vs Jacobi CG: jacobi={}, ic0={} ({h1_ic0_ratio:.2}x)",
+        rep_h1_jac.iterations,
+        rep_h1_ic0.iterations
+    );
+    assert!(
+        em_ssor_ratio >= 3.0,
+        "3D Nedelec SSOR-PCG must cut iterations >= 3x vs Jacobi CG: jacobi={}, ssor={} ({em_ssor_ratio:.2}x)",
+        rep_em_jac.iterations,
+        rep_em_ssor.iterations
+    );
+    assert!(
+        em_ic0_ratio >= 3.0,
+        "3D Nedelec IC(0)-PCG must cut iterations >= 3x vs Jacobi CG: jacobi={}, ic0={} ({em_ic0_ratio:.2}x)",
+        rep_em_jac.iterations,
+        rep_em_ic0.iterations
+    );
+}
+
+#[test]
+fn lobpcg_and_dense_generalized_eigen_match_on_maxwell_cavity_and_3d_laplacian() {
+    // 1. 3x3x3 PEC Maxwell resonant cavity: 8 zero gradient modes + 3 fundamental modes near 2*pi^2.
+    let (mesh, complex) = unit_cube_tet_mesh(3);
+    let ams = build_ams_operator_data(&complex, NedelecOrder::First).unwrap();
+    let (k_full, m_full) =
+        assemble_nedelec_curl_curl_and_mass(&mesh, &complex, NedelecOrder::First, |_| 1.0, |_| 1.0)
+            .unwrap();
+
+    let free_edges: Vec<usize> = (0..complex.edges().len())
+        .filter(|e| ams.boundary_edge_dofs.binary_search(e).is_err())
+        .collect();
+    let k_int = k_full.extract_submatrix(&free_edges, &free_edges).unwrap();
+    let m_int = m_full.extract_submatrix(&free_edges, &free_edges).unwrap();
+
+    let (dense_evals, dense_vecs) = solve_generalized_spd_eigen(&k_int, &m_int, 1e-12).unwrap();
+    let num_modes = 12;
+
+    // Verify dense Householder-QL residual < 1e-11 and B-orthonormality on lowest 12 modes.
+    for mode in 0..num_modes {
+        let x_m: Vec<f64> = dense_vecs.iter().map(|row| row[mode]).collect();
+        let ax = k_int.matvec(&x_m).unwrap();
+        let bx = m_int.matvec(&x_m).unwrap();
+        let res_norm = ax
+            .iter()
+            .zip(bx.iter())
+            .map(|(&a, &b)| {
+                let d = a - dense_evals[mode] * b;
+                d * d
+            })
+            .sum::<f64>()
+            .sqrt();
+
+        assert!(
+            res_norm < 1e-11,
+            "dense generalized eigen residual for Maxwell mode {mode} = {res_norm}"
+        );
+    }
+
+    // Verify sparse preconditioned LOBPCG matches dense solver to machine accuracy.
+    for prec in [
+        Some(SpdPreconditioner::Ic0),
+        Some(SpdPreconditioner::Ssor { omega: 1.2 }),
+    ] {
+        let mut opts = LobpcgOptions::new(num_modes);
+        opts.tol = 1e-13;
+        opts.max_iters = 500;
+        opts.preconditioner = prec;
+        opts.extra_block_size = 4;
+
+        let (lob_evals, lob_vecs, report) =
+            solve_generalized_spd_lobpcg(&k_int, &m_int, &opts).unwrap();
+
+        assert!(
+            report.converged,
+            "Maxwell LOBPCG did not converge with prec={prec:?}: iters={}, max_rel={}",
+            report.iterations, report.max_relative_residual
+        );
+
+        let cols: Vec<Vec<f64>> = (0..num_modes)
+            .map(|m| lob_vecs.iter().map(|row| row[m]).collect())
+            .collect();
+
+        for mode in 0..num_modes {
+            assert!(
+                (lob_evals[mode] - dense_evals[mode]).abs()
+                    < 1e-10 * dense_evals[mode].abs().max(1.0),
+                "Maxwell mode {mode} mismatch (prec={prec:?}): lobpcg={}, dense={}",
+                lob_evals[mode],
+                dense_evals[mode]
+            );
+
+            let ax = k_int.matvec(&cols[mode]).unwrap();
+            let bx = m_int.matvec(&cols[mode]).unwrap();
+            let res_norm = ax
+                .iter()
+                .zip(bx.iter())
+                .map(|(&a, &b)| {
+                    let d = a - lob_evals[mode] * b;
+                    d * d
+                })
+                .sum::<f64>()
+                .sqrt();
+
+            assert!(
+                res_norm < 1e-11,
+                "Maxwell LOBPCG residual for mode {mode} = {res_norm} (prec={prec:?})"
+            );
+
+            for (other, col_other) in cols.iter().enumerate() {
+                let ip: f64 = col_other.iter().zip(bx.iter()).map(|(&u, &v)| u * v).sum();
+                let expected = if mode == other { 1.0 } else { 0.0 };
+                assert!(
+                    (ip - expected).abs() < 1e-11,
+                    "Maxwell LOBPCG B-orthogonality error ({mode}, {other}) = {}",
+                    (ip - expected).abs()
+                );
+            }
+        }
+    }
+
+    // 2. 3D H^1 P1 Dirichlet Laplacian on 6x6x6 unit cube (125 interior DOFs): lowest 5 modes.
+    let (mesh_l, complex_l) = unit_cube_tet_mesh(6);
+    let (s_l, m_l) =
+        assemble_h1_stiffness_and_mass(&mesh_l, &complex_l, H1Order::First, |_| 1.0, |_| 1.0)
+            .unwrap();
+    let bnd_l = h1_boundary_dofs(&complex_l, H1Order::First);
+    let free_l: Vec<usize> = (0..complex_l.vertices().len())
+        .filter(|v| bnd_l.binary_search(v).is_err())
+        .collect();
+    let s_int = s_l.extract_submatrix(&free_l, &free_l).unwrap();
+    let m_int_l = m_l.extract_submatrix(&free_l, &free_l).unwrap();
+
+    let (dense_l, _) = solve_generalized_spd_eigen(&s_int, &m_int_l, 1e-12).unwrap();
+    let mut lap_opts = LobpcgOptions::new(5);
+    lap_opts.tol = 1e-13;
+    lap_opts.max_iters = 300;
+    lap_opts.preconditioner = Some(SpdPreconditioner::Ic0);
+    lap_opts.extra_block_size = 3;
+
+    let (lob_l, lob_l_vecs, lap_rep) =
+        solve_generalized_spd_lobpcg(&s_int, &m_int_l, &lap_opts).unwrap();
+
+    assert!(lap_rep.converged);
+
+    // Exact lowest 3D Dirichlet Laplacian mode is 3*pi^2 ≈ 29.6088 (P1 on 6x6x6 overestimates by ~10%).
+    let exact_3d_lap = 3.0 * PI * PI;
+    assert!((lob_l[0] - exact_3d_lap).abs() / exact_3d_lap < 0.12);
+
+    for mode in 0..5 {
+        assert!((lob_l[mode] - dense_l[mode]).abs() / dense_l[mode] < 1e-11);
+
+        let x_m: Vec<f64> = lob_l_vecs.iter().map(|row| row[mode]).collect();
+        let ax = s_int.matvec(&x_m).unwrap();
+        let bx = m_int_l.matvec(&x_m).unwrap();
+        let res_norm = ax
+            .iter()
+            .zip(bx.iter())
+            .map(|(&a, &b)| {
+                let d = a - lob_l[mode] * b;
+                d * d
+            })
+            .sum::<f64>()
+            .sqrt();
+        assert!(res_norm < 1e-11);
     }
 }

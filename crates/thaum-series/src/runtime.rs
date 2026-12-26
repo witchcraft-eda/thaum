@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 
 use super::{
     LinearScale, PrefixedSeries, auto_scaled_values, canonicalize_prefix, converted,
-    normalize_zero_slice, resolve_si_header, validate_all_finite, validate_conversion,
+    max_finite_abs, normalize_zero_slice, resolve_si_header, validate_all_finite,
+    validate_conversion,
 };
 use thaum::conversion::AffineScale;
 use thaum::format::normalize_zero;
@@ -170,6 +171,59 @@ fn classify_unit_series_header(
     Ok((canon_prefix, canon_unit, conversion))
 }
 
+/// L1-cache-resident stack tile size (8 KiB) for chunked SIMD conversion in `UnitSeries::to_samples`.
+const TO_SAMPLES_SIMD_CHUNK: usize = 1024;
+
+fn is_exact_pow10_f64(value: f64) -> bool {
+    matches!(
+        value,
+        1e1 | 1e2
+            | 1e3
+            | 1e4
+            | 1e5
+            | 1e6
+            | 1e7
+            | 1e8
+            | 1e9
+            | 1e10
+            | 1e11
+            | 1e12
+            | 1e13
+            | 1e14
+            | 1e15
+            | 1e16
+            | 1e17
+            | 1e18
+            | 1e19
+            | 1e20
+            | 1e21
+            | 1e22
+    )
+}
+
+#[inline]
+fn combined_linear_scale(source: LinearScale, target: LinearScale) -> Option<LinearScale> {
+    if source == target {
+        return Some(LinearScale::Multiply(1.0));
+    }
+
+    match (source, target) {
+        (LinearScale::Multiply(1.0), _) => Some(target.inverse()),
+        (_, LinearScale::Multiply(1.0)) => Some(source),
+        (LinearScale::Multiply(a), LinearScale::Multiply(b))
+        | (LinearScale::Divide(b), LinearScale::Divide(a))
+            if is_exact_pow10_f64(a) && is_exact_pow10_f64(b) =>
+        {
+            if a > b {
+                Some(LinearScale::Multiply(a / b))
+            } else {
+                Some(LinearScale::Divide(b / a))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn is_coherent(conversion: UnitConversion) -> bool {
     matches!(
         conversion,
@@ -279,18 +333,24 @@ impl SeriesUnit {
     /// absolute pressure unit, or overflows/underflows when converted to SI.
     pub fn into_series(self, values: Vec<f64>) -> Result<UnitSeries, ParseQuantityError> {
         validate_all_finite(&values)?;
+
         if let UnitConversion::Pressure(thaum::PressureReference::Absolute, _) = self.kind
+            && broomstick_simd::min_max(&values).is_some_and(|(lo, _)| lo < 0.0)
             && let Some(index) = values.iter().position(|v| *v < 0.0)
         {
             return Err(ParseQuantityError::new(format!(
                 "negative absolute pressure at index {index}"
             )));
         }
+
         if let UnitConversion::Linear(scale)
         | UnitConversion::Temperature(AffineScale { linear: scale, .. })
         | UnitConversion::Pressure(_, scale) = self.kind
         {
-            validate_conversion(&values, |v| scale.apply(v))?;
+            if scale != LinearScale::Multiply(1.0) {
+                validate_conversion(&values, |v| scale.apply(v))?;
+            }
+
             if let Some(base) = self.portable {
                 return UnitSeries::new("", base, converted(&values, scale));
             }
@@ -374,21 +434,55 @@ impl UnitSeries {
     /// or if the resulting header or values fail validation.
     pub fn from_samples<T: thaum::SeriesSample>(samples: &[T]) -> Result<Self, ParseQuantityError> {
         let label = T::sample_unit();
-        let values = samples
-            .iter()
-            .enumerate()
-            .map(|(index, &v)| {
-                v.stored_value()
-                    .map_err(|e| ParseQuantityError::new(format!("sample {index}: {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let step_scale = T::step_scale();
+
+        let values = if !T::NATIVE && step_scale != LinearScale::Multiply(1.0) {
+            let mut raw = Vec::with_capacity(samples.len());
+
+            for &sample in samples {
+                raw.push(sample.sample_value());
+            }
+
+            let mut scaled = vec![0.0_f64; samples.len()];
+            thaum_simd::convert_slice(&raw, step_scale, &mut scaled).expect("same-length output");
+
+            let all_valid = broomstick_simd::all_finite(&raw)
+                && broomstick_simd::all_finite(&scaled)
+                && raw.iter().zip(&scaled).all(|(&r, &s)| r == 0.0 || s != 0.0);
+
+            if all_valid {
+                scaled
+            } else {
+                samples
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &v)| {
+                        v.stored_value()
+                            .map_err(|e| ParseQuantityError::new(format!("sample {index}: {e}")))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        } else {
+            let mut buf = Vec::with_capacity(samples.len());
+
+            for (index, &v) in samples.iter().enumerate() {
+                buf.push(
+                    v.stored_value()
+                        .map_err(|e| ParseQuantityError::new(format!("sample {index}: {e}")))?,
+                );
+            }
+
+            buf
+        };
 
         let mut series = if T::NATIVE {
             SeriesUnit::parse(&label)?.into_series(values)?
         } else {
-            Self::from_label_auto(&label, &values)?
+            Self::from_label_auto_owned(&label, values)?
         };
+
         series.quantity = QuantityKind::of::<T::Quantity>();
+
         Ok(series)
     }
 
@@ -402,12 +496,87 @@ impl UnitSeries {
         let label = self.unit_label();
         let header = thaum::RuntimeUnit::parse(&label)?;
         self.check_kind(QuantityKind::of::<T::Quantity>())?;
+
         if !header.accepts::<T::Quantity>() {
             return Err(ParseQuantityError::KindMismatch {
                 expected: core::any::type_name::<T::Quantity>(),
                 unit: label,
             });
         }
+
+        if self.values.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let linear_scale = match header.conversion() {
+            UnitConversion::Linear(source) | UnitConversion::Pressure(_, source) => {
+                combined_linear_scale(source, T::step_scale())
+            }
+            UnitConversion::Temperature(AffineScale { linear, offset })
+                if !T::NATIVE && offset == 0.0 =>
+            {
+                combined_linear_scale(linear, T::step_scale())
+            }
+            _ => None,
+        };
+
+        if let Some(scale) = linear_scale {
+            if scale == LinearScale::Multiply(1.0) {
+                let mut out = Vec::with_capacity(self.values.len());
+                let mut ok = true;
+
+                for &val in &self.values {
+                    let Some(sample) = T::try_from_sample(val) else {
+                        ok = false;
+                        break;
+                    };
+
+                    if sample.sample_value() == 0.0 && val != 0.0 {
+                        ok = false;
+                        break;
+                    }
+
+                    out.push(sample);
+                }
+
+                if ok {
+                    return Ok(out);
+                }
+            } else {
+                let mut out = Vec::with_capacity(self.values.len());
+                let mut chunk_buf = [0.0_f64; TO_SAMPLES_SIMD_CHUNK];
+                let mut ok = true;
+
+                for raw_chunk in self.values.chunks(TO_SAMPLES_SIMD_CHUNK) {
+                    let scaled = &mut chunk_buf[..raw_chunk.len()];
+                    thaum_simd::convert_slice(raw_chunk, scale, scaled)
+                        .expect("same-length output");
+
+                    for (idx, &val) in scaled.iter().enumerate() {
+                        let Some(sample) = T::try_from_sample(val) else {
+                            ok = false;
+                            break;
+                        };
+
+                        if sample.sample_value() == 0.0 && raw_chunk[idx] != 0.0 {
+                            ok = false;
+                            break;
+                        }
+
+                        out.push(sample);
+                    }
+
+                    if !ok {
+                        break;
+                    }
+                }
+
+                if ok {
+                    return Ok(out);
+                }
+            }
+        }
+
         self.values
             .iter()
             .enumerate()
@@ -418,6 +587,33 @@ impl UnitSeries {
                     .map_err(|e| ParseQuantityError::new(format!("sample {index}: {e}")))
             })
             .collect()
+    }
+
+    fn from_label_auto_owned(
+        label: &str,
+        mut values: Vec<f64>,
+    ) -> Result<Self, ParseQuantityError> {
+        let header = SeriesUnit::parse(label)?;
+
+        if header.prefix.is_empty()
+            && (matches!(header.unit.as_str(), "A/rtHz" | "V/rtHz")
+                || (is_coherent(header.kind)
+                    && thaum::conversion::is_prefixable_symbol(&header.unit)))
+        {
+            let (_, _, exp) = thaum::select_ascii_prefix_exact(max_finite_abs(&values));
+
+            if exp == 0 {
+                normalize_zero_slice(&mut values);
+
+                return header.into_series(values);
+            }
+
+            let (prefix, scaled) = auto_scaled_values(&values, true);
+
+            return Self::new(prefix, header.unit, scaled);
+        }
+
+        header.into_series(values)
     }
 
     /// Read native values under a single label, choosing a compact prefix

@@ -17,7 +17,6 @@
 //! barycentric coordinates and strictly positive weights summing to `1.0`, so integrals over a
 //! tetrahedron `K` of volume `V_K` evaluate as `V_K * Σ w_q f(x_q)`.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use thaum::Magnitude;
@@ -394,6 +393,164 @@ pub enum NedelecOrder {
     Second,
 }
 
+const fn build_p2_mass_ref() -> [f64; 100] {
+    let mut m = [0.0_f64; 100];
+    let inv_420 = 1.0 / 420.0;
+
+    let mut i = 0;
+
+    while i < 4 {
+        let mut j = 0;
+
+        while j < 4 {
+            m[i * 10 + j] = (if i == j { 6.0 } else { 1.0 }) * inv_420;
+            j += 1;
+        }
+
+        i += 1;
+    }
+
+    let mut v = 0;
+
+    while v < 4 {
+        let mut e = 0;
+
+        while e < 6 {
+            let [a, b] = TET_LOCAL_EDGES[e];
+            let coeff = (if v == a || v == b { -4.0 } else { -6.0 }) * inv_420;
+            m[v * 10 + (4 + e)] = coeff;
+            m[(4 + e) * 10 + v] = coeff;
+            e += 1;
+        }
+
+        v += 1;
+    }
+
+    let mut e1 = 0;
+
+    while e1 < 6 {
+        let [a1, b1] = TET_LOCAL_EDGES[e1];
+        let mut e2 = 0;
+
+        while e2 < 6 {
+            let [a2, b2] = TET_LOCAL_EDGES[e2];
+            let coeff = if e1 == e2 {
+                32.0
+            } else if a1 == a2 || a1 == b2 || b1 == a2 || b1 == b2 {
+                16.0
+            } else {
+                8.0
+            } * inv_420;
+
+            m[(4 + e1) * 10 + (4 + e2)] = coeff;
+            e2 += 1;
+        }
+
+        e1 += 1;
+    }
+
+    m
+}
+
+const P2_MASS_REF: [f64; 100] = build_p2_mass_ref();
+
+#[inline]
+pub(crate) fn h1_p2_basis_values(bary: [f64; 4]) -> [f64; 10] {
+    let mut values = [0.0_f64; 10];
+
+    for i in 0..4 {
+        let l = bary[i];
+        values[i] = l * (2.0 * l - 1.0);
+    }
+
+    for (e, &[a, b]) in TET_LOCAL_EDGES.iter().enumerate() {
+        values[4 + e] = 4.0 * bary[a] * bary[b];
+    }
+
+    values
+}
+
+#[inline]
+pub(crate) fn h1_p2_basis_gradients(geom: &TetGeometry, bary: [f64; 4]) -> [[f64; 3]; 10] {
+    let mut grads = [[0.0_f64; 3]; 10];
+
+    for i in 0..4 {
+        grads[i] = scale3(4.0 * bary[i] - 1.0, geom.grad_lambda[i]);
+    }
+
+    for (e, &[a, b]) in TET_LOCAL_EDGES.iter().enumerate() {
+        let term_a = scale3(bary[a], geom.grad_lambda[b]);
+        let term_b = scale3(bary[b], geom.grad_lambda[a]);
+        grads[4 + e] = scale3(4.0, add3(term_a, term_b));
+    }
+
+    grads
+}
+
+#[inline]
+pub(crate) fn h1_p1_element_mass(geom: &TetGeometry) -> [f64; 16] {
+    let diag = 0.1 * geom.volume;
+    let off = 0.05 * geom.volume;
+
+    [
+        diag, off, off, off, off, diag, off, off, off, off, diag, off, off, off, off, diag,
+    ]
+}
+
+#[inline]
+pub(crate) fn h1_p1_element_stiffness_and_mass(geom: &TetGeometry) -> ([f64; 16], [f64; 16]) {
+    let mut stiffness = [0.0_f64; 16];
+    let vol = geom.volume;
+
+    for i in 0..4 {
+        let gi = geom.grad_lambda[i];
+        stiffness[i * 4 + i] = vol * dot3(gi, gi);
+
+        for j in (i + 1)..4 {
+            let val = vol * dot3(gi, geom.grad_lambda[j]);
+            stiffness[i * 4 + j] = val;
+            stiffness[j * 4 + i] = val;
+        }
+    }
+
+    (stiffness, h1_p1_element_mass(geom))
+}
+
+#[inline]
+pub(crate) fn h1_p2_element_stiffness_and_mass(geom: &TetGeometry) -> ([f64; 100], [f64; 100]) {
+    let mut stiffness = [0.0_f64; 100];
+    let mut mass = [0.0_f64; 100];
+
+    // P2 gradients are linear in barycentric coordinates, so grad(phi_i) . grad(phi_j) is degree 2
+    // and integrated exactly by the 4-point Hammer-Stroud rule.
+    for qp in tet_quadrature_rule(TetQuadratureOrder::Order2) {
+        let vw = geom.volume * qp.weight;
+        let grads = h1_p2_basis_gradients(geom, qp.bary);
+
+        for i in 0..10 {
+            let gi = grads[i];
+
+            for j in i..10 {
+                stiffness[i * 10 + j] += vw * dot3(gi, grads[j]);
+            }
+        }
+    }
+
+    for i in 0..10 {
+        for j in (i + 1)..10 {
+            stiffness[j * 10 + i] = stiffness[i * 10 + j];
+        }
+    }
+
+    let vol = geom.volume;
+
+    for (dst, &ref_val) in mass.iter_mut().zip(P2_MASS_REF.iter()) {
+        *dst = vol * ref_val;
+    }
+
+    (stiffness, mass)
+}
+
 /// Evaluates all `H¹` Lagrange scalar basis functions at barycentric point `bary`.
 ///
 /// - [`H1Order::First`]: returns 4 values `[λ₀, λ₁, λ₂, λ₃]`.
@@ -401,20 +558,8 @@ pub enum NedelecOrder {
 ///   followed by the 6 edge-midpoint functions `4 λₐ λ_b` ordered by [`TET_LOCAL_EDGES`].
 pub fn h1_basis_values(order: H1Order, bary: [f64; 4]) -> Vec<f64> {
     match order {
-        H1Order::First => vec![bary[0], bary[1], bary[2], bary[3]],
-        H1Order::Second => {
-            let mut values = Vec::with_capacity(10);
-
-            for &l in &bary {
-                values.push(l * (2.0 * l - 1.0));
-            }
-
-            for &[a, b] in &TET_LOCAL_EDGES {
-                values.push(4.0 * bary[a] * bary[b]);
-            }
-
-            values
-        }
+        H1Order::First => bary.to_vec(),
+        H1Order::Second => h1_p2_basis_values(bary).to_vec(),
     }
 }
 
@@ -426,60 +571,314 @@ pub fn h1_basis_values(order: H1Order, bary: [f64; 4]) -> Vec<f64> {
 pub fn h1_basis_gradients(geom: &TetGeometry, order: H1Order, bary: [f64; 4]) -> Vec<[f64; 3]> {
     match order {
         H1Order::First => geom.grad_lambda.to_vec(),
-        H1Order::Second => {
-            let mut grads = Vec::with_capacity(10);
-
-            for i in 0..4 {
-                grads.push(scale3(4.0 * bary[i] - 1.0, geom.grad_lambda[i]));
-            }
-
-            for &[a, b] in &TET_LOCAL_EDGES {
-                let term_a = scale3(bary[a], geom.grad_lambda[b]);
-                let term_b = scale3(bary[b], geom.grad_lambda[a]);
-                grads.push(scale3(4.0, add3(term_a, term_b)));
-            }
-
-            grads
-        }
+        H1Order::Second => h1_p2_basis_gradients(geom, bary).to_vec(),
     }
 }
 
 /// Assembles exact symmetric local `H¹` stiffness and mass matrices `(S^K, M^K)` in row-major order.
 ///
 /// Computes `S^K_{ij} = ∫_K ∇φᵢ · ∇φⱼ dV` and `M^K_{ij} = ∫_K φᵢ φⱼ dV` as flat `n × n` vectors
-/// (`n = 4` for [`H1Order::First`], `n = 10` for [`H1Order::Second`]), using exact symmetric
-/// quadrature (`Order2` for `P₁`, `Order5` for `P₂`).
+/// (`n = 4` for [`H1Order::First`], `n = 10` for [`H1Order::Second`]), using closed-form
+/// analytical integrals for `P₁` and exact low-order / analytical formulas for `P₂`.
 pub fn h1_element_stiffness_and_mass(geom: &TetGeometry, order: H1Order) -> (Vec<f64>, Vec<f64>) {
-    let (n, quad_order) = match order {
-        H1Order::First => (4, TetQuadratureOrder::Order2),
-        H1Order::Second => (10, TetQuadratureOrder::Order5),
-    };
+    match order {
+        H1Order::First => {
+            let (s, m) = h1_p1_element_stiffness_and_mass(geom);
+            (s.to_vec(), m.to_vec())
+        }
+        H1Order::Second => {
+            let (s, m) = h1_p2_element_stiffness_and_mass(geom);
+            (s.to_vec(), m.to_vec())
+        }
+    }
+}
 
-    let mut stiffness = vec![0.0_f64; n * n];
-    let mut mass = vec![0.0_f64; n * n];
+#[inline]
+pub(crate) fn nedelec_first_basis_values(
+    geom: &TetGeometry,
+    edge_signs: [f64; 6],
+    bary: [f64; 4],
+) -> [[f64; 3]; 6] {
+    let mut values = [[0.0_f64; 3]; 6];
 
-    for qp in tet_quadrature_rule(quad_order) {
-        let vw = geom.volume * qp.weight;
-        let vals = h1_basis_values(order, qp.bary);
-        let grads = h1_basis_gradients(geom, order, qp.bary);
+    for (e, &[i, j]) in TET_LOCAL_EDGES.iter().enumerate() {
+        let s = edge_signs[e];
+        let g_i = geom.grad_lambda[i];
+        let g_j = geom.grad_lambda[j];
 
-        for i in 0..n {
-            for j in i..n {
-                let idx = i * n + j;
-                stiffness[idx] += vw * dot3(grads[i], grads[j]);
-                mass[idx] += vw * vals[i] * vals[j];
+        values[e] = scale3(s, sub3(scale3(bary[i], g_j), scale3(bary[j], g_i)));
+    }
+
+    values
+}
+
+#[inline]
+pub(crate) fn nedelec_first_basis_curls(geom: &TetGeometry, edge_signs: [f64; 6]) -> [[f64; 3]; 6] {
+    let mut curls = [[0.0_f64; 3]; 6];
+
+    for (e, &[i, j]) in TET_LOCAL_EDGES.iter().enumerate() {
+        let s = edge_signs[e];
+        curls[e] = scale3(2.0 * s, cross3(geom.grad_lambda[i], geom.grad_lambda[j]));
+    }
+
+    curls
+}
+
+#[inline]
+pub(crate) fn nedelec_second_basis_values(
+    geom: &TetGeometry,
+    edge_signs: [f64; 6],
+    face_perms: [[usize; 3]; 4],
+    bary: [f64; 4],
+) -> [[f64; 3]; 20] {
+    let mut values = [[0.0_f64; 3]; 20];
+
+    for (e, &[i, j]) in TET_LOCAL_EDGES.iter().enumerate() {
+        let s = edge_signs[e];
+        let g_i = geom.grad_lambda[i];
+        let g_j = geom.grad_lambda[j];
+        let ti = scale3(bary[i], g_j);
+        let tj = scale3(bary[j], g_i);
+
+        values[e] = scale3(s, sub3(ti, tj));
+        values[6 + e] = add3(ti, tj);
+    }
+
+    for (f, &[a, b, c]) in face_perms.iter().enumerate() {
+        let g_a = geom.grad_lambda[a];
+        let g_b = geom.grad_lambda[b];
+        let g_c = geom.grad_lambda[c];
+
+        let w_bc = sub3(scale3(bary[b], g_c), scale3(bary[c], g_b));
+        let w_ca = sub3(scale3(bary[c], g_a), scale3(bary[a], g_c));
+
+        values[12 + 2 * f] = scale3(bary[a], w_bc);
+        values[12 + 2 * f + 1] = scale3(bary[b], w_ca);
+    }
+
+    values
+}
+
+#[inline]
+pub(crate) fn nedelec_second_basis_values_and_curls(
+    geom: &TetGeometry,
+    edge_signs: [f64; 6],
+    face_perms: [[usize; 3]; 4],
+    bary: [f64; 4],
+) -> ([[f64; 3]; 20], [[f64; 3]; 20]) {
+    let mut values = [[0.0_f64; 3]; 20];
+    let mut curls = [[0.0_f64; 3]; 20];
+
+    for (e, &[i, j]) in TET_LOCAL_EDGES.iter().enumerate() {
+        let s = edge_signs[e];
+        let g_i = geom.grad_lambda[i];
+        let g_j = geom.grad_lambda[j];
+        let ti = scale3(bary[i], g_j);
+        let tj = scale3(bary[j], g_i);
+
+        values[e] = scale3(s, sub3(ti, tj));
+        curls[e] = scale3(2.0 * s, cross3(g_i, g_j));
+        values[6 + e] = add3(ti, tj);
+    }
+
+    for (f, &[a, b, c]) in face_perms.iter().enumerate() {
+        let g_a = geom.grad_lambda[a];
+        let g_b = geom.grad_lambda[b];
+        let g_c = geom.grad_lambda[c];
+
+        let w_bc = sub3(scale3(bary[b], g_c), scale3(bary[c], g_b));
+        let val_1 = scale3(bary[a], w_bc);
+        let curl_1 = add3(cross3(g_a, w_bc), scale3(2.0 * bary[a], cross3(g_b, g_c)));
+
+        values[12 + 2 * f] = val_1;
+        curls[12 + 2 * f] = curl_1;
+
+        let w_ca = sub3(scale3(bary[c], g_a), scale3(bary[a], g_c));
+        let val_2 = scale3(bary[b], w_ca);
+        let curl_2 = add3(cross3(g_b, w_ca), scale3(2.0 * bary[b], cross3(g_c, g_a)));
+
+        values[12 + 2 * f + 1] = val_2;
+        curls[12 + 2 * f + 1] = curl_2;
+    }
+
+    (values, curls)
+}
+
+#[inline]
+pub(crate) fn nedelec_first_element_mass(geom: &TetGeometry, edge_signs: [f64; 6]) -> [f64; 36] {
+    // Precompute the 4x4 symmetric Gram matrix G_{pq} = grad(lambda_p) . grad(lambda_q).
+    let mut g_dot = [[0.0_f64; 4]; 4];
+
+    for p in 0..4 {
+        let gp = geom.grad_lambda[p];
+        g_dot[p][p] = dot3(gp, gp);
+
+        for q in (p + 1)..4 {
+            let d = dot3(gp, geom.grad_lambda[q]);
+            g_dot[p][q] = d;
+            g_dot[q][p] = d;
+        }
+    }
+
+    let vol_over_20 = 0.05 * geom.volume;
+    let mut m_edge = [0.0_f64; 36];
+
+    // Exact integral:
+    //   \int_K (l_i g_j - l_j g_i) . (l_k g_l - l_l g_k) dV
+    //     = (V / 20) * [ (1 + d_ik) G_jl - (1 + d_il) G_jk - (1 + d_jk) G_il + (1 + d_jl) G_ik ]
+    for e in 0..6 {
+        let [i, j] = TET_LOCAL_EDGES[e];
+        let se = edge_signs[e];
+
+        for f in e..6 {
+            let [k, l] = TET_LOCAL_EDGES[f];
+            let m_ik = if i == k { 2.0 } else { 1.0 };
+            let m_il = if i == l { 2.0 } else { 1.0 };
+            let m_jk = if j == k { 2.0 } else { 1.0 };
+            let m_jl = if j == l { 2.0 } else { 1.0 };
+
+            let val = (vol_over_20 * se * edge_signs[f])
+                * (m_ik * g_dot[j][l] - m_il * g_dot[j][k] - m_jk * g_dot[i][l]
+                    + m_jl * g_dot[i][k]);
+
+            m_edge[e * 6 + f] = val;
+            m_edge[f * 6 + e] = val;
+        }
+    }
+
+    m_edge
+}
+
+#[inline]
+pub(crate) fn nedelec_first_element_curl_curl_and_mass(
+    geom: &TetGeometry,
+    edge_signs: [f64; 6],
+) -> ([f64; 36], [f64; 36]) {
+    let curls = nedelec_first_basis_curls(geom, edge_signs);
+    let vol = geom.volume;
+    let mut k_curl = [0.0_f64; 36];
+
+    for i in 0..6 {
+        let ci = curls[i];
+        k_curl[i * 6 + i] = vol * dot3(ci, ci);
+
+        for j in (i + 1)..6 {
+            let val = vol * dot3(ci, curls[j]);
+            k_curl[i * 6 + j] = val;
+            k_curl[j * 6 + i] = val;
+        }
+    }
+
+    (k_curl, nedelec_first_element_mass(geom, edge_signs))
+}
+
+#[inline]
+pub(crate) fn nedelec_second_element_curl_curl_and_mass(
+    geom: &TetGeometry,
+    edge_signs: [f64; 6],
+    face_perms: [[usize; 3]; 4],
+) -> ([f64; 400], [f64; 400]) {
+    let mut k_curl = [0.0_f64; 400];
+    let mut m_edge = [0.0_f64; 400];
+
+    // 1. Constant 0..6 x 0..6 curl-curl block (analytical).
+    let edge_curls = nedelec_first_basis_curls(geom, edge_signs);
+    let vol = geom.volume;
+
+    for i in 0..6 {
+        let ci = edge_curls[i];
+        k_curl[i * 20 + i] = vol * dot3(ci, ci);
+
+        for j in (i + 1)..6 {
+            let val = vol * dot3(ci, edge_curls[j]);
+            k_curl[i * 20 + j] = val;
+            k_curl[j * 20 + i] = val;
+        }
+    }
+
+    // 2. Face-bubble curls (DOFs 12..20) are linear in barycentric coordinates, while DOFs 6..12
+    //    have identically zero curl; 4-point Order2 quadrature integrates 0..6 x 12..20 and
+    //    12..20 x 12..20 exactly.
+    let mut face_cross_bc = [[0.0_f64; 3]; 4];
+    let mut face_cross_ca = [[0.0_f64; 3]; 4];
+
+    for (f, &[a, b, c]) in face_perms.iter().enumerate() {
+        face_cross_bc[f] = scale3(2.0, cross3(geom.grad_lambda[b], geom.grad_lambda[c]));
+        face_cross_ca[f] = scale3(2.0, cross3(geom.grad_lambda[c], geom.grad_lambda[a]));
+    }
+
+    for qp in tet_quadrature_rule(TetQuadratureOrder::Order2) {
+        let vw = vol * qp.weight;
+        let bary = qp.bary;
+        let mut face_curls = [[0.0_f64; 3]; 8];
+
+        for (f, &[a, b, c]) in face_perms.iter().enumerate() {
+            let g_a = geom.grad_lambda[a];
+            let g_b = geom.grad_lambda[b];
+            let g_c = geom.grad_lambda[c];
+
+            let w_bc = sub3(scale3(bary[b], g_c), scale3(bary[c], g_b));
+            face_curls[2 * f] = add3(cross3(g_a, w_bc), scale3(bary[a], face_cross_bc[f]));
+
+            let w_ca = sub3(scale3(bary[c], g_a), scale3(bary[a], g_c));
+            face_curls[2 * f + 1] = add3(cross3(g_b, w_ca), scale3(bary[b], face_cross_ca[f]));
+        }
+
+        for i in 0..6 {
+            let ci = edge_curls[i];
+
+            for fi in 0..8 {
+                k_curl[i * 20 + (12 + fi)] += vw * dot3(ci, face_curls[fi]);
+            }
+        }
+
+        for fi in 0..8 {
+            let cfi = face_curls[fi];
+            let row = (12 + fi) * 20;
+
+            for fj in fi..8 {
+                k_curl[row + (12 + fj)] += vw * dot3(cfi, face_curls[fj]);
             }
         }
     }
 
-    for i in 0..n {
-        for j in (i + 1)..n {
-            stiffness[j * n + i] = stiffness[i * n + j];
-            mass[j * n + i] = mass[i * n + j];
+    for i in 0..6 {
+        for fi in 0..8 {
+            let j = 12 + fi;
+            k_curl[j * 20 + i] = k_curl[i * 20 + j];
         }
     }
 
-    (stiffness, mass)
+    for fi in 0..8 {
+        for fj in (fi + 1)..8 {
+            let i = 12 + fi;
+            let j = 12 + fj;
+            k_curl[j * 20 + i] = k_curl[i * 20 + j];
+        }
+    }
+
+    // 3. Degree-4 mass matrix via 14-point Order5 quadrature (values only, zero heap allocs).
+    for qp in tet_quadrature_rule(TetQuadratureOrder::Order5) {
+        let vw = vol * qp.weight;
+        let vals = nedelec_second_basis_values(geom, edge_signs, face_perms, qp.bary);
+
+        for i in 0..20 {
+            let vi = vals[i];
+            let row = i * 20;
+
+            for j in i..20 {
+                m_edge[row + j] += vw * dot3(vi, vals[j]);
+            }
+        }
+    }
+
+    for i in 0..20 {
+        for j in (i + 1)..20 {
+            m_edge[j * 20 + i] = m_edge[i * 20 + j];
+        }
+    }
+
+    (k_curl, m_edge)
 }
 
 /// Evaluates `H(curl)` Nédélec vector basis functions and their physical curls at `bary`.
@@ -498,61 +897,18 @@ pub fn nedelec_basis_values_and_curls(
     face_perms: [[usize; 3]; 4],
     bary: [f64; 4],
 ) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
-    let dof_count = match order {
-        NedelecOrder::First => 6,
-        NedelecOrder::Second => 20,
-    };
-
-    let mut values = Vec::with_capacity(dof_count);
-    let mut curls = Vec::with_capacity(dof_count);
-
-    for (e, &[i, j]) in TET_LOCAL_EDGES.iter().enumerate() {
-        let s = edge_signs[e];
-        let g_i = geom.grad_lambda[i];
-        let g_j = geom.grad_lambda[j];
-
-        let val = scale3(s, sub3(scale3(bary[i], g_j), scale3(bary[j], g_i)));
-        let curl = scale3(2.0 * s, cross3(g_i, g_j));
-
-        values.push(val);
-        curls.push(curl);
+    match order {
+        NedelecOrder::First => {
+            let vals = nedelec_first_basis_values(geom, edge_signs, bary);
+            let curls = nedelec_first_basis_curls(geom, edge_signs);
+            (vals.to_vec(), curls.to_vec())
+        }
+        NedelecOrder::Second => {
+            let (vals, curls) =
+                nedelec_second_basis_values_and_curls(geom, edge_signs, face_perms, bary);
+            (vals.to_vec(), curls.to_vec())
+        }
     }
-
-    if order == NedelecOrder::First {
-        return (values, curls);
-    }
-
-    for &[i, j] in &TET_LOCAL_EDGES {
-        let g_i = geom.grad_lambda[i];
-        let g_j = geom.grad_lambda[j];
-
-        let val = add3(scale3(bary[i], g_j), scale3(bary[j], g_i));
-
-        values.push(val);
-        curls.push([0.0, 0.0, 0.0]);
-    }
-
-    for &[a, b, c] in &face_perms {
-        let g_a = geom.grad_lambda[a];
-        let g_b = geom.grad_lambda[b];
-        let g_c = geom.grad_lambda[c];
-
-        let w_bc = sub3(scale3(bary[b], g_c), scale3(bary[c], g_b));
-        let val_1 = scale3(bary[a], w_bc);
-        let curl_1 = add3(cross3(g_a, w_bc), scale3(2.0 * bary[a], cross3(g_b, g_c)));
-
-        values.push(val_1);
-        curls.push(curl_1);
-
-        let w_ca = sub3(scale3(bary[c], g_a), scale3(bary[a], g_c));
-        let val_2 = scale3(bary[b], w_ca);
-        let curl_2 = add3(cross3(g_b, w_ca), scale3(2.0 * bary[b], cross3(g_c, g_a)));
-
-        values.push(val_2);
-        curls.push(curl_2);
-    }
-
-    (values, curls)
 }
 
 /// Assembles exact symmetric local `H(curl)` curl-curl and mass matrices `(K_curl^K, M_edge^K)` in
@@ -560,44 +916,24 @@ pub fn nedelec_basis_values_and_curls(
 ///
 /// Computes `K_curl_{ij} = ∫_K (∇×Nᵢ) · (∇×Nⱼ) dV` and `M_edge_{ij} = ∫_K Nᵢ · Nⱼ dV` as flat
 /// `n × n` vectors (`n = 6` for [`NedelecOrder::First`], `n = 20` for [`NedelecOrder::Second`]),
-/// integrating with exact 14-point degree-5 quadrature ([`TetQuadratureOrder::Order5`]) so all
-/// degree-4 products are exact to machine precision.
+/// using exact analytical integrals for 1st-order Nédélec and zero-allocation exact quadrature
+/// for 2nd-order Nédélec.
 pub fn nedelec_element_curl_curl_and_mass(
     geom: &TetGeometry,
     order: NedelecOrder,
     edge_signs: [f64; 6],
     face_perms: [[usize; 3]; 4],
 ) -> (Vec<f64>, Vec<f64>) {
-    let n = match order {
-        NedelecOrder::First => 6,
-        NedelecOrder::Second => 20,
-    };
-
-    let mut k_curl = vec![0.0_f64; n * n];
-    let mut m_edge = vec![0.0_f64; n * n];
-
-    for qp in tet_quadrature_rule(TetQuadratureOrder::Order5) {
-        let vw = geom.volume * qp.weight;
-        let (vals, curls) =
-            nedelec_basis_values_and_curls(geom, order, edge_signs, face_perms, qp.bary);
-
-        for i in 0..n {
-            for j in i..n {
-                let idx = i * n + j;
-                k_curl[idx] += vw * dot3(curls[i], curls[j]);
-                m_edge[idx] += vw * dot3(vals[i], vals[j]);
-            }
+    match order {
+        NedelecOrder::First => {
+            let (k, m) = nedelec_first_element_curl_curl_and_mass(geom, edge_signs);
+            (k.to_vec(), m.to_vec())
+        }
+        NedelecOrder::Second => {
+            let (k, m) = nedelec_second_element_curl_curl_and_mass(geom, edge_signs, face_perms);
+            (k.to_vec(), m.to_vec())
         }
     }
-
-    for i in 0..n {
-        for j in (i + 1)..n {
-            k_curl[j * n + i] = k_curl[i * n + j];
-            m_edge[j * n + i] = m_edge[i * n + j];
-        }
-    }
-
-    (k_curl, m_edge)
 }
 
 /// Evaluates lowest-order `H(div)` Raviart–Thomas (`RT₀`) basis vectors and divergences at `bary`.
@@ -626,19 +962,51 @@ pub fn raviart_thomas_basis_values_and_divs(
     (values, divs)
 }
 
+#[inline]
+pub(crate) fn raviart_thomas_element_mass(geom: &TetGeometry, face_signs: [f64; 4]) -> [f64; 16] {
+    let centroid = [
+        0.25 * (geom.coords[0][0] + geom.coords[1][0] + geom.coords[2][0] + geom.coords[3][0]),
+        0.25 * (geom.coords[0][1] + geom.coords[1][1] + geom.coords[2][1] + geom.coords[3][1]),
+        0.25 * (geom.coords[0][2] + geom.coords[1][2] + geom.coords[2][2] + geom.coords[3][2]),
+    ];
+
+    let mut u = [[0.0_f64; 3]; 4];
+    let mut sum_u_sq = 0.0_f64;
+
+    for i in 0..4 {
+        u[i] = sub3(geom.coords[i], centroid);
+        sum_u_sq += dot3(u[i], u[i]);
+    }
+
+    let inv_9vol = 1.0 / (9.0 * geom.volume);
+    let isotropic = 0.05 * sum_u_sq;
+    let mut m_face = [0.0_f64; 16];
+
+    for i in 0..4 {
+        let si = face_signs[i];
+        let ui = u[i];
+
+        for j in i..4 {
+            let val = (si * face_signs[j] * inv_9vol) * (isotropic + dot3(ui, u[j]));
+            m_face[i * 4 + j] = val;
+            m_face[j * 4 + i] = val;
+        }
+    }
+
+    m_face
+}
+
 /// Assembles exact symmetric local `H(div)` div-div and mass matrices `(K_div^K, M_face^K)` for
 /// lowest-order Raviart–Thomas (`RT₀`) in `4 × 4` row-major order.
 ///
-/// Computes `K_div_{ij} = ∫_K (∇·Φᵢ)(∇·Φⱼ) dV = face_signs[i] * face_signs[j] / geom.volume`
-/// analytically and integrates the quadratic dot products `M_face_{ij} = ∫_K Φᵢ · Φⱼ dV` exactly
-/// via 4-point Hammer–Stroud quadrature ([`TetQuadratureOrder::Order2`]).
+/// Computes both `K_div_{ij} = face_signs[i] * face_signs[j] / geom.volume` and
+/// `M_face_{ij} = ∫_K Φᵢ · Φⱼ dV` analytically in closed form.
 pub fn raviart_thomas_element_div_and_mass(
     geom: &TetGeometry,
     face_signs: [f64; 4],
 ) -> ([f64; 16], [f64; 16]) {
     let inv_vol = 1.0 / geom.volume;
     let mut k_div = [0.0_f64; 16];
-    let mut m_face = [0.0_f64; 16];
 
     for i in 0..4 {
         for j in i..4 {
@@ -648,28 +1016,13 @@ pub fn raviart_thomas_element_div_and_mass(
         }
     }
 
-    for qp in tet_quadrature_rule(TetQuadratureOrder::Order2) {
-        let vw = geom.volume * qp.weight;
-        let (vals, _) = raviart_thomas_basis_values_and_divs(geom, face_signs, qp.bary);
-
-        for i in 0..4 {
-            for j in i..4 {
-                m_face[i * 4 + j] += vw * dot3(vals[i], vals[j]);
-            }
-        }
-    }
-
-    for i in 0..4 {
-        for j in (i + 1)..4 {
-            m_face[j * 4 + i] = m_face[i * 4 + j];
-        }
-    }
-
-    (k_div, m_face)
+    (k_div, raviart_thomas_element_mass(geom, face_signs))
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     fn skewed_tet_coords() -> [[f64; 3]; 4] {
@@ -1102,6 +1455,93 @@ mod tests {
                 let expected_k = face_signs[i] * face_signs[j] / geom.volume;
                 assert!(Magnitude::abs(k_div[i * 4 + j] - expected_k) < 1e-15);
                 assert!(Magnitude::abs(m_face[i * 4 + j] - m_face_q5[i * 4 + j]) < 1e-15);
+            }
+        }
+    }
+
+    #[test]
+    fn analytical_and_fast_element_matrices_match_order5_quadrature() {
+        let geom = TetGeometry::from_vertices(skewed_tet_coords(), 0).expect("valid tet");
+        let edge_signs = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
+        let face_perms = [[1, 3, 2], [2, 0, 3], [0, 3, 1], [2, 1, 0]];
+        let q5 = tet_quadrature_rule(TetQuadratureOrder::Order5);
+
+        // H1 P1 and P2 parity against direct Order5 quadrature.
+        for order in [H1Order::First, H1Order::Second] {
+            let n = match order {
+                H1Order::First => 4,
+                H1Order::Second => 10,
+            };
+            let (s_fast, m_fast) = h1_element_stiffness_and_mass(&geom, order);
+            let mut s_ref = vec![0.0_f64; n * n];
+            let mut m_ref = vec![0.0_f64; n * n];
+
+            for qp in q5 {
+                let vw = geom.volume * qp.weight;
+                let vals = h1_basis_values(order, qp.bary);
+                let grads = h1_basis_gradients(&geom, order, qp.bary);
+
+                for i in 0..n {
+                    for j in 0..n {
+                        s_ref[i * n + j] += vw * dot3(grads[i], grads[j]);
+                        m_ref[i * n + j] += vw * vals[i] * vals[j];
+                    }
+                }
+            }
+
+            for idx in 0..(n * n) {
+                assert!(
+                    Magnitude::abs(s_fast[idx] - s_ref[idx]) < 1e-14,
+                    "H1 {order:?} stiffness mismatch at {idx}: {} vs {}",
+                    s_fast[idx],
+                    s_ref[idx]
+                );
+                assert!(
+                    Magnitude::abs(m_fast[idx] - m_ref[idx]) < 1e-14,
+                    "H1 {order:?} mass mismatch at {idx}: {} vs {}",
+                    m_fast[idx],
+                    m_ref[idx]
+                );
+            }
+        }
+
+        // Nedelec First and Second parity against direct Order5 quadrature.
+        for order in [NedelecOrder::First, NedelecOrder::Second] {
+            let n = match order {
+                NedelecOrder::First => 6,
+                NedelecOrder::Second => 20,
+            };
+            let (k_fast, m_fast) =
+                nedelec_element_curl_curl_and_mass(&geom, order, edge_signs, face_perms);
+            let mut k_ref = vec![0.0_f64; n * n];
+            let mut m_ref = vec![0.0_f64; n * n];
+
+            for qp in q5 {
+                let vw = geom.volume * qp.weight;
+                let (vals, curls) =
+                    nedelec_basis_values_and_curls(&geom, order, edge_signs, face_perms, qp.bary);
+
+                for i in 0..n {
+                    for j in 0..n {
+                        k_ref[i * n + j] += vw * dot3(curls[i], curls[j]);
+                        m_ref[i * n + j] += vw * dot3(vals[i], vals[j]);
+                    }
+                }
+            }
+
+            for idx in 0..(n * n) {
+                assert!(
+                    Magnitude::abs(k_fast[idx] - k_ref[idx]) < 1e-14,
+                    "Nedelec {order:?} curl-curl mismatch at {idx}: {} vs {}",
+                    k_fast[idx],
+                    k_ref[idx]
+                );
+                assert!(
+                    Magnitude::abs(m_fast[idx] - m_ref[idx]) < 1e-14,
+                    "Nedelec {order:?} mass mismatch at {idx}: {} vs {}",
+                    m_fast[idx],
+                    m_ref[idx]
+                );
             }
         }
     }
