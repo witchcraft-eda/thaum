@@ -9,10 +9,11 @@ use alloc::{
 use core::{any::TypeId, fmt, str::FromStr};
 
 use crate::dimension::Dimension;
+use crate::parsing::spice::SpiceDialect;
 use crate::{
-    AbsolutePressure, Catalog, Coordinate, DisplaySi, GaugePressure, ParseQuantityError,
-    PrefixedUnit, PressureReference, QuantityKind, RealScalar, RuntimeUnit, Temperature, Unit,
-    UnitConversion, UnitSpec,
+    AbsolutePressure, Catalog, Coordinate, DisplaySi, GaugePressure, LinearKind,
+    ParseQuantityError, PrefixedUnit, PressureReference, Quantity, QuantityKind, RealScalar,
+    RuntimeUnit, Temperature, Unit, UnitConversion, UnitSpec,
 };
 
 /// An owned physical quantity stored in canonical SI (`f64`) alongside its [`Dimension`]
@@ -117,7 +118,8 @@ impl DynQuantity {
         Self::from_runtime_reading(number, &unit)
     }
 
-    /// Parse a SPICE literal (`"10k"`, `"4.7pF"`, `"15.5 MHz"`, `"24 MΩ"`, `"10mil"`) into a [`DynQuantity`].
+    /// Parse a SPICE literal (`"10k"`, `"4.7pF"`, `"15.5 MHz"`, `"24 MΩ"`, `"10mil"`) into a [`DynQuantity`]
+    /// using [`SpiceDialect::hybrid`].
     ///
     /// Bare scaled numbers without a unit tail (e.g. `"10k"`) carry [`Dimension::DIMENSIONLESS`] and `kind() == None`.
     /// Temperature tails (`"25 degC"`, `"25°C"`) are converted to kelvin with `QuantityKind::Temperature`.
@@ -126,8 +128,22 @@ impl DynQuantity {
     /// Returns [`ParseQuantityError`] if `text` is not a valid SPICE literal or a temperature
     /// conversion overflows `f64`.
     pub fn parse_spice(text: &str) -> Result<Self, ParseQuantityError> {
-        let (value, tail) = crate::parsing::spice::parse_spice_scalar_with_tail(text)
+        Self::parse_spice_with(SpiceDialect::hybrid(), text)
+    }
+
+    /// Parse a SPICE literal into a [`DynQuantity`] using an explicit [`SpiceDialect`].
+    ///
+    /// Bare scaled numbers without a unit tail carry [`Dimension::DIMENSIONLESS`] and `kind() == None`.
+    /// Temperature tails (`"25 degC"`, `"25°C"`) are converted to kelvin with `QuantityKind::Temperature`.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` is not a valid SPICE literal under `dialect`
+    /// or a temperature conversion overflows `f64`.
+    pub fn parse_spice_with(dialect: SpiceDialect, text: &str) -> Result<Self, ParseQuantityError> {
+        let (value, tail) = dialect
+            .parse_scalar_with_tail(text)
             .ok_or_else(|| ParseQuantityError::new(format!("invalid SPICE quantity '{text}'")))?;
+
         match tail {
             None => Ok(Self::from_si(value, Dimension::DIMENSIONLESS)),
             Some(crate::parsing::spice::SpiceUnitTail::Temperature) => {
@@ -137,6 +153,7 @@ impl DynQuantity {
                         "quantity is outside the representable range",
                     ));
                 }
+
                 Ok(Self::from_kind(kelvin, QuantityKind::Temperature))
             }
             Some(tail) => Ok(Self {
@@ -541,6 +558,116 @@ impl DynQuantity {
         Ok(Self::from_si(self.si / rhs.si, dimension))
     }
 
+    /// Raise a linear dynamic quantity to an integer power, scaling its dimension exponents.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `self` is a point quantity, `self.si` or the powered
+    /// result is non-finite (including negative powers of zero), or scaling any dimension
+    /// exponent overflows `i16`.
+    pub fn try_powi(&self, exponent: i32) -> Result<Self, ParseQuantityError> {
+        if self.is_point() {
+            return Err(ParseQuantityError::new(
+                "cannot raise a point quantity to a power dynamically",
+            ));
+        }
+
+        if !self.si.is_finite() {
+            return Err(ParseQuantityError::new(
+                "quantity is outside the representable range",
+            ));
+        }
+
+        let exp_i16 = i16::try_from(exponent)
+            .map_err(|_| ParseQuantityError::new("unit exponent is too large"))?;
+        let dimension = self.dimension.power(exp_i16)?;
+        let si = broomstick_core::Elementary::powi(self.si, exponent);
+
+        if !si.is_finite() {
+            return Err(ParseQuantityError::new(
+                "quantity is outside the representable range",
+            ));
+        }
+
+        if exponent == 1 {
+            return Ok(Self {
+                si,
+                dimension,
+                kind: self.kind,
+                unit_hint: None,
+            });
+        }
+
+        Ok(Self::from_si(si, dimension))
+    }
+
+    /// Take the principal square root of a non-negative linear dynamic quantity, requiring
+    /// every dimension exponent to be even.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `self` is a point quantity, its SI value is negative
+    /// or non-finite, or any base dimension exponent is odd.
+    pub fn try_sqrt(&self) -> Result<Self, ParseQuantityError> {
+        if self.is_point() {
+            return Err(ParseQuantityError::new(
+                "cannot take square root of a point quantity dynamically",
+            ));
+        }
+
+        if !self.si.is_finite() || self.si < 0.0 {
+            return Err(ParseQuantityError::new(
+                "cannot take square root of a negative or non-finite quantity",
+            ));
+        }
+
+        let mut exponents = self.dimension.to_exponents();
+        for exp in &mut exponents {
+            if *exp % 2 != 0 {
+                return Err(ParseQuantityError::new(
+                    "cannot take square root of a quantity with odd dimension exponents",
+                ));
+            }
+            *exp /= 2;
+        }
+
+        let si = if self.si == 0.0 {
+            0.0
+        } else {
+            broomstick_core::Elementary::sqrt(self.si)
+        };
+
+        Ok(Self::from_si(si, Dimension::from_exponents(exponents)))
+    }
+
+    /// Take the multiplicative reciprocal `1 / self` of a non-zero linear dynamic quantity.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `self` is a point quantity, its SI value is zero or
+    /// non-finite, the reciprocal overflows `f64`, or negating any dimension exponent overflows `i16`.
+    pub fn try_recip(&self) -> Result<Self, ParseQuantityError> {
+        if self.is_point() {
+            return Err(ParseQuantityError::new(
+                "cannot take reciprocal of a point quantity dynamically",
+            ));
+        }
+
+        if !self.si.is_finite() || self.si == 0.0 {
+            return Err(ParseQuantityError::new(
+                "cannot take reciprocal of zero or a non-finite quantity",
+            ));
+        }
+
+        let si = 1.0 / self.si;
+        if !si.is_finite() {
+            return Err(ParseQuantityError::new(
+                "quantity is outside the representable range",
+            ));
+        }
+
+        let dimension = self.dimension.power(-1)?;
+
+        Ok(Self::from_si(si, dimension))
+    }
+
     /// Scale by a dimensionless scalar factor.
     #[inline]
     pub fn scale(&self, factor: f64) -> Self {
@@ -556,6 +683,23 @@ impl DynQuantity {
     pub fn display_si(&self) -> DisplaySi {
         let symbol = self.kind.map(QuantityKind::display_symbol).unwrap_or("");
         DisplaySi::new(self.si, symbol)
+    }
+
+    /// Parse a UCUM (`c/s`) quantity string (linear or offset temperature) into a [`DynQuantity`].
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if `text` is not a valid UCUM quantity literal or falls
+    /// outside the representable range.
+    pub fn parse_ucum(text: &str) -> Result<Self, ParseQuantityError> {
+        crate::ucum::parse_ucum_dyn(text)
+    }
+
+    /// Format this dynamic quantity as a round-trippable UCUM (`c/s`) string.
+    ///
+    /// # Errors
+    /// Returns [`ParseQuantityError`] if the underlying SI value is not finite.
+    pub fn to_ucum_string(&self) -> Result<String, ParseQuantityError> {
+        crate::ucum::format_ucum_dyn(self)
     }
 
     /// Format as a lossless ASCII wire string suitable for persistence and re-parsing.
@@ -622,6 +766,136 @@ impl FromStr for DynQuantity {
         Self::parse(text)
     }
 }
+
+impl<K: LinearKind> From<Quantity<K, f64>> for DynQuantity
+where
+    Quantity<K, f64>: PrefixedUnit,
+{
+    #[inline]
+    fn from(value: Quantity<K, f64>) -> Self {
+        Self::from_quantity(value)
+    }
+}
+
+impl<K: LinearKind> From<Quantity<K, f32>> for DynQuantity
+where
+    Quantity<K, f32>: PrefixedUnit,
+{
+    #[inline]
+    fn from(value: Quantity<K, f32>) -> Self {
+        Self::from_quantity(value)
+    }
+}
+
+impl<K: LinearKind> TryFrom<DynQuantity> for Quantity<K, f64>
+where
+    Quantity<K, f64>: PrefixedUnit,
+{
+    type Error = ParseQuantityError;
+
+    #[inline]
+    fn try_from(value: DynQuantity) -> Result<Self, Self::Error> {
+        value.try_as()
+    }
+}
+
+impl<K: LinearKind> TryFrom<&DynQuantity> for Quantity<K, f64>
+where
+    Quantity<K, f64>: PrefixedUnit,
+{
+    type Error = ParseQuantityError;
+
+    #[inline]
+    fn try_from(value: &DynQuantity) -> Result<Self, Self::Error> {
+        value.try_as()
+    }
+}
+
+impl<K: LinearKind> TryFrom<DynQuantity> for Quantity<K, f32>
+where
+    Quantity<K, f32>: PrefixedUnit,
+{
+    type Error = ParseQuantityError;
+
+    #[inline]
+    fn try_from(value: DynQuantity) -> Result<Self, Self::Error> {
+        value.try_as()
+    }
+}
+
+impl<K: LinearKind> TryFrom<&DynQuantity> for Quantity<K, f32>
+where
+    Quantity<K, f32>: PrefixedUnit,
+{
+    type Error = ParseQuantityError;
+
+    #[inline]
+    fn try_from(value: &DynQuantity) -> Result<Self, Self::Error> {
+        value.try_as()
+    }
+}
+
+macro_rules! impl_point_dyn_conversions {
+    ($ty:ident, $from_fn:ident, $try_as_fn:ident) => {
+        impl From<$ty<f64>> for DynQuantity {
+            #[inline]
+            fn from(value: $ty<f64>) -> Self {
+                Self::$from_fn(value)
+            }
+        }
+
+        impl From<$ty<f32>> for DynQuantity {
+            #[inline]
+            fn from(value: $ty<f32>) -> Self {
+                Self::$from_fn(value)
+            }
+        }
+
+        impl TryFrom<DynQuantity> for $ty<f64> {
+            type Error = ParseQuantityError;
+
+            #[inline]
+            fn try_from(value: DynQuantity) -> Result<Self, Self::Error> {
+                value.$try_as_fn()
+            }
+        }
+
+        impl TryFrom<&DynQuantity> for $ty<f64> {
+            type Error = ParseQuantityError;
+
+            #[inline]
+            fn try_from(value: &DynQuantity) -> Result<Self, Self::Error> {
+                value.$try_as_fn()
+            }
+        }
+
+        impl TryFrom<DynQuantity> for $ty<f32> {
+            type Error = ParseQuantityError;
+
+            #[inline]
+            fn try_from(value: DynQuantity) -> Result<Self, Self::Error> {
+                value.$try_as_fn()
+            }
+        }
+
+        impl TryFrom<&DynQuantity> for $ty<f32> {
+            type Error = ParseQuantityError;
+
+            #[inline]
+            fn try_from(value: &DynQuantity) -> Result<Self, Self::Error> {
+                value.$try_as_fn()
+            }
+        }
+    };
+}
+
+impl_point_dyn_conversions!(Temperature, from_temperature, try_as_temperature);
+impl_point_dyn_conversions!(
+    AbsolutePressure,
+    from_absolute_pressure,
+    try_as_absolute_pressure
+);
+impl_point_dyn_conversions!(GaugePressure, from_gauge_pressure, try_as_gauge_pressure);
 
 #[cfg(feature = "serde")]
 impl serde::Serialize for DynQuantity {

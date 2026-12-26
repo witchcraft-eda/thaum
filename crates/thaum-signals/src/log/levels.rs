@@ -1,4 +1,5 @@
 use super::*;
+use thaum::f64::{Angle, Time, radian, second};
 
 impl Decibel {
     /// Construct from a linear amplitude/voltage/current ratio: `20 * log10(|ratio|)`.
@@ -212,6 +213,172 @@ impl Dbm {
             return Err(LogError::Overflow);
         }
         Ok(v * volt)
+    }
+
+    /// Convert an RMS [`Voltage`] across a standard `50 Ω` load ([`crate::Z0_50_OHM`]) to `dBm`.
+    #[inline]
+    pub fn from_rms_voltage_50ohm(v_rms: Voltage) -> Self {
+        Self::from_rms_voltage(v_rms, crate::Z0_50_OHM)
+    }
+
+    /// Checked conversion of an RMS [`Voltage`] across a `50 Ω` load ([`crate::Z0_50_OHM`]) to `dBm`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonPositiveInput`] if `v_rms` is zero or non-finite, or
+    /// [`LogError::Overflow`] if the result is not finite.
+    #[inline]
+    pub fn try_from_rms_voltage_50ohm(v_rms: Voltage) -> Result<Self, LogError> {
+        Self::try_from_rms_voltage(v_rms, crate::Z0_50_OHM)
+    }
+
+    /// Convert `dBm` into the equivalent RMS [`Voltage`] across a `50 Ω` load ([`crate::Z0_50_OHM`]).
+    #[inline]
+    pub fn to_rms_voltage_50ohm(self) -> Voltage {
+        self.to_rms_voltage(crate::Z0_50_OHM)
+    }
+
+    /// Checked conversion from `dBm` into RMS [`Voltage`] across a `50 Ω` load ([`crate::Z0_50_OHM`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`]
+    /// if the resulting voltage overflows or underflows to zero.
+    #[inline]
+    pub fn try_to_rms_voltage_50ohm(self) -> Result<Voltage, LogError> {
+        self.try_to_rms_voltage(crate::Z0_50_OHM)
+    }
+
+    /// Checked conversion from an RMS [`Voltage`] across characteristic impedance `z0` to `dBm`.
+    ///
+    /// Equivalent to [`Self::try_from_rms_voltage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `z0` is not finite and strictly positive,
+    /// [`LogError::NonPositiveInput`] if `v_rms` is zero or non-finite, or [`LogError::Overflow`]
+    /// if the result is not finite.
+    #[inline]
+    pub fn from_voltage(v_rms: Voltage, z0: Resistance) -> Result<Self, LogError> {
+        Self::try_from_rms_voltage(v_rms, z0)
+    }
+
+    /// Checked conversion from `dBm` into the equivalent RMS [`Voltage`] across `z0`.
+    ///
+    /// Equivalent to [`Self::try_to_rms_voltage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `z0` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`] if the
+    /// resulting voltage overflows or underflows to zero.
+    #[inline]
+    pub fn to_voltage(self, z0: Resistance) -> Result<Voltage, LogError> {
+        self.try_to_rms_voltage(z0)
+    }
+
+    /// Checked conversion from `dBm` to [`Dbv`] across load `impedance`
+    /// (`dBV = dBm + 10 log10(R / 1 Ω) - 30`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`] if the
+    /// resulting level is not finite.
+    #[inline]
+    pub fn to_dbv(self, impedance: Resistance) -> Result<Dbv, LogError> {
+        let r = impedance.in_unit(ohm);
+        if !r.is_finite() || r <= 0.0 {
+            return Err(LogError::InvalidImpedance);
+        }
+
+        if !self.0.is_finite() {
+            return Err(LogError::NonFinite);
+        }
+
+        let offset = 10.0 * Elementary::log10(r) - 30.0;
+        let out = self.0 + offset;
+        out.is_finite()
+            .then_some(Dbv(out))
+            .ok_or(LogError::Overflow)
+    }
+
+    /// Checked conversion from [`Dbv`] to `dBm` across load `impedance`
+    /// (`dBm = dBV - 10 log10(R / 1 Ω) + 30`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `dbv` is not finite, or [`LogError::Overflow`] if the
+    /// resulting level is not finite.
+    #[inline]
+    pub fn from_dbv(dbv: Dbv, impedance: Resistance) -> Result<Self, LogError> {
+        let r = impedance.in_unit(ohm);
+        if !r.is_finite() || r <= 0.0 {
+            return Err(LogError::InvalidImpedance);
+        }
+
+        if !dbv.0.is_finite() {
+            return Err(LogError::NonFinite);
+        }
+
+        let offset = 10.0 * Elementary::log10(r) - 30.0;
+        let out = dbv.0 - offset;
+        out.is_finite()
+            .then_some(Self(out))
+            .ok_or(LogError::Overflow)
+    }
+
+    /// Checked conversion from `dBm` to [`Dbuv`] across load `impedance`
+    /// (`dBuV = dBm + 10 log10(R / 1 Ω) + 90`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `self` is not finite, or [`LogError::Overflow`] if the
+    /// resulting level is not finite.
+    #[inline]
+    pub fn to_dbuv(self, impedance: Resistance) -> Result<Dbuv, LogError> {
+        let r = impedance.in_unit(ohm);
+        if !r.is_finite() || r <= 0.0 {
+            return Err(LogError::InvalidImpedance);
+        }
+
+        if !self.0.is_finite() {
+            return Err(LogError::NonFinite);
+        }
+
+        let offset = 10.0 * Elementary::log10(r) + 90.0;
+        let out = self.0 + offset;
+        out.is_finite()
+            .then_some(Dbuv(out))
+            .ok_or(LogError::Overflow)
+    }
+
+    /// Checked conversion from [`Dbuv`] to `dBm` across load `impedance`
+    /// (`dBm = dBuV - 10 log10(R / 1 Ω) - 90`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::InvalidImpedance`] if `impedance` is not finite and strictly positive,
+    /// [`LogError::NonFinite`] if `dbuv` is not finite, or [`LogError::Overflow`] if the
+    /// resulting level is not finite.
+    #[inline]
+    pub fn from_dbuv(dbuv: Dbuv, impedance: Resistance) -> Result<Self, LogError> {
+        let r = impedance.in_unit(ohm);
+        if !r.is_finite() || r <= 0.0 {
+            return Err(LogError::InvalidImpedance);
+        }
+
+        if !dbuv.0.is_finite() {
+            return Err(LogError::NonFinite);
+        }
+
+        let offset = 10.0 * Elementary::log10(r) + 90.0;
+        let out = dbuv.0 - offset;
+        out.is_finite()
+            .then_some(Self(out))
+            .ok_or(LogError::Overflow)
     }
 
     /// Uncorrelated power sum `10 log10(10^(a/10) + 10^(b/10))` without overflow.
@@ -733,6 +900,63 @@ impl DbcPerHz {
     #[inline]
     pub fn try_to_power_ratio_per_hz(self) -> Result<f64, LogError> {
         checked_pow10(self.0 / 10.0)
+    }
+
+    /// Integrate a flat single-sideband phase noise density `L(f)` over `bandwidth` into
+    /// RMS integrated phase jitter `σ_φ = √(2 · 10^(L / 10) · Δf)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, [`LogError::NonPositiveInput`]
+    /// if `bandwidth` is not finite and strictly positive, or [`LogError::Overflow`] if the
+    /// resulting phase jitter overflows or underflows to zero.
+    #[inline]
+    pub fn integrated_rms_jitter_phase(self, bandwidth: Frequency) -> Result<Angle, LogError> {
+        if !self.0.is_finite() {
+            return Err(LogError::NonFinite);
+        }
+
+        let bw_hz = bandwidth.in_unit(hertz);
+        if !bw_hz.is_finite() || bw_hz <= 0.0 {
+            return Err(LogError::NonPositiveInput);
+        }
+
+        let amp_per_rthz = checked_pow10(self.0 / 20.0)?;
+        let sigma_rad = amp_per_rthz * core::f64::consts::SQRT_2 * Elementary::sqrt(bw_hz);
+        if !sigma_rad.is_finite() || sigma_rad == 0.0 {
+            return Err(LogError::Overflow);
+        }
+
+        Ok(sigma_rad * radian)
+    }
+
+    /// Integrate a flat single-sideband phase noise density `L(f)` over `bandwidth` at
+    /// `carrier` frequency into RMS timing jitter `σ_t = σ_φ / (2π f₀)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError::NonFinite`] if `self` is not finite, [`LogError::NonPositiveInput`]
+    /// if `bandwidth` or `carrier` is not finite and strictly positive, or
+    /// [`LogError::Overflow`] if the resulting timing jitter overflows or underflows to zero.
+    #[inline]
+    pub fn integrated_rms_time_jitter(
+        self,
+        bandwidth: Frequency,
+        carrier: Frequency,
+    ) -> Result<Time, LogError> {
+        let phase = self.integrated_rms_jitter_phase(bandwidth)?;
+
+        let carrier_hz = carrier.in_unit(hertz);
+        if !carrier_hz.is_finite() || carrier_hz <= 0.0 {
+            return Err(LogError::NonPositiveInput);
+        }
+
+        let sigma_s = (phase.in_unit(radian) / core::f64::consts::TAU) / carrier_hz;
+        if !sigma_s.is_finite() || sigma_s == 0.0 {
+            return Err(LogError::Overflow);
+        }
+
+        Ok(sigma_s * second)
     }
 }
 

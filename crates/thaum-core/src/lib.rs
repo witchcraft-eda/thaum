@@ -244,6 +244,7 @@ mod matrix;
 mod measurement;
 mod number;
 mod numeric;
+pub mod packs;
 pub mod parsing;
 #[allow(unsafe_code)]
 mod physical_quantity;
@@ -264,6 +265,8 @@ mod space;
 #[cfg(feature = "model")]
 pub mod state;
 mod tolerance;
+#[cfg(feature = "alloc")]
+pub mod ucum;
 mod unit;
 mod unit_exports {
     include!(concat!(env!("OUT_DIR"), "/unit_exports.rs"));
@@ -307,10 +310,14 @@ pub use constants::{ConstantKind, ConstantMetadata};
 #[cfg(feature = "alloc")]
 pub use dyn_quantity::DynQuantity;
 pub use format::{
-    DisplayIn, DisplaySi, DisplayStyle, DisplayUnit, DisplayWith, UnitNotation, select_si_prefix,
+    DisplayIn, DisplayLatex, DisplaySi, DisplayStyle, DisplayUnicode, DisplayUnit, DisplayWith,
+    UnitNotation, select_si_prefix,
 };
 #[cfg(feature = "alloc")]
-pub use format::{format_si, normalize_ascii_unit_symbol};
+pub use format::{
+    display_latex, display_unicode, format_engineering, format_engineering_with, format_si,
+    format_unit_latex, format_unit_unicode, normalize_ascii_unit_symbol,
+};
 pub use grid::{
     DbuScale, Grid, GridError, IntegerGrid, Interval, Intervals, QuantityRangeExt, Rounding, Steps,
     TryIntervals,
@@ -320,6 +327,8 @@ pub use number::{Number, NumberRepresentation};
 pub use numeric::{Coordinate, FloatClassification, RealScalar};
 #[cfg(feature = "alloc")]
 pub use parsing::ParseQuantityError;
+#[cfg(feature = "alloc")]
+pub use parsing::spice::{SpiceCaseMode, SpiceDialect};
 pub use physical_quantity::{PhysicalKind, PhysicalQuantity, ScalarStorage};
 #[cfg(feature = "alloc")]
 pub use prefixed::{PrefixedUnit, QuantityKind, format_ascii_prefixed, format_ascii_prefixed_f32};

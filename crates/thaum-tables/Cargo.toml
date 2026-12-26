@@ -32,6 +32,9 @@ std = [
     "alloc",
     "thaum/std",
     "broomstick-core/std",
+    "broomstick-complex?/std",
+    "broomstick-differentiation/std",
+    "broomstick-interpolation/std",
     "broomstick-sum/std",
 ]
 autodiff = ["thaum/autodiff"]

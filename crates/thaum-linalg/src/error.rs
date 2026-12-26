@@ -67,6 +67,18 @@ impl From<gemmstone_core::StructureError> for SolveError {
     }
 }
 
+impl From<cauldrun::ScratchError> for SolveError {
+    fn from(error: cauldrun::ScratchError) -> Self {
+        Self::Backend(error.into())
+    }
+}
+
+impl From<cauldrun::Cancelled> for SolveError {
+    fn from(error: cauldrun::Cancelled) -> Self {
+        Self::Backend(error.into())
+    }
+}
+
 #[test]
 fn backend_error_preserves_diagnostics_and_source() {
     use gemmstone_core::SolveError as Backend;

@@ -19,9 +19,9 @@ workspace = true
 [features]
 default = ["std"]
 alloc = ["thaum/alloc", "thaum-arrays/alloc"]
-std = ["alloc", "thaum/std", "thaum-arrays/std", "thiserror/std"]
+std = ["alloc", "thaum/std", "thaum-arrays/std", "thiserror/std", "broomstick-interval/std"]
 serde = ["alloc", "dep:serde"]
-linalg = ["std", "thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-kernels", "dep:gemmstone-core"]
+linalg = ["std", "thaum-arrays/linalg", "dep:gemmstone-dense", "dep:gemmstone-kernels", "dep:gemmstone-core", "gemmstone-core/std", "gemmstone-dense/std", "gemmstone-kernels/std"]
 
 [dependencies]
 thiserror = { workspace = true, default-features = false }

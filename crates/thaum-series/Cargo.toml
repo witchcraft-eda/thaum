@@ -27,6 +27,10 @@ std = [
     "thaum-tables?/std",
     "thiserror/std",
     "broomstick-core/std",
+    "broomstick-differentiation/std",
+    "broomstick-interpolation/std",
+    "broomstick-quadrature/std",
+    "broomstick-simd/std",
     "broomstick-sum/std",
 ]
 tables = ["dep:thaum-tables"]

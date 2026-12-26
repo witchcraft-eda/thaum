@@ -19,7 +19,7 @@ workspace = true
 [features]
 default = ["std", "dot"]
 alloc = ["thaum/alloc"]
-std = ["alloc", "thaum/std", "broomstick-sum/std"]
+std = ["alloc", "thaum/std", "broomstick-simd/std", "broomstick-sum/std", "broomstick-views?/std"]
 dot = ["thaum/linear"]
 views = ["dep:broomstick-views", "thaum/views"]
 

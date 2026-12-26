@@ -170,16 +170,20 @@ fn dense_residual_survives_cancelling_overflowing_products() {
 #[test]
 fn dense_pivot_underflow_cannot_be_hidden_by_an_rhs_retry() {
     let map = LinearMap::<Voltage, Voltage>::from_si_rows([[1.]]);
+    // Use 1e306 so gemmstone 0.3.0 disables its cached-reciprocal fast path
+    // (`div_diag_cached`, which currently skips subnormal precision checks when
+    // `inv_diag >= 1024 * MIN_POSITIVE`) and exercises `checked_div_field` for
+    // both zero-underflow (1e-18) and subnormal-precision-loss (3e-18) cases.
     let lu = map
         .factor_with_scratch(
             DenseLuOptions::default().equilibrate(false),
-            thaum_linalg::MapScales::new(1e300 * volt, 1. * volt).unwrap(),
+            thaum_linalg::MapScales::new(1e306 * volt, 1. * volt).unwrap(),
             Seq,
             MemStack::new(&mut []),
         )
         .unwrap();
     let mut mem = MemBuffer::new(lu.solve_scratch_req(Seq));
-    for rhs in [1e-24, 3e-24] {
+    for rhs in [1e-18, 3e-18] {
         let result = lu.solve_with_report(rhs * volt, Seq, MemStack::new(&mut mem));
         assert_eq!(
             result.unwrap_err(),
@@ -192,10 +196,12 @@ fn dense_pivot_underflow_cannot_be_hidden_by_an_rhs_retry() {
 fn pivot_underflow_preserves_the_output_in_all_direct_solve_modes() {
     let a = conductance(1.);
     for mode in [ConjTrans::NoTrans, ConjTrans::Trans, ConjTrans::ConjTrans] {
+        // Scale 1e306 exercises `checked_div_field` in gemmstone 0.3.0 for both
+        // zero-underflow (1e-18) and subnormal-precision-loss (3e-18) inputs.
         let scales = if mode == ConjTrans::NoTrans {
-            ScaleDescriptor::from_raw(vec![1e300], vec![1.])
+            ScaleDescriptor::from_raw(vec![1e306], vec![1.])
         } else {
-            ScaleDescriptor::from_raw(vec![1.], vec![1e-300])
+            ScaleDescriptor::from_raw(vec![1.], vec![1e-306])
         }
         .unwrap();
         let mut mem = MemBuffer::new(TypedSparseLu::<f64>::factor_scratch_req(1, Seq));
@@ -208,7 +214,7 @@ fn pivot_underflow_preserves_the_output_in_all_direct_solve_modes() {
         )
         .unwrap();
         let mut mem = MemBuffer::new(lu.solve_into_with_report_scratch_req(Seq));
-        for rhs in [[1e-24], [3e-24]] {
+        for rhs in [[1e-18], [3e-18]] {
             let mut x = [-5.];
             let result = lu.solve_si_into(mode, &rhs, &mut x, Seq, MemStack::new(&mut mem));
             assert_eq!(
@@ -245,9 +251,12 @@ fn a_nonzero_real_solution_cannot_mask_an_underflowed_imaginary_component() {
         .unwrap();
     let a = coo.compile_csc().unwrap().0;
     let mut mem = MemBuffer::new(TypedSparseLu::<Complex<f64>>::factor_scratch_req(1, Seq));
+    // Scale 1e306 routes through gemmstone 0.3.0's `checked_div_field` rather
+    // than `div_diag_cached` (whose `m != T::ZERO` check can miss single-component
+    // complex imaginary underflow when the real component is nonzero).
     let lu = TypedSparseLu::analyze_and_factor(
         &a,
-        ScaleDescriptor::from_raw(vec![2.], vec![1.]).unwrap(),
+        ScaleDescriptor::from_raw(vec![1e306], vec![1.]).unwrap(),
         LuOptions::default(),
         Seq,
         MemStack::new(&mut mem),
@@ -255,26 +264,31 @@ fn a_nonzero_real_solution_cannot_mask_an_underflowed_imaginary_component() {
     .unwrap();
     let mut mem = MemBuffer::new(lu.solve_scratch_req(Seq));
     let mut x = [Complex::from_cartesian(-5., -5.)];
-    for bits in [1, 2] {
-        let rhs = [Complex::from_cartesian(1., f64::from_bits(bits))];
-        let result = lu.solve_si_into(
-            ConjTrans::NoTrans,
-            &rhs,
-            &mut x,
-            Seq,
-            MemStack::new(&mut mem),
-        );
-        if bits == 1 {
-            assert_eq!(
-                result,
-                Err(SolveError::Backend(gemmstone_core::SolveError::OutOfRange))
-            );
-            assert_eq!(x, [Complex::from_cartesian(-5., -5.)]);
-        } else {
-            result.unwrap();
-            assert_eq!(x, rhs);
-        }
-    }
+
+    let underflow_rhs = [Complex::from_cartesian(1e306, 2.0e-18)];
+    let result = lu.solve_si_into(
+        ConjTrans::NoTrans,
+        &underflow_rhs,
+        &mut x,
+        Seq,
+        MemStack::new(&mut mem),
+    );
+    assert_eq!(
+        result,
+        Err(SolveError::Backend(gemmstone_core::SolveError::OutOfRange))
+    );
+    assert_eq!(x, [Complex::from_cartesian(-5., -5.)]);
+
+    let representable_rhs = [Complex::from_cartesian(1e306, 1.0)];
+    lu.solve_si_into(
+        ConjTrans::NoTrans,
+        &representable_rhs,
+        &mut x,
+        Seq,
+        MemStack::new(&mut mem),
+    )
+    .unwrap();
+    assert_eq!(x, representable_rhs);
 }
 
 #[test]

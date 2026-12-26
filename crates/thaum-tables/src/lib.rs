@@ -87,6 +87,7 @@ impl From<broomstick_interpolation::Interpolation> for Interpolation {
         match kind {
             broomstick_interpolation::Interpolation::Linear => Self::Linear,
             broomstick_interpolation::Interpolation::MonotoneCubic => Self::MonotoneCubic,
+            broomstick_interpolation::Interpolation::Makima => Self::Makima,
             broomstick_interpolation::Interpolation::CubicSpline(boundary) => {
                 Self::CubicSpline(boundary)
             }

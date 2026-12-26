@@ -18,8 +18,8 @@ workspace = true
 
 [features]
 default = ["std"]
-alloc = ["thaum/alloc"]
-std = ["alloc", "thaum/std", "thiserror/std"]
+alloc = ["thaum/alloc", "broomstick-differentiation/alloc"]
+std = ["alloc", "thaum/std", "thiserror/std", "broomstick-differentiation/std"]
 
 [dependencies]
 broomstick-differentiation.workspace = true

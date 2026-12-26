@@ -19,11 +19,14 @@ workspace = true
 
 [features]
 default = ["std"]
-alloc = ["broomstick-core/alloc"]
+alloc = ["broomstick-core/alloc", "broomstick-views?/alloc", "broomstick-differentiation?/alloc"]
 std = [
     "alloc",
     "broomstick-core/std",
     "broomstick-sum/std",
+    "broomstick-complex?/std",
+    "broomstick-differentiation?/std",
+    "broomstick-views?/std",
     "gemmstone-fixed?/std",
     "num-traits?/std",
     "serde?/std",
@@ -42,10 +45,10 @@ autodiff = ["model", "dep:broomstick-differentiation"]
 thiserror = { version = "2", default-features = false }
 gemmstone-fixed = { workspace = true, default-features = false, optional = true }
 thaum-model = { workspace = true, default-features = false, optional = true }
-broomstick-core = { version = "0.2.0", default-features = false }
+broomstick-core = { workspace = true, default-features = false }
 broomstick-complex = { workspace = true, optional = true }
 broomstick-differentiation = { workspace = true, optional = true }
-broomstick-sum = { version = "0.2.0", default-features = false }
+broomstick-sum = { workspace = true, default-features = false }
 broomstick-views = { workspace = true, optional = true }
 thaum-macros = { workspace = true, optional = true }
 num-traits = { workspace = true, default-features = false, optional = true }

@@ -45,9 +45,9 @@ pub use storage::{IntoQuantityMatrix, IntoSiMatrix};
 pub use thaum::{LinearMap, LinearMapFactorization, PhysicalQuantity, QuantitySpace};
 pub use thaum_arrays::{f32, f64};
 
-pub use gemmstone::Mat;
 #[cfg(feature = "scheduler")]
-pub use gemmstone::execution::{CancelToken, SchedulerPolicy, WorkScheduler};
+pub use cauldrun::{CancelToken, SchedulerPolicy, WorkScheduler};
+pub use gemmstone::Mat;
 pub use gemmstone::iterative::{IterativeOptions, TerminationReason};
 #[cfg(feature = "sparse")]
 pub use gemmstone::sparse::{
