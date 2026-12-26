@@ -1,0 +1,220 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+//! Unit- and frame-checked 1D/2D/3D meshes and discrete differential operators.
+//!
+//! `thaum-mesh` pairs validated structured and unstructured finite-element meshes with
+//! compile-time physical quantity and coordinate-frame checking across:
+//!
+//! - **Meshes** ([`Mesh`], [`StructuredGrid1D`], [`StructuredGrid2D`], [`StructuredGrid3D`]) with
+//!   [`CellKind::Segment`], [`CellKind::Triangle`], [`CellKind::Quad`], [`CellKind::Tetrahedron`],
+//!   and [`CellKind::Hexahedron`] elements, region tags ([`RegionId`]), and boundary groups
+//!   ([`BoundaryTag`]).
+//! - **Continuous `P₁` FEM element operators** ([`grad_tetrahedral`], [`div_tetrahedral`],
+//!   [`curl_tetrahedral`], [`grad_triangular`]).
+//! - **Exact 3D simplicial Discrete Exterior Calculus** ([`SimplicialComplex`]) with canonical
+//!   coboundary incidence operators (`d0`, `d1`, `d2`) and metric-normalized `grad_edges`,
+//!   `curl_faces`, and `div_cells` satisfying `curl(grad(φ)) = 0` and `div(curl(H)) = 0` to
+//!   machine precision on arbitrary conforming tetrahedral meshes.
+//! - **3D staggered Yee-grid operators** (`grad_staggered`, `curl_staggered`, `div_staggered` on
+//!   [`StructuredGrid3D`]) operating on [`NodalScalarField`], [`StaggeredEdgeField`],
+//!   [`StaggeredFaceField`], and [`CellScalarField`].
+//!
+//! # Quick start
+//!
+//! ```
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{RegionId, SimplicialComplex, StructuredGrid3D, grad_tetrahedral};
+//!
+//! struct World;
+//! impl Frame for World {}
+//!
+//! let grid = StructuredGrid3D::<World>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     2,
+//!     2,
+//!     2,
+//! )?;
+//! let mesh = grid.into_tetrahedral_mesh(RegionId(0));
+//!
+//! let nodal: Vec<Voltage> = mesh
+//!     .vertices()
+//!     .iter()
+//!     .map(|p| {
+//!         let [x, y, z] = p.coordinates().into_array();
+//!         (3.0 * x.in_unit(meter) - 2.0 * y.in_unit(meter) + 5.0 * z.in_unit(meter)) * volt
+//!     })
+//!     .collect();
+//! let grad_v: Vec<Vector3<ElectricFieldStrength, World>> = grad_tetrahedral(&mesh, &nodal)?;
+//! for g in grad_v {
+//!     assert!((g[0] - 3.0 * volt_per_meter).abs() < 1e-12 * volt_per_meter);
+//!     assert!((g[1] + 2.0 * volt_per_meter).abs() < 1e-12 * volt_per_meter);
+//!     assert!((g[2] - 5.0 * volt_per_meter).abs() < 1e-12 * volt_per_meter);
+//! }
+//!
+//! let complex = SimplicialComplex::from_tetrahedral_mesh(&mesh)?;
+//! let psi: Vec<Current> = (0..complex.vertices().len())
+//!     .map(|i| ((i as f64) * (i as f64) * 0.3 - 1.3) * ampere)
+//!     .collect();
+//! let h: Vec<MagneticFieldStrength> = complex.grad_edges(&psi)?;
+//! let j: Vec<CurrentDensity> = complex.curl_faces(&h)?;
+//! assert!(j.iter().all(|v| v.abs() < 1e-12 * ampere_per_square_meter));
+//! # Ok::<(), thaum_mesh::MeshError>(())
+//! ```
+//!
+//! # Compile-time frame and unit safety
+//!
+//! Passing a field expressed in `FrameB` to an operator on a `Mesh<FrameA>` fails to compile:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{RegionId, StructuredGrid3D, div_tetrahedral};
+//!
+//! struct FrameA;
+//! impl Frame for FrameA {}
+//!
+//! struct FrameB;
+//! impl Frame for FrameB {}
+//!
+//! let grid = StructuredGrid3D::<FrameA>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1,
+//!     1,
+//!     1,
+//! )
+//! .unwrap();
+//! let mesh = grid.into_tetrahedral_mesh(RegionId(0));
+//! let field: Vec<Vector3<CurrentDensity, FrameB>> =
+//!     vec![FrameB::vector([1.0, 0.0, 0.0] * ampere_per_square_meter); mesh.vertex_count()];
+//! let _ = div_tetrahedral(&mesh, &field);
+//! ```
+//!
+//! Assigning `grad_tetrahedral` on `Voltage` (`ElectricFieldStrength`) to `CurrentDensity` fails
+//! to compile:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{RegionId, StructuredGrid3D, grad_tetrahedral};
+//!
+//! struct World;
+//! impl Frame for World {}
+//!
+//! let grid = StructuredGrid3D::<World>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1,
+//!     1,
+//!     1,
+//! )
+//! .unwrap();
+//! let mesh = grid.into_tetrahedral_mesh(RegionId(0));
+//! let voltages = vec![1.0 * volt; mesh.vertex_count()];
+//! let _wrong: Vec<Vector3<CurrentDensity, World>> = grad_tetrahedral(&mesh, &voltages).unwrap();
+//! ```
+//!
+//! Assigning `div_tetrahedral` on `CurrentDensity` (`ChargeDensityRate`) to
+//! `ElectricFieldStrength` fails to compile:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{RegionId, StructuredGrid3D, div_tetrahedral};
+//!
+//! struct World;
+//! impl Frame for World {}
+//!
+//! let grid = StructuredGrid3D::<World>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1,
+//!     1,
+//!     1,
+//! )
+//! .unwrap();
+//! let mesh = grid.into_tetrahedral_mesh(RegionId(0));
+//! let current_density =
+//!     vec![World::vector([1.0, 0.0, 0.0] * ampere_per_square_meter); mesh.vertex_count()];
+//! let _wrong: Vec<ElectricFieldStrength> = div_tetrahedral(&mesh, &current_density).unwrap();
+//! ```
+//!
+//! Assigning `curl_tetrahedral` on `MagneticFieldStrength` (`CurrentDensity`) to
+//! `ElectricFieldStrength` fails to compile:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{RegionId, StructuredGrid3D, curl_tetrahedral};
+//!
+//! struct World;
+//! impl Frame for World {}
+//!
+//! let grid = StructuredGrid3D::<World>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1,
+//!     1,
+//!     1,
+//! )
+//! .unwrap();
+//! let mesh = grid.into_tetrahedral_mesh(RegionId(0));
+//! let h_field = vec![World::vector([1.0, 0.0, 0.0] * ampere_per_meter); mesh.vertex_count()];
+//! let _wrong: Vec<Vector3<ElectricFieldStrength, World>> =
+//!     curl_tetrahedral(&mesh, &h_field).unwrap();
+//! ```
+//!
+//! Mixing frames between a `StructuredGrid3D<FrameA>` and a `NodalScalarField<Voltage, FrameB>`
+//! also fails to compile:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//! use thaum_mesh::{NodalScalarField, StructuredGrid3D};
+//!
+//! struct FrameA;
+//! impl Frame for FrameA {}
+//!
+//! struct FrameB;
+//! impl Frame for FrameB {}
+//!
+//! let grid = StructuredGrid3D::<FrameA>::uniform(
+//!     Point3::origin(),
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1.0 * meter,
+//!     1,
+//!     1,
+//!     1,
+//! )
+//! .unwrap();
+//! let field = NodalScalarField::<Voltage, FrameB>::new(2, 2, 2, vec![0.0 * volt; 8]).unwrap();
+//! let _ = grid.grad_staggered(&field);
+//! ```
+
+extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+mod mesh;
+mod operators;
+
+pub use mesh::{
+    BoundaryFace, BoundaryTag, BoundaryVertices, Cell, CellKind, CellVertices, Mesh, MeshError,
+    RegionId, StructuredGrid1D, StructuredGrid2D, StructuredGrid3D,
+};
+pub use operators::{
+    CellScalarField, NodalScalarField, SimplicialComplex, StaggeredEdgeField, StaggeredFaceField,
+    curl_tetrahedral, div_tetrahedral, grad_tetrahedral, grad_triangular,
+};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

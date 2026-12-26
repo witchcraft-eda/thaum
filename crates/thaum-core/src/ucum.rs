@@ -1648,6 +1648,9 @@ pub const fn ucum_code_for_kind(kind: QuantityKind) -> &'static str {
         QuantityKind::FuelConsumption => "m3/m",
         QuantityKind::VoltageSquared => "V2",
         QuantityKind::CurrentSquared => "A2",
+        QuantityKind::ChargeDensityRate => "A/m3",
+        QuantityKind::TemperatureGradient => "K/m",
+        QuantityKind::VolumetricPowerDensity => "W/m3",
     }
 }
 

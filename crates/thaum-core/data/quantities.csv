@@ -134,3 +134,6 @@ SpecificFuelConsumption,specific fuel consumption,SPECIFIC_FUEL_CONSUMPTION,kg/J
 FuelConsumption,volumetric fuel consumption,AREA,m^3/m,,
 VoltageSquared,voltage squared,VOLTAGE_SQUARED,V^2,,
 CurrentSquared,current squared,CURRENT_SQUARED,A^2,,
+ChargeDensityRate,charge density rate,CHARGE_DENSITY_RATE,A/m^3,,ChargeRateDensity
+TemperatureGradient,temperature gradient,TEMPERATURE_GRADIENT,K/m,,
+VolumetricPowerDensity,volumetric power density,VOLUMETRIC_POWER_DENSITY,W/m^3,,HeatGenerationDensity

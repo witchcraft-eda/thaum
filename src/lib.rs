@@ -26,6 +26,10 @@ pub use thaum_interval as interval;
 #[doc(inline)]
 pub use thaum_linalg as linalg;
 
+#[cfg(feature = "mesh")]
+#[doc(inline)]
+pub use thaum_mesh as mesh;
+
 #[cfg(feature = "model")]
 #[doc(inline)]
 pub use thaum_model as model;

@@ -4,6 +4,83 @@
 //! Frame-safe length points and proper rigid transforms. Rotations are active,
 //! right-handed, and act on column vectors. `b * a` applies a first, then b.
 //! Re-expressing velocity components does not compute motion in a moving frame.
+//!
+//! ## Spatial Mechanics and Dual-Quaternion Frame Safety
+//!
+//! Spatial power pairings and dual-quaternion compositions enforce matching
+//! frames at compile time:
+//!
+//! ```
+//! use thaum_geometry::f64::*;
+//!
+//! struct Body;
+//! impl Frame for Body {}
+//! struct World;
+//! impl Frame for World {}
+//! struct Camera;
+//! impl Frame for Camera {}
+//!
+//! let wrench = SpatialForce::<Body>::new(
+//!     Body::vector([10.0, 0.0, 0.0] * newton),
+//!     Body::vector([0.0, 2.0, 0.0] * newton_meter),
+//! );
+//! let twist = SpatialVelocity::<Body>::new(
+//!     Body::vector([3.0, 0.0, 0.0] * meter / second),
+//!     Body::vector([0.0, 5.0, 0.0] * radian / second),
+//! );
+//! assert_eq!(wrench.power(twist), 40.0 * watt);
+//!
+//! let dq_bw = DualQuaternion::<Body, World>::from_rigid_transform(
+//!     RigidTransform3::from_rotation(FrameRotation::new(Rotation3::identity())),
+//! )?;
+//! let dq_wc = DualQuaternion::<World, Camera>::from_rigid_transform(
+//!     RigidTransform3::from_rotation(FrameRotation::new(Rotation3::identity())),
+//! )?;
+//! let _dq_bc: DualQuaternion<Body, Camera> = dq_wc * dq_bw;
+//! # Ok::<(), thaum_geometry::RotationError>(())
+//! ```
+//!
+//! Spatial power pairing rejects mismatched frames:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//!
+//! struct FrameA;
+//! impl Frame for FrameA {}
+//! struct FrameB;
+//! impl Frame for FrameB {}
+//!
+//! let wrench = SpatialForce::<FrameA>::new(
+//!     FrameA::vector([10.0, 0.0, 0.0] * newton),
+//!     FrameA::vector([0.0, 2.0, 0.0] * newton_meter),
+//! );
+//! let twist = SpatialVelocity::<FrameB>::new(
+//!     FrameB::vector([3.0, 0.0, 0.0] * meter / second),
+//!     FrameB::vector([0.0, 5.0, 0.0] * radian / second),
+//! );
+//! let _ = wrench.power(twist);
+//! ```
+//!
+//! Dual-quaternion composition rejects non-adjoining frames:
+//!
+//! ```compile_fail
+//! use thaum_geometry::f64::*;
+//!
+//! struct A;
+//! struct B;
+//! struct C;
+//! struct D;
+//!
+//! let dq_ab = DualQuaternion::<A, B>::from_rigid_transform(
+//!     RigidTransform3::from_rotation(FrameRotation::new(Rotation3::identity())),
+//! )
+//! .unwrap();
+//! let dq_cd = DualQuaternion::<C, D>::from_rigid_transform(
+//!     RigidTransform3::from_rotation(FrameRotation::new(Rotation3::identity())),
+//! )
+//! .unwrap();
+//! let _ = dq_ab * dq_cd;
+//! ```
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -24,18 +101,28 @@ pub type VectorValue<Q, V> = Repr<V, Common<Q, <V as FamilyScalar>::Family>>;
 pub type Integrated<Q, W, T> =
     Common<Common<Q, <W as FamilyScalar>::Family>, <T as FamilyScalar>::Family>;
 
+#[cfg(feature = "alloc")]
+mod frame_tree;
 mod planar;
 mod point;
 mod pose;
 mod quaternion;
 mod rotation;
+mod se3;
+mod spatial;
 mod unframed;
+#[cfg(feature = "alloc")]
+pub use frame_tree::{FrameId, FrameTree, FrameTreeError};
 pub use planar::{Aabb2, FrameRotation2, Point2, Rect2, RigidTransform2, Rotation2};
 pub use point::{Point3, SpatialLength};
 pub use pose::RigidTransform3;
 #[doc(hidden)]
 pub use rotation::IntegratedRotation;
 pub use rotation::{FrameRotation, OrdinaryGeometry};
+pub use se3::{DualQuaternion, Se3Geodesic, Se3Twist, So3Geodesic, se3_bch, so3_bch};
+#[cfg(feature = "alloc")]
+pub use se3::{Se3CubicSpline, So3CubicSpline};
+pub use spatial::{SpatialForce, SpatialVelocity};
 pub use thaum::RotationError;
 pub use unframed::Rotation3;
 
@@ -109,6 +196,13 @@ macro_rules! precision {
 /// Double-precision quantities and framed geometry.
 pub mod f64 {
     precision!(f64);
+
+    pub use crate::{
+        DualQuaternion, Se3Geodesic, Se3Twist, So3Geodesic, SpatialForce, SpatialVelocity, se3_bch,
+        so3_bch,
+    };
+    #[cfg(feature = "alloc")]
+    pub use crate::{FrameId, FrameTree, FrameTreeError, Se3CubicSpline, So3CubicSpline};
 }
 
 /// Single-precision quantities and framed geometry.

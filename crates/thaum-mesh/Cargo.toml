@@ -1,0 +1,32 @@
+[package]
+name = "thaum-mesh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Unit- and frame-checked 1D/2D/3D meshes and discrete differential operators"
+categories = ["science", "mathematics", "no-std"]
+keywords = ["mesh", "fem", "units", "physics", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+alloc = ["thaum/alloc", "thaum-geometry/alloc"]
+std = ["alloc", "thaum/std", "thaum-geometry/std", "thiserror/std"]
+serde = ["alloc", "dep:serde", "thaum/serde", "thaum-geometry/serde"]
+
+[dependencies]
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.1.0", default-features = false, features = ["alloc", "linear"] }
+thaum-geometry = { path = "../thaum-geometry", version = "0.1.0", default-features = false, features = ["alloc"] }
+thiserror = { workspace = true, default-features = false }
+serde = { workspace = true, default-features = false, optional = true, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -310,3 +310,11 @@ product,Power,ElectricalConductance,CurrentSquared
 product,TransconductanceParameter,VoltageSquared,Current
 directional_product,AngularVelocity,Inductance,Resistance
 directional_product,AngularVelocity,Capacitance,ElectricalConductance
+# Continuum differential operators (curl, div, grad) for EM and electro-thermal meshes.
+product,CurrentDensity,Length,MagneticFieldStrength
+product,ChargeDensityRate,Length,CurrentDensity
+product,ChargeDensityRate,Time,ChargeDensity
+product,TemperatureGradient,Length,TemperatureDifference
+product,ThermalConductivity,TemperatureGradient,Irradiance
+product,VolumetricPowerDensity,Length,Irradiance
+product,VolumetricPowerDensity,Volume,Power

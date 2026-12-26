@@ -23,6 +23,7 @@ thaum-autodiff = { path = "crates/thaum-autodiff", version = "0.1.0", default-fe
 thaum-geometry = { path = "crates/thaum-geometry", version = "0.1.0", default-features = false }
 thaum-interval = { path = "crates/thaum-interval", version = "0.1.0", default-features = false }
 thaum-linalg = { path = "crates/thaum-linalg", version = "0.1.0", default-features = false }
+thaum-mesh = { path = "crates/thaum-mesh", version = "0.1.0", default-features = false }
 thaum-series = { path = "crates/thaum-series", version = "0.1.0", default-features = false }
 thaum-signals = { path = "crates/thaum-signals", version = "0.1.0", default-features = false }
 thaum-simd = { path = "crates/thaum-simd", version = "0.1.0", default-features = false }
@@ -96,6 +97,7 @@ alloc = [
     "thaum-autodiff?/alloc",
     "thaum-geometry?/alloc",
     "thaum-interval?/alloc",
+    "thaum-mesh?/alloc",
     "thaum-series?/alloc",
     "thaum-signals?/alloc",
     "thaum-simd?/alloc",
@@ -109,6 +111,7 @@ std = [
     "thaum-autodiff?/std",
     "thaum-geometry?/std",
     "thaum-interval?/std",
+    "thaum-mesh?/std",
     "thaum-series?/std",
     "thaum-signals?/std",
     "thaum-simd?/std",
@@ -117,7 +120,7 @@ std = [
 linear = ["thaum-core/linear", "thaum-signals?/linear", "thaum-tables?/complex", "thaum-simd?/dot", "thaum-simd?/views"]
 exact = ["thaum-core/exact"]
 num-traits = ["thaum-core/num-traits"]
-serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-geometry?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
+serde = ["alloc", "thaum-core/serde", "thaum-arrays?/serde", "thaum-geometry?/serde", "thaum-mesh?/serde", "thaum-signals?/serde", "thaum-tables?/serde", "thaum-series?/serde", "thaum-interval?/serde", "thaum-uncertainty?/serde"]
 arrays = ["dep:thaum-arrays", "alloc", "linear"]
 autodiff = ["dep:thaum-autodiff", "alloc", "model", "thaum-core/autodiff", "thaum-geometry?/autodiff", "thaum-tables?/autodiff"]
 geometry = ["dep:thaum-geometry", "model"]
@@ -127,6 +130,7 @@ interval = ["dep:thaum-interval", "alloc", "exact", "linear"]
 linalg = ["linalg-dense", "linalg-sparse"]
 linalg-dense = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/dense", "thaum-interval?/linalg"]
 linalg-sparse = ["std", "dep:thaum-linalg", "model", "arrays", "thaum-linalg/sparse"]
+mesh = ["dep:thaum-mesh", "alloc", "geometry"]
 model = ["dep:thaum-model", "linear", "thaum-core/model", "thaum-arrays?/model"]
 series = ["dep:thaum-series", "alloc"]
 signals = ["dep:thaum-signals"]
@@ -134,7 +138,7 @@ simd = ["dep:thaum-simd", "linear"]
 spectral = ["std", "linear", "series", "signals", "thaum-series/spectral"]
 tables = ["dep:thaum-tables", "alloc", "thaum-series?/tables"]
 uncertainty = ["std", "dep:thaum-uncertainty", "model"]
-full = ["arrays", "autodiff", "geometry", "interval", "linalg", "model", "series", "signals", "simd", "tables", "uncertainty"]
+full = ["arrays", "autodiff", "geometry", "interval", "linalg", "mesh", "model", "series", "signals", "simd", "tables", "uncertainty"]
 
 [dependencies]
 thaum-core.workspace = true
@@ -143,6 +147,7 @@ thaum-autodiff = { workspace = true, optional = true }
 thaum-geometry = { workspace = true, optional = true }
 thaum-interval = { workspace = true, optional = true }
 thaum-linalg = { workspace = true, optional = true }
+thaum-mesh = { workspace = true, optional = true }
 thaum-model = { workspace = true, optional = true }
 thaum-series = { workspace = true, optional = true }
 thaum-signals = { workspace = true, optional = true }

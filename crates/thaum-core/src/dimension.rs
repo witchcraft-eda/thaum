@@ -628,6 +628,28 @@ impl Dimension {
         ..Self::DIMENSIONLESS
     };
 
+    /// Volumetric current divergence / charge density rate (`A/m^3` = `C/(m^3·s)`).
+    pub const CHARGE_DENSITY_RATE: Self = Self {
+        length: -3,
+        current: 1,
+        ..Self::DIMENSIONLESS
+    };
+
+    /// Spatial temperature gradient (`K/m`).
+    pub const TEMPERATURE_GRADIENT: Self = Self {
+        length: -1,
+        temperature: 1,
+        ..Self::DIMENSIONLESS
+    };
+
+    /// Volumetric heat or power density (`W/m^3`).
+    pub const VOLUMETRIC_POWER_DENSITY: Self = Self {
+        length: -1,
+        mass: 1,
+        time: -3,
+        ..Self::DIMENSIONLESS
+    };
+
     const fn new(length: i16, amount: i16, time: i16) -> Self {
         Self {
             length,

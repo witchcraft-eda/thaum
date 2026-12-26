@@ -133,3 +133,6 @@ liter_per_hundred_kilometers,L/100km,L_per_100km,FuelConsumption,AREA,1e-8,false
 watt_hour,Wh,Wh,Energy,ENERGY,3600,true,-,,
 kilogram_per_hour,kg/h,kg_per_h,MassFlow,MASS_FLOW,1/3600,false,-,,
 cubic_meter_per_hour,m^3/h,m3_per_h,VolumeFlow,VOLUME_FLOW,1/3600,false,-,cubic_metre_per_hour,
+ampere_per_cubic_meter,A/m^3,A_per_m3,ChargeDensityRate,CHARGE_DENSITY_RATE,1,false,-,,
+kelvin_per_meter,K/m,K_per_m,TemperatureGradient,TEMPERATURE_GRADIENT,1,false,-,,
+watt_per_cubic_meter,W/m^3,W_per_m3,VolumetricPowerDensity,VOLUMETRIC_POWER_DENSITY,1,false,-,,

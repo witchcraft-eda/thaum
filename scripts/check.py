@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification matrix for the 14-crate `thaum` ecosystem.
+"""Verification matrix for the 15-crate `thaum` ecosystem.
 
 Checks:
   0. Workspace-scoped `cargo fmt --check` (never touches sibling path deps).
@@ -33,6 +33,7 @@ ALL_THAUM_CRATES = [
     "thaum-geometry",
     "thaum-interval",
     "thaum-linalg",
+    "thaum-mesh",
     "thaum-tables",
     "thaum-series",
     "thaum-signals",
@@ -61,6 +62,8 @@ NO_STD_CHECKS = [
     ("thaum-autodiff", ["--no-default-features", "--features", "alloc"]),
     ("thaum-geometry", ["--no-default-features"]),
     ("thaum-geometry", ["--no-default-features", "--features", "alloc,autodiff,serde"]),
+    ("thaum-mesh", ["--no-default-features", "--features", "alloc"]),
+    ("thaum-mesh", ["--no-default-features", "--features", "alloc,serde"]),
     ("thaum-series", ["--no-default-features", "--features", "alloc"]),
     ("thaum-tables", ["--no-default-features", "--features", "alloc"]),
     ("thaum-interval", ["--no-default-features", "--features", "alloc"]),
@@ -72,7 +75,7 @@ NO_STD_CHECKS = [
         [
             "--no-default-features",
             "--features",
-            "alloc,signals,simd,geometry,arrays,tables,series,autodiff,interval",
+            "alloc,signals,simd,geometry,mesh,arrays,tables,series,autodiff,interval",
         ],
     ),
     ("thaum", ["--no-default-features", "--features", "std"]),
@@ -93,6 +96,7 @@ UMBRELLA_FEATURES = [
     "linalg-dense",
     "linalg-sparse",
     "linalg",
+    "mesh",
     "tables",
     "series",
     "signals",
@@ -104,7 +108,7 @@ UMBRELLA_FEATURES = [
 
 INTERNAL_CRATE_RE = re.compile(
     r"\b(?:use|extern\s+crate)\s+thaum_(?:core|model|macros|arrays|autodiff|"
-    r"geometry|interval|linalg|tables|series|signals|simd|uncertainty)\b"
+    r"geometry|interval|linalg|mesh|tables|series|signals|simd|uncertainty)\b"
 )
 
 
