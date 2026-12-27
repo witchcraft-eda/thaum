@@ -16,7 +16,7 @@ use super::types::{
 };
 use super::units::{
     format_dsi_unit, format_dsi_unit_for_quantity, from_si_linear_clean, from_si_value_clean,
-    linear_scale_of, parse_dsi_unit, parse_dsi_unit_for_quantity, rescale_coverage_interval,
+    linear_scale_of, parse_dsi_unit_for_quantity, parse_dsi_unit_impl, rescale_coverage_interval,
     rescale_expanded_uncertainty,
 };
 use super::xml::{
@@ -60,7 +60,7 @@ impl<Q: PrefixedUnit + Coordinate> DsiReal<Q> {
         }
 
         let unit = format_dsi_unit_for_quantity::<Q>(DsiUnitFormat::DsiBackslash);
-        let parsed_unit = parse_dsi_unit(&unit)?;
+        let parsed_unit = parse_dsi_unit_impl::<false>(&unit)?;
 
         Ok(Self {
             value,
@@ -499,7 +499,7 @@ impl DsiRealDyn {
         }
 
         let unit = format_dsi_unit(value.dimension(), value.kind(), DsiUnitFormat::DsiBackslash);
-        let parsed_unit = parse_dsi_unit(&unit)?;
+        let parsed_unit = parse_dsi_unit_impl::<false>(&unit)?;
 
         Ok(Self {
             value,
@@ -536,7 +536,7 @@ impl DsiRealDyn {
     /// values or uncertainties overflows `f64`.
     pub fn with_unit(mut self, unit: impl Into<String>) -> Result<Self, DsiError> {
         let new_unit = unit.into();
-        let new_parsed = parse_dsi_unit(&new_unit)?;
+        let new_parsed = parse_dsi_unit_impl::<false>(&new_unit)?;
 
         if !self.value.dimension().accepts_input(new_parsed.dimension())
             && !new_parsed.dimension().accepts_input(self.value.dimension())
@@ -692,7 +692,7 @@ impl DsiRealDyn {
             return Err(DsiError::NonFinite);
         }
 
-        let parsed_unit = parse_dsi_unit(&raw.unit)?;
+        let parsed_unit = parse_dsi_unit_impl::<false>(&raw.unit)?;
         let linear = linear_scale_of(&parsed_unit);
         let scaled = linear.apply(raw.value);
         let si = match parsed_unit.offset() {

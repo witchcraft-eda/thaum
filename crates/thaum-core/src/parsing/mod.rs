@@ -317,6 +317,234 @@ pub fn split_quantity_tokens(text: &str) -> Result<(&str, &str), ParseQuantityEr
     Ok((&text[..position], text[position..].trim()))
 }
 
+#[cfg(feature = "alloc")]
+const POW10_EXACT: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+#[cfg(feature = "alloc")]
+const MAX_EXACT_F64_INT: u64 = 9_007_199_254_740_991; // 2^53 - 1
+#[cfg(feature = "alloc")]
+const MAX_MUL10_SAFE: u64 = 900_719_925_474_099;
+
+/// Exact single-rounding IEEE-754 `f64` parser fast-path (Clinger's theorem):
+/// handles up to 15-16 exact significand digits (`<= 2^53 - 1`) with effective base-10
+/// exponent in `-22..=22` in one pass with bit-identical results to `str::parse::<f64>()`,
+/// falling back to `str::parse::<f64>()` for all other inputs.
+#[cfg(feature = "alloc")]
+#[inline]
+pub(crate) fn fast_parse_f64(s: &str) -> Result<f64, core::num::ParseFloatError> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    if n == 0 || n > 32 {
+        return s.parse::<f64>();
+    }
+    let mut i = 0usize;
+    let neg = match bytes[0] {
+        b'-' => {
+            i = 1;
+            true
+        }
+        b'+' => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+
+    let mut mantissa: u64 = 0;
+    let mut saw_digit = false;
+    let mut overflow = false;
+
+    while i < n {
+        let d = bytes[i].wrapping_sub(b'0');
+        if d <= 9 {
+            saw_digit = true;
+            if mantissa <= MAX_MUL10_SAFE {
+                mantissa = mantissa * 10 + u64::from(d);
+            } else {
+                overflow = true;
+            }
+            i += 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut frac_digits: i32 = 0;
+    if i < n && bytes[i] == b'.' {
+        i += 1;
+        while i < n {
+            let d = bytes[i].wrapping_sub(b'0');
+            if d <= 9 {
+                saw_digit = true;
+                if mantissa <= MAX_MUL10_SAFE {
+                    mantissa = mantissa * 10 + u64::from(d);
+                    frac_digits += 1;
+                } else if d != 0 {
+                    overflow = true;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if !saw_digit || overflow || mantissa > MAX_EXACT_F64_INT {
+        return s.parse::<f64>();
+    }
+
+    let mut exp: i32 = 0;
+    if i < n && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        let exp_neg = if i < n && bytes[i] == b'-' {
+            i += 1;
+            true
+        } else if i < n && bytes[i] == b'+' {
+            i += 1;
+            false
+        } else {
+            false
+        };
+        let exp_start = i;
+        while i < n {
+            let d = bytes[i].wrapping_sub(b'0');
+            if d <= 9 {
+                if exp < 1000 {
+                    exp = exp * 10 + i32::from(d);
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i == exp_start || exp >= 1000 {
+            return s.parse::<f64>();
+        }
+        if exp_neg {
+            exp = -exp;
+        }
+    }
+
+    if i != n {
+        return s.parse::<f64>();
+    }
+
+    if mantissa == 0 {
+        return Ok(if neg { -0.0 } else { 0.0 });
+    }
+
+    let eff_exp = exp - frac_digits;
+    if (-22..=22).contains(&eff_exp) {
+        let m = mantissa as f64;
+        let val = if eff_exp == 0 {
+            m
+        } else if eff_exp > 0 {
+            m * POW10_EXACT[eff_exp as usize]
+        } else {
+            m / POW10_EXACT[(-eff_exp) as usize]
+        };
+        return Ok(if neg { -val } else { val });
+    }
+
+    s.parse::<f64>()
+}
+
+/// Safe 8-byte SWAR scan returning the index of the first occurrence of `needle` in `bytes[start..]`,
+/// or `bytes.len()` if absent.
+#[cfg(feature = "d-si")]
+#[inline]
+pub(crate) fn swar_find_byte(bytes: &[u8], start: usize, needle: u8) -> usize {
+    const LO_BITS: u64 = 0x0101_0101_0101_0101;
+    const HI_BITS: u64 = 0x8080_8080_8080_8080;
+
+    let n = bytes.len();
+    let mut i = start;
+    let mask = u64::from_ne_bytes([needle; 8]);
+
+    while i + 8 <= n {
+        let word = u64::from_ne_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        let x = word ^ mask;
+        let hit = x.wrapping_sub(LO_BITS) & !x & HI_BITS;
+        if hit != 0 {
+            #[cfg(target_endian = "little")]
+            let lane = (hit.trailing_zeros() >> 3) as usize;
+            #[cfg(target_endian = "big")]
+            let lane = (hit.leading_zeros() >> 3) as usize;
+            return i + lane;
+        }
+        i += 8;
+    }
+
+    while i < n {
+        if bytes[i] == needle {
+            return i;
+        }
+        i += 1;
+    }
+
+    n
+}
+
+/// Safe 8-byte SWAR scan returning the earliest index of `n1` or `n2` in `bytes[start..]`,
+/// or `bytes.len()` if neither is present.
+#[cfg(feature = "alloc")]
+#[inline]
+pub(crate) fn swar_find_byte2(bytes: &[u8], start: usize, n1: u8, n2: u8) -> usize {
+    const LO_BITS: u64 = 0x0101_0101_0101_0101;
+    const HI_BITS: u64 = 0x8080_8080_8080_8080;
+
+    let n = bytes.len();
+    let mut i = start;
+    let m1 = u64::from_ne_bytes([n1; 8]);
+    let m2 = u64::from_ne_bytes([n2; 8]);
+
+    while i + 8 <= n {
+        let word = u64::from_ne_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        let x1 = word ^ m1;
+        let x2 = word ^ m2;
+        let hit =
+            (x1.wrapping_sub(LO_BITS) & !x1 & HI_BITS) | (x2.wrapping_sub(LO_BITS) & !x2 & HI_BITS);
+        if hit != 0 {
+            #[cfg(target_endian = "little")]
+            let lane = (hit.trailing_zeros() >> 3) as usize;
+            #[cfg(target_endian = "big")]
+            let lane = (hit.leading_zeros() >> 3) as usize;
+            return i + lane;
+        }
+        i += 8;
+    }
+
+    while i < n {
+        let b = bytes[i];
+        if b == n1 || b == n2 {
+            return i;
+        }
+        i += 1;
+    }
+
+    n
+}
+
 /// Read a finite decimal value and the remaining unit text. The suffix may be
 /// empty and has not yet been checked against the unit catalog.
 ///
@@ -329,18 +557,25 @@ pub fn split_quantity(text: &str) -> Result<(f64, &str), ParseQuantityError> {
     let (token, units) = split_quantity_tokens(text)?;
 
     let number: f64 = if token.is_ascii() {
-        token.parse()
+        fast_parse_f64(token)
     } else {
         token.replace('−', "-").parse()
     }
     .map_err(|_| ParseQuantityError::new("invalid numeric quantity"))?;
 
-    let mantissa = token.split(['e', 'E']).next().unwrap();
-    if !number.is_finite() || (number == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')))
-    {
+    if !number.is_finite() {
         return Err(ParseQuantityError::new(
             "quantity is outside the representable range",
         ));
+    }
+    if number == 0.0 {
+        let tb = token.as_bytes();
+        let mantissa_end = swar_find_byte2(tb, 0, b'e', b'E');
+        if tb[..mantissa_end].iter().any(|&b| matches!(b, b'1'..=b'9')) {
+            return Err(ParseQuantityError::new(
+                "quantity is outside the representable range",
+            ));
+        }
     }
 
     Ok((number, units))

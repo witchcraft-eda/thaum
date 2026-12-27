@@ -1,10 +1,11 @@
-//! Runtime-dispatched `x86_64` AVX-512F and AVX2 SIMD kernels for `thaum-simd` and
-//! `thaum-series` waveform decimation.
+//! Runtime-dispatched `x86_64` AVX-512 (F / DQ / VL / BW + non-temporal streaming stores)
+//! and AVX2 SIMD kernels for `thaum-simd` and `thaum-series` waveform decimation.
 //!
 //! All `unsafe` intrinsics in `thaum-simd` are strictly quarantined inside this module
-//! with `#![deny(unsafe_op_in_unsafe_fn)]`, pure `avx512f` / `avx2` instruction sets
-//! (no `avx512dq`/`avx512bw`/`avx512vl` assumptions), zero heap allocations, and exact
-//! IEEE-754 bit / `NaN` / signed-zero parity with scalar reference implementations.
+//! with `#![deny(unsafe_op_in_unsafe_fn)]`, runtime feature gating (`avx512f`/`avx512dq`/
+//! `avx512vl`, `avx512bw`/`avx512vl`, pure `avx512f`, `avx2`, and portable fallback),
+//! zero heap allocations, and exact IEEE-754 bit / `NaN` / signed-zero parity with scalar
+//! reference implementations.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -20,6 +21,78 @@ const F64_NORM_LO_SAFE: f64 = f64::from_bits((1023 - 400) << 52);
 
 const F64_ABS_MASK: i64 = 0x7FFF_FFFF_FFFF_FFFF_u64 as i64;
 const F32_ABS_MASK: i32 = 0x7FFF_FFFF_u32 as i32;
+
+// Imm8 class masks for AVX-512DQ `vfpclasspd` / `vfpclassps`:
+// bit 0: QNaN, bit 1: +0.0, bit 2: -0.0, bit 3: +Inf, bit 4: -Inf, bit 7: SNaN.
+const FPCLASS_POS_ZERO: i32 = 0x02;
+const FPCLASS_NEG_ZERO: i32 = 0x04;
+const FPCLASS_NON_FINITE: i32 = 0x99;
+
+// Non-temporal streaming store threshold (`48 MiB`, half of Zen 5 9800X3D's 96 MiB 3D V-Cache).
+// Above this output slice size, `vmovntpd` / `vmovntps` + `sfence` bypasses cache write-allocate
+// (RFO) traffic and avoids evicting L3 cache lines.
+const NT_STORE_THRESHOLD_BYTES: usize = 48 * 1024 * 1024;
+const NT_F64_MIN_LEN: usize = NT_STORE_THRESHOLD_BYTES / core::mem::size_of::<f64>();
+const NT_F32_MIN_LEN: usize = NT_STORE_THRESHOLD_BYTES / core::mem::size_of::<f32>();
+
+#[inline(always)]
+fn has_avx512_dq_vl() -> bool {
+    #[cfg(all(
+        target_feature = "avx512f",
+        target_feature = "avx512dq",
+        target_feature = "avx512vl"
+    ))]
+    {
+        true
+    }
+    #[cfg(all(
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl"
+        )),
+        feature = "std"
+    ))]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512dq")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+    }
+    #[cfg(all(
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl"
+        )),
+        not(feature = "std")
+    ))]
+    {
+        false
+    }
+}
+
+#[inline(always)]
+fn has_avx512_bw_vl() -> bool {
+    #[cfg(all(target_feature = "avx512bw", target_feature = "avx512vl"))]
+    {
+        true
+    }
+    #[cfg(all(
+        not(all(target_feature = "avx512bw", target_feature = "avx512vl")),
+        feature = "std"
+    ))]
+    {
+        std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+    }
+    #[cfg(all(
+        not(all(target_feature = "avx512bw", target_feature = "avx512vl")),
+        not(feature = "std")
+    ))]
+    {
+        false
+    }
+}
 
 #[inline(always)]
 fn has_avx512f() -> bool {
@@ -130,7 +203,607 @@ fn scalar_max_f32(a: f32, b: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Elementwise add / sub / axpy / abs / clamp
+// AVX-512DQ 1-instruction FP classification (`all_finite` / NaN / signed-zero)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
+    if values.is_empty() {
+        return true;
+    }
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        !unsafe { has_fpclass_f64_avx512dq::<FPCLASS_NON_FINITE>(values) }
+    } else if has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F support.
+        unsafe { all_finite_f64_avx512f(values) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { all_finite_f64_avx2(values) }
+    } else {
+        broomstick_simd::all_finite(values)
+    }
+}
+
+pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
+    if values.is_empty() {
+        return true;
+    }
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        !unsafe { has_fpclass_f32_avx512dq::<FPCLASS_NON_FINITE>(values) }
+    } else if has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F support.
+        unsafe { all_finite_f32_avx512f(values) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { all_finite_f32_avx2(values) }
+    } else {
+        broomstick_simd::all_finite(values)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn has_fpclass_f64_avx512dq<const CLASS: i32>(values: &[f64]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 `f64` elements are readable.
+        let m = unsafe {
+            let m0 = _mm512_fpclass_pd_mask(_mm512_loadu_pd(ptr.add(i)), CLASS);
+            let m1 = _mm512_fpclass_pd_mask(_mm512_loadu_pd(ptr.add(i + 8)), CLASS);
+            let m2 = _mm512_fpclass_pd_mask(_mm512_loadu_pd(ptr.add(i + 16)), CLASS);
+            let m3 = _mm512_fpclass_pd_mask(_mm512_loadu_pd(ptr.add(i + 24)), CLASS);
+            m0 | m1 | m2 | m3
+        };
+        if m != 0 {
+            return true;
+        }
+        i += 32;
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 `f64` elements are readable.
+        let m = unsafe { _mm512_fpclass_pd_mask(_mm512_loadu_pd(ptr.add(i)), CLASS) };
+        if m != 0 {
+            return true;
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load reads only `i..n`; masked `fpclass` ignores inactive lanes.
+        let v = unsafe { _mm512_maskz_loadu_pd(k, ptr.add(i)) };
+        if _mm512_mask_fpclass_pd_mask(k, v, CLASS) != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn has_fpclass_f32_avx512dq<const CLASS: i32>(values: &[f32]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let mut i = 0usize;
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 `f32` elements are readable.
+        let m = unsafe {
+            let m0 = _mm512_fpclass_ps_mask(_mm512_loadu_ps(ptr.add(i)), CLASS);
+            let m1 = _mm512_fpclass_ps_mask(_mm512_loadu_ps(ptr.add(i + 16)), CLASS);
+            let m2 = _mm512_fpclass_ps_mask(_mm512_loadu_ps(ptr.add(i + 32)), CLASS);
+            let m3 = _mm512_fpclass_ps_mask(_mm512_loadu_ps(ptr.add(i + 48)), CLASS);
+            m0 | m1 | m2 | m3
+        };
+        if m != 0 {
+            return true;
+        }
+        i += 64;
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 `f32` elements are readable.
+        let m = unsafe { _mm512_fpclass_ps_mask(_mm512_loadu_ps(ptr.add(i)), CLASS) };
+        if m != 0 {
+            return true;
+        }
+        i += 16;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load reads only `i..n`; masked `fpclass` ignores inactive lanes.
+        let v = unsafe { _mm512_maskz_loadu_ps(k, ptr.add(i)) };
+        if _mm512_mask_fpclass_ps_mask(k, v, CLASS) != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn all_finite_f64_avx512f(values: &[f64]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let exp_mask = _mm512_set1_epi64(0x7FF0_0000_0000_0000_u64 as i64);
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 `f64` elements are readable.
+        let m = unsafe {
+            let v0 = _mm512_castpd_si512(_mm512_loadu_pd(ptr.add(i)));
+            let v1 = _mm512_castpd_si512(_mm512_loadu_pd(ptr.add(i + 8)));
+            let v2 = _mm512_castpd_si512(_mm512_loadu_pd(ptr.add(i + 16)));
+            let v3 = _mm512_castpd_si512(_mm512_loadu_pd(ptr.add(i + 24)));
+            _mm512_cmpeq_epi64_mask(_mm512_and_si512(v0, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi64_mask(_mm512_and_si512(v1, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi64_mask(_mm512_and_si512(v2, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi64_mask(_mm512_and_si512(v3, exp_mask), exp_mask)
+        };
+        if m != 0 {
+            return false;
+        }
+        i += 32;
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 `f64` elements are readable.
+        let v = unsafe { _mm512_castpd_si512(_mm512_loadu_pd(ptr.add(i))) };
+        if _mm512_cmpeq_epi64_mask(_mm512_and_si512(v, exp_mask), exp_mask) != 0 {
+            return false;
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load reads only `i..n`; inactive lanes are `0.0` (exponent 0 != exp_mask).
+        let v = unsafe { _mm512_castpd_si512(_mm512_maskz_loadu_pd(k, ptr.add(i))) };
+        if _mm512_cmpeq_epi64_mask(_mm512_and_si512(v, exp_mask), exp_mask) != 0 {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn all_finite_f32_avx512f(values: &[f32]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let exp_mask = _mm512_set1_epi32(0x7F80_0000_u32 as i32);
+    let mut i = 0usize;
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 `f32` elements are readable.
+        let m = unsafe {
+            let v0 = _mm512_castps_si512(_mm512_loadu_ps(ptr.add(i)));
+            let v1 = _mm512_castps_si512(_mm512_loadu_ps(ptr.add(i + 16)));
+            let v2 = _mm512_castps_si512(_mm512_loadu_ps(ptr.add(i + 32)));
+            let v3 = _mm512_castps_si512(_mm512_loadu_ps(ptr.add(i + 48)));
+            _mm512_cmpeq_epi32_mask(_mm512_and_si512(v0, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi32_mask(_mm512_and_si512(v1, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi32_mask(_mm512_and_si512(v2, exp_mask), exp_mask)
+                | _mm512_cmpeq_epi32_mask(_mm512_and_si512(v3, exp_mask), exp_mask)
+        };
+        if m != 0 {
+            return false;
+        }
+        i += 64;
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 `f32` elements are readable.
+        let v = unsafe { _mm512_castps_si512(_mm512_loadu_ps(ptr.add(i))) };
+        if _mm512_cmpeq_epi32_mask(_mm512_and_si512(v, exp_mask), exp_mask) != 0 {
+            return false;
+        }
+        i += 16;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load reads only `i..n`; inactive lanes are `0.0` (exponent 0 != exp_mask).
+        let v = unsafe { _mm512_castps_si512(_mm512_maskz_loadu_ps(k, ptr.add(i))) };
+        if _mm512_cmpeq_epi32_mask(_mm512_and_si512(v, exp_mask), exp_mask) != 0 {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn all_finite_f64_avx2(values: &[f64]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let exp_mask = _mm256_set1_epi64x(0x7FF0_0000_0000_0000_u64 as i64);
+    let mut i = 0usize;
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 `f64` elements are readable.
+        let hit = unsafe {
+            let c0 = _mm256_cmpeq_epi64(
+                _mm256_and_si256(_mm256_castpd_si256(_mm256_loadu_pd(ptr.add(i))), exp_mask),
+                exp_mask,
+            );
+            let c1 = _mm256_cmpeq_epi64(
+                _mm256_and_si256(
+                    _mm256_castpd_si256(_mm256_loadu_pd(ptr.add(i + 4))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            let c2 = _mm256_cmpeq_epi64(
+                _mm256_and_si256(
+                    _mm256_castpd_si256(_mm256_loadu_pd(ptr.add(i + 8))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            let c3 = _mm256_cmpeq_epi64(
+                _mm256_and_si256(
+                    _mm256_castpd_si256(_mm256_loadu_pd(ptr.add(i + 12))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_or_si256(
+                _mm256_or_si256(c0, c1),
+                _mm256_or_si256(c2, c3),
+            )))
+        };
+        if hit != 0 {
+            return false;
+        }
+        i += 16;
+    }
+
+    while i + 4 <= n {
+        // SAFETY: `i + 4 <= n` guarantees 4 `f64` elements are readable.
+        let c = unsafe {
+            _mm256_cmpeq_epi64(
+                _mm256_and_si256(_mm256_castpd_si256(_mm256_loadu_pd(ptr.add(i))), exp_mask),
+                exp_mask,
+            )
+        };
+        if _mm256_movemask_pd(_mm256_castsi256_pd(c)) != 0 {
+            return false;
+        }
+        i += 4;
+    }
+
+    while i < n {
+        if !values[i].is_finite() {
+            return false;
+        }
+        i += 1;
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn all_finite_f32_avx2(values: &[f32]) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let exp_mask = _mm256_set1_epi32(0x7F80_0000_u32 as i32);
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 `f32` elements are readable.
+        let hit = unsafe {
+            let c0 = _mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(ptr.add(i))), exp_mask),
+                exp_mask,
+            );
+            let c1 = _mm256_cmpeq_epi32(
+                _mm256_and_si256(
+                    _mm256_castps_si256(_mm256_loadu_ps(ptr.add(i + 8))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            let c2 = _mm256_cmpeq_epi32(
+                _mm256_and_si256(
+                    _mm256_castps_si256(_mm256_loadu_ps(ptr.add(i + 16))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            let c3 = _mm256_cmpeq_epi32(
+                _mm256_and_si256(
+                    _mm256_castps_si256(_mm256_loadu_ps(ptr.add(i + 24))),
+                    exp_mask,
+                ),
+                exp_mask,
+            );
+            _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(
+                _mm256_or_si256(c0, c1),
+                _mm256_or_si256(c2, c3),
+            )))
+        };
+        if hit != 0 {
+            return false;
+        }
+        i += 32;
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 `f32` elements are readable.
+        let c = unsafe {
+            _mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(ptr.add(i))), exp_mask),
+                exp_mask,
+            )
+        };
+        if _mm256_movemask_ps(_mm256_castsi256_ps(c)) != 0 {
+            return false;
+        }
+        i += 8;
+    }
+
+    while i < n {
+        if !values[i].is_finite() {
+            return false;
+        }
+        i += 1;
+    }
+
+    true
+}
+
+/// SIMD strictly-increasing + finite-span axis validation for `WaveformPyramid` (`f64`).
+pub(crate) fn is_strictly_increasing_finite_f64(axis: &[f64]) -> bool {
+    let n = axis.len();
+    if n < 2 {
+        return false;
+    }
+    let first = axis[0];
+    let last = axis[n - 1];
+    if !first.is_finite() || !last.is_finite() || !(last - first).is_finite() {
+        return false;
+    }
+    if has_avx512_dq_vl() || has_avx512f() {
+        // SAFETY: AVX-512F verified; `n >= 2` and finite endpoints checked above.
+        unsafe { is_strictly_increasing_f64_avx512(axis) }
+    } else if has_avx2() {
+        // SAFETY: AVX2 verified; `n >= 2`.
+        unsafe { is_strictly_increasing_f64_avx2(axis) }
+    } else {
+        axis.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+/// SIMD strictly-increasing + finite-span axis validation for `WaveformPyramid` (`f32`).
+pub(crate) fn is_strictly_increasing_finite_f32(axis: &[f32]) -> bool {
+    let n = axis.len();
+    if n < 2 {
+        return false;
+    }
+    let first = f64::from(axis[0]);
+    let last = f64::from(axis[n - 1]);
+    if !first.is_finite() || !last.is_finite() || !(last - first).is_finite() {
+        return false;
+    }
+    if has_avx512_dq_vl() || has_avx512f() {
+        // SAFETY: AVX-512F verified; `n >= 2`.
+        unsafe { is_strictly_increasing_f32_avx512(axis) }
+    } else if has_avx2() {
+        // SAFETY: AVX2 verified; `n >= 2`.
+        unsafe { is_strictly_increasing_f32_avx2(axis) }
+    } else {
+        axis.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn is_strictly_increasing_f64_avx512(axis: &[f64]) -> bool {
+    let pairs = axis.len() - 1;
+    let ptr = axis.as_ptr();
+    let mut i = 0usize;
+
+    while i + 32 <= pairs {
+        // SAFETY: `i + 32 <= axis.len() - 1` guarantees `ptr[i..i+33]` is readable.
+        let ok = unsafe {
+            let m0 = _mm512_cmp_pd_mask(
+                _mm512_loadu_pd(ptr.add(i)),
+                _mm512_loadu_pd(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            );
+            let m1 = _mm512_cmp_pd_mask(
+                _mm512_loadu_pd(ptr.add(i + 8)),
+                _mm512_loadu_pd(ptr.add(i + 9)),
+                _CMP_LT_OQ,
+            );
+            let m2 = _mm512_cmp_pd_mask(
+                _mm512_loadu_pd(ptr.add(i + 16)),
+                _mm512_loadu_pd(ptr.add(i + 17)),
+                _CMP_LT_OQ,
+            );
+            let m3 = _mm512_cmp_pd_mask(
+                _mm512_loadu_pd(ptr.add(i + 24)),
+                _mm512_loadu_pd(ptr.add(i + 25)),
+                _CMP_LT_OQ,
+            );
+            m0 & m1 & m2 & m3
+        };
+        if ok != 0xFF {
+            return false;
+        }
+        i += 32;
+    }
+
+    while i + 8 <= pairs {
+        // SAFETY: `i + 8 <= axis.len() - 1` guarantees `ptr[i..i+9]` is readable.
+        let m = unsafe {
+            _mm512_cmp_pd_mask(
+                _mm512_loadu_pd(ptr.add(i)),
+                _mm512_loadu_pd(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            )
+        };
+        if m != 0xFF {
+            return false;
+        }
+        i += 8;
+    }
+
+    let rem = pairs - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: masked loads read only `i..pairs` and `i+1..=pairs` (both in-bounds).
+        let (v0, v1) = unsafe {
+            (
+                _mm512_maskz_loadu_pd(k, ptr.add(i)),
+                _mm512_maskz_loadu_pd(k, ptr.add(i + 1)),
+            )
+        };
+        if _mm512_mask_cmp_pd_mask(k, v0, v1, _CMP_LT_OQ) != k {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn is_strictly_increasing_f32_avx512(axis: &[f32]) -> bool {
+    let pairs = axis.len() - 1;
+    let ptr = axis.as_ptr();
+    let mut i = 0usize;
+
+    while i + 64 <= pairs {
+        // SAFETY: `i + 64 <= axis.len() - 1` guarantees `ptr[i..i+65]` is readable.
+        let ok = unsafe {
+            let m0 = _mm512_cmp_ps_mask(
+                _mm512_loadu_ps(ptr.add(i)),
+                _mm512_loadu_ps(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            );
+            let m1 = _mm512_cmp_ps_mask(
+                _mm512_loadu_ps(ptr.add(i + 16)),
+                _mm512_loadu_ps(ptr.add(i + 17)),
+                _CMP_LT_OQ,
+            );
+            let m2 = _mm512_cmp_ps_mask(
+                _mm512_loadu_ps(ptr.add(i + 32)),
+                _mm512_loadu_ps(ptr.add(i + 33)),
+                _CMP_LT_OQ,
+            );
+            let m3 = _mm512_cmp_ps_mask(
+                _mm512_loadu_ps(ptr.add(i + 48)),
+                _mm512_loadu_ps(ptr.add(i + 49)),
+                _CMP_LT_OQ,
+            );
+            m0 & m1 & m2 & m3
+        };
+        if ok != 0xFFFF {
+            return false;
+        }
+        i += 64;
+    }
+
+    while i + 16 <= pairs {
+        // SAFETY: `i + 16 <= axis.len() - 1` guarantees `ptr[i..i+17]` is readable.
+        let m = unsafe {
+            _mm512_cmp_ps_mask(
+                _mm512_loadu_ps(ptr.add(i)),
+                _mm512_loadu_ps(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            )
+        };
+        if m != 0xFFFF {
+            return false;
+        }
+        i += 16;
+    }
+
+    let rem = pairs - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: masked loads read only `i..pairs` and `i+1..=pairs` (both in-bounds).
+        let (v0, v1) = unsafe {
+            (
+                _mm512_maskz_loadu_ps(k, ptr.add(i)),
+                _mm512_maskz_loadu_ps(k, ptr.add(i + 1)),
+            )
+        };
+        if _mm512_mask_cmp_ps_mask(k, v0, v1, _CMP_LT_OQ) != k {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn is_strictly_increasing_f64_avx2(axis: &[f64]) -> bool {
+    let pairs = axis.len() - 1;
+    let ptr = axis.as_ptr();
+    let mut i = 0usize;
+    while i + 4 <= pairs {
+        // SAFETY: `i + 4 <= axis.len() - 1` guarantees `ptr[i..i+5]` is readable.
+        let m = unsafe {
+            _mm256_movemask_pd(_mm256_cmp_pd(
+                _mm256_loadu_pd(ptr.add(i)),
+                _mm256_loadu_pd(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            ))
+        };
+        if m != 0xF {
+            return false;
+        }
+        i += 4;
+    }
+    while i < pairs {
+        if axis[i].partial_cmp(&axis[i + 1]) != Some(core::cmp::Ordering::Less) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn is_strictly_increasing_f32_avx2(axis: &[f32]) -> bool {
+    let pairs = axis.len() - 1;
+    let ptr = axis.as_ptr();
+    let mut i = 0usize;
+    while i + 8 <= pairs {
+        // SAFETY: `i + 8 <= axis.len() - 1` guarantees `ptr[i..i+9]` is readable.
+        let m = unsafe {
+            _mm256_movemask_ps(_mm256_cmp_ps(
+                _mm256_loadu_ps(ptr.add(i)),
+                _mm256_loadu_ps(ptr.add(i + 1)),
+                _CMP_LT_OQ,
+            ))
+        };
+        if m != 0xFF {
+            return false;
+        }
+        i += 8;
+    }
+    while i < pairs {
+        if axis[i].partial_cmp(&axis[i + 1]) != Some(core::cmp::Ordering::Less) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Elementwise add / sub / axpy / abs / clamp (with k-masked tails & NT stores)
 // ---------------------------------------------------------------------------
 
 pub(crate) fn add_f64(a: &[f64], b: &[f64], out: &mut [f64]) {
@@ -343,38 +1016,91 @@ unsafe fn add_f64_avx512(a: &[f64], b: &[f64], out: &mut [f64]) {
     let po = out.as_mut_ptr();
     let mut i = 0usize;
 
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` guarantees all 4 unrolled 8-lane loads and stores are in-bounds.
-        unsafe {
-            let a0 = _mm512_loadu_pd(pa.add(i));
-            let b0 = _mm512_loadu_pd(pb.add(i));
-            let a1 = _mm512_loadu_pd(pa.add(i + 8));
-            let b1 = _mm512_loadu_pd(pb.add(i + 8));
-            let a2 = _mm512_loadu_pd(pa.add(i + 16));
-            let b2 = _mm512_loadu_pd(pb.add(i + 16));
-            let a3 = _mm512_loadu_pd(pa.add(i + 24));
-            let b3 = _mm512_loadu_pd(pb.add(i + 24));
-            _mm512_storeu_pd(po.add(i), _mm512_add_pd(a0, b0));
-            _mm512_storeu_pd(po.add(i + 8), _mm512_add_pd(a1, b1));
-            _mm512_storeu_pd(po.add(i + 16), _mm512_add_pd(a2, b2));
-            _mm512_storeu_pd(po.add(i + 24), _mm512_add_pd(a3, b3));
+    if n > NT_F64_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 3;
+            let k = ((1u16 << head) - 1) as __mmask8;
+            // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let va = _mm512_maskz_loadu_pd(k, pa);
+                let vb = _mm512_maskz_loadu_pd(k, pb);
+                _mm512_mask_storeu_pd(po, k, _mm512_add_pd(va, vb));
+            }
+            i = head;
         }
-        i += 32;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 32 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 32 <= n`.
+            unsafe {
+                let a0 = _mm512_loadu_pd(pa.add(i));
+                let b0 = _mm512_loadu_pd(pb.add(i));
+                let a1 = _mm512_loadu_pd(pa.add(i + 8));
+                let b1 = _mm512_loadu_pd(pb.add(i + 8));
+                let a2 = _mm512_loadu_pd(pa.add(i + 16));
+                let b2 = _mm512_loadu_pd(pb.add(i + 16));
+                let a3 = _mm512_loadu_pd(pa.add(i + 24));
+                let b3 = _mm512_loadu_pd(pb.add(i + 24));
+                _mm512_stream_pd(po.add(i), _mm512_add_pd(a0, b0));
+                _mm512_stream_pd(po.add(i + 8), _mm512_add_pd(a1, b1));
+                _mm512_stream_pd(po.add(i + 16), _mm512_add_pd(a2, b2));
+                _mm512_stream_pd(po.add(i + 24), _mm512_add_pd(a3, b3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 8 <= n`.
+            unsafe {
+                let va = _mm512_loadu_pd(pa.add(i));
+                let vb = _mm512_loadu_pd(pb.add(i));
+                _mm512_stream_pd(po.add(i), _mm512_add_pd(va, vb));
+            }
+            i += 8;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees all 4 unrolled 8-lane loads and stores are in-bounds.
+            unsafe {
+                let a0 = _mm512_loadu_pd(pa.add(i));
+                let b0 = _mm512_loadu_pd(pb.add(i));
+                let a1 = _mm512_loadu_pd(pa.add(i + 8));
+                let b1 = _mm512_loadu_pd(pb.add(i + 8));
+                let a2 = _mm512_loadu_pd(pa.add(i + 16));
+                let b2 = _mm512_loadu_pd(pb.add(i + 16));
+                let a3 = _mm512_loadu_pd(pa.add(i + 24));
+                let b3 = _mm512_loadu_pd(pb.add(i + 24));
+                _mm512_storeu_pd(po.add(i), _mm512_add_pd(a0, b0));
+                _mm512_storeu_pd(po.add(i + 8), _mm512_add_pd(a1, b1));
+                _mm512_storeu_pd(po.add(i + 16), _mm512_add_pd(a2, b2));
+                _mm512_storeu_pd(po.add(i + 24), _mm512_add_pd(a3, b3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n` guarantees 8-lane load and store are in-bounds.
+            unsafe {
+                let va = _mm512_loadu_pd(pa.add(i));
+                let vb = _mm512_loadu_pd(pb.add(i));
+                _mm512_storeu_pd(po.add(i), _mm512_add_pd(va, vb));
+            }
+            i += 8;
+        }
     }
 
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n` guarantees 8-lane load and store are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked loads and store touch only `i..n`.
         unsafe {
-            let va = _mm512_loadu_pd(pa.add(i));
-            let vb = _mm512_loadu_pd(pb.add(i));
-            _mm512_storeu_pd(po.add(i), _mm512_add_pd(va, vb));
+            let va = _mm512_maskz_loadu_pd(k, pa.add(i));
+            let vb = _mm512_maskz_loadu_pd(k, pb.add(i));
+            _mm512_mask_storeu_pd(po.add(i), k, _mm512_add_pd(va, vb));
         }
-        i += 8;
-    }
-
-    while i < n {
-        out[i] = a[i] + b[i];
-        i += 1;
     }
 }
 
@@ -386,38 +1112,91 @@ unsafe fn add_f32_avx512(a: &[f32], b: &[f32], out: &mut [f32]) {
     let po = out.as_mut_ptr();
     let mut i = 0usize;
 
-    while i + 64 <= n {
-        // SAFETY: `i + 64 <= n` guarantees all 4 unrolled 16-lane loads and stores are in-bounds.
-        unsafe {
-            let a0 = _mm512_loadu_ps(pa.add(i));
-            let b0 = _mm512_loadu_ps(pb.add(i));
-            let a1 = _mm512_loadu_ps(pa.add(i + 16));
-            let b1 = _mm512_loadu_ps(pb.add(i + 16));
-            let a2 = _mm512_loadu_ps(pa.add(i + 32));
-            let b2 = _mm512_loadu_ps(pb.add(i + 32));
-            let a3 = _mm512_loadu_ps(pa.add(i + 48));
-            let b3 = _mm512_loadu_ps(pb.add(i + 48));
-            _mm512_storeu_ps(po.add(i), _mm512_add_ps(a0, b0));
-            _mm512_storeu_ps(po.add(i + 16), _mm512_add_ps(a1, b1));
-            _mm512_storeu_ps(po.add(i + 32), _mm512_add_ps(a2, b2));
-            _mm512_storeu_ps(po.add(i + 48), _mm512_add_ps(a3, b3));
+    if n > NT_F32_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 2;
+            let k = ((1u32 << head) - 1) as __mmask16;
+            // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let va = _mm512_maskz_loadu_ps(k, pa);
+                let vb = _mm512_maskz_loadu_ps(k, pb);
+                _mm512_mask_storeu_ps(po, k, _mm512_add_ps(va, vb));
+            }
+            i = head;
         }
-        i += 64;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 64 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 64 <= n`.
+            unsafe {
+                let a0 = _mm512_loadu_ps(pa.add(i));
+                let b0 = _mm512_loadu_ps(pb.add(i));
+                let a1 = _mm512_loadu_ps(pa.add(i + 16));
+                let b1 = _mm512_loadu_ps(pb.add(i + 16));
+                let a2 = _mm512_loadu_ps(pa.add(i + 32));
+                let b2 = _mm512_loadu_ps(pb.add(i + 32));
+                let a3 = _mm512_loadu_ps(pa.add(i + 48));
+                let b3 = _mm512_loadu_ps(pb.add(i + 48));
+                _mm512_stream_ps(po.add(i), _mm512_add_ps(a0, b0));
+                _mm512_stream_ps(po.add(i + 16), _mm512_add_ps(a1, b1));
+                _mm512_stream_ps(po.add(i + 32), _mm512_add_ps(a2, b2));
+                _mm512_stream_ps(po.add(i + 48), _mm512_add_ps(a3, b3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 16 <= n`.
+            unsafe {
+                let va = _mm512_loadu_ps(pa.add(i));
+                let vb = _mm512_loadu_ps(pb.add(i));
+                _mm512_stream_ps(po.add(i), _mm512_add_ps(va, vb));
+            }
+            i += 16;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees all 4 unrolled 16-lane loads and stores are in-bounds.
+            unsafe {
+                let a0 = _mm512_loadu_ps(pa.add(i));
+                let b0 = _mm512_loadu_ps(pb.add(i));
+                let a1 = _mm512_loadu_ps(pa.add(i + 16));
+                let b1 = _mm512_loadu_ps(pb.add(i + 16));
+                let a2 = _mm512_loadu_ps(pa.add(i + 32));
+                let b2 = _mm512_loadu_ps(pb.add(i + 32));
+                let a3 = _mm512_loadu_ps(pa.add(i + 48));
+                let b3 = _mm512_loadu_ps(pb.add(i + 48));
+                _mm512_storeu_ps(po.add(i), _mm512_add_ps(a0, b0));
+                _mm512_storeu_ps(po.add(i + 16), _mm512_add_ps(a1, b1));
+                _mm512_storeu_ps(po.add(i + 32), _mm512_add_ps(a2, b2));
+                _mm512_storeu_ps(po.add(i + 48), _mm512_add_ps(a3, b3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n` guarantees 16-lane load and store are in-bounds.
+            unsafe {
+                let va = _mm512_loadu_ps(pa.add(i));
+                let vb = _mm512_loadu_ps(pb.add(i));
+                _mm512_storeu_ps(po.add(i), _mm512_add_ps(va, vb));
+            }
+            i += 16;
+        }
     }
 
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` guarantees 16-lane load and store are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked loads and store touch only `i..n`.
         unsafe {
-            let va = _mm512_loadu_ps(pa.add(i));
-            let vb = _mm512_loadu_ps(pb.add(i));
-            _mm512_storeu_ps(po.add(i), _mm512_add_ps(va, vb));
+            let va = _mm512_maskz_loadu_ps(k, pa.add(i));
+            let vb = _mm512_maskz_loadu_ps(k, pb.add(i));
+            _mm512_mask_storeu_ps(po.add(i), k, _mm512_add_ps(va, vb));
         }
-        i += 16;
-    }
-
-    while i < n {
-        out[i] = a[i] + b[i];
-        i += 1;
     }
 }
 
@@ -429,38 +1208,91 @@ unsafe fn sub_f64_avx512(a: &[f64], b: &[f64], out: &mut [f64]) {
     let po = out.as_mut_ptr();
     let mut i = 0usize;
 
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` guarantees all 4 unrolled 8-lane loads and stores are in-bounds.
-        unsafe {
-            let a0 = _mm512_loadu_pd(pa.add(i));
-            let b0 = _mm512_loadu_pd(pb.add(i));
-            let a1 = _mm512_loadu_pd(pa.add(i + 8));
-            let b1 = _mm512_loadu_pd(pb.add(i + 8));
-            let a2 = _mm512_loadu_pd(pa.add(i + 16));
-            let b2 = _mm512_loadu_pd(pb.add(i + 16));
-            let a3 = _mm512_loadu_pd(pa.add(i + 24));
-            let b3 = _mm512_loadu_pd(pb.add(i + 24));
-            _mm512_storeu_pd(po.add(i), _mm512_sub_pd(a0, b0));
-            _mm512_storeu_pd(po.add(i + 8), _mm512_sub_pd(a1, b1));
-            _mm512_storeu_pd(po.add(i + 16), _mm512_sub_pd(a2, b2));
-            _mm512_storeu_pd(po.add(i + 24), _mm512_sub_pd(a3, b3));
+    if n > NT_F64_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 3;
+            let k = ((1u16 << head) - 1) as __mmask8;
+            // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let va = _mm512_maskz_loadu_pd(k, pa);
+                let vb = _mm512_maskz_loadu_pd(k, pb);
+                _mm512_mask_storeu_pd(po, k, _mm512_sub_pd(va, vb));
+            }
+            i = head;
         }
-        i += 32;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 32 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 32 <= n`.
+            unsafe {
+                let a0 = _mm512_loadu_pd(pa.add(i));
+                let b0 = _mm512_loadu_pd(pb.add(i));
+                let a1 = _mm512_loadu_pd(pa.add(i + 8));
+                let b1 = _mm512_loadu_pd(pb.add(i + 8));
+                let a2 = _mm512_loadu_pd(pa.add(i + 16));
+                let b2 = _mm512_loadu_pd(pb.add(i + 16));
+                let a3 = _mm512_loadu_pd(pa.add(i + 24));
+                let b3 = _mm512_loadu_pd(pb.add(i + 24));
+                _mm512_stream_pd(po.add(i), _mm512_sub_pd(a0, b0));
+                _mm512_stream_pd(po.add(i + 8), _mm512_sub_pd(a1, b1));
+                _mm512_stream_pd(po.add(i + 16), _mm512_sub_pd(a2, b2));
+                _mm512_stream_pd(po.add(i + 24), _mm512_sub_pd(a3, b3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 8 <= n`.
+            unsafe {
+                let va = _mm512_loadu_pd(pa.add(i));
+                let vb = _mm512_loadu_pd(pb.add(i));
+                _mm512_stream_pd(po.add(i), _mm512_sub_pd(va, vb));
+            }
+            i += 8;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees all 4 unrolled 8-lane loads and stores are in-bounds.
+            unsafe {
+                let a0 = _mm512_loadu_pd(pa.add(i));
+                let b0 = _mm512_loadu_pd(pb.add(i));
+                let a1 = _mm512_loadu_pd(pa.add(i + 8));
+                let b1 = _mm512_loadu_pd(pb.add(i + 8));
+                let a2 = _mm512_loadu_pd(pa.add(i + 16));
+                let b2 = _mm512_loadu_pd(pb.add(i + 16));
+                let a3 = _mm512_loadu_pd(pa.add(i + 24));
+                let b3 = _mm512_loadu_pd(pb.add(i + 24));
+                _mm512_storeu_pd(po.add(i), _mm512_sub_pd(a0, b0));
+                _mm512_storeu_pd(po.add(i + 8), _mm512_sub_pd(a1, b1));
+                _mm512_storeu_pd(po.add(i + 16), _mm512_sub_pd(a2, b2));
+                _mm512_storeu_pd(po.add(i + 24), _mm512_sub_pd(a3, b3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n` guarantees 8-lane load and store are in-bounds.
+            unsafe {
+                let va = _mm512_loadu_pd(pa.add(i));
+                let vb = _mm512_loadu_pd(pb.add(i));
+                _mm512_storeu_pd(po.add(i), _mm512_sub_pd(va, vb));
+            }
+            i += 8;
+        }
     }
 
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n` guarantees 8-lane load and store are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked loads and store touch only `i..n`.
         unsafe {
-            let va = _mm512_loadu_pd(pa.add(i));
-            let vb = _mm512_loadu_pd(pb.add(i));
-            _mm512_storeu_pd(po.add(i), _mm512_sub_pd(va, vb));
+            let va = _mm512_maskz_loadu_pd(k, pa.add(i));
+            let vb = _mm512_maskz_loadu_pd(k, pb.add(i));
+            _mm512_mask_storeu_pd(po.add(i), k, _mm512_sub_pd(va, vb));
         }
-        i += 8;
-    }
-
-    while i < n {
-        out[i] = a[i] - b[i];
-        i += 1;
     }
 }
 
@@ -472,38 +1304,91 @@ unsafe fn sub_f32_avx512(a: &[f32], b: &[f32], out: &mut [f32]) {
     let po = out.as_mut_ptr();
     let mut i = 0usize;
 
-    while i + 64 <= n {
-        // SAFETY: `i + 64 <= n` guarantees all 4 unrolled 16-lane loads and stores are in-bounds.
-        unsafe {
-            let a0 = _mm512_loadu_ps(pa.add(i));
-            let b0 = _mm512_loadu_ps(pb.add(i));
-            let a1 = _mm512_loadu_ps(pa.add(i + 16));
-            let b1 = _mm512_loadu_ps(pb.add(i + 16));
-            let a2 = _mm512_loadu_ps(pa.add(i + 32));
-            let b2 = _mm512_loadu_ps(pb.add(i + 32));
-            let a3 = _mm512_loadu_ps(pa.add(i + 48));
-            let b3 = _mm512_loadu_ps(pb.add(i + 48));
-            _mm512_storeu_ps(po.add(i), _mm512_sub_ps(a0, b0));
-            _mm512_storeu_ps(po.add(i + 16), _mm512_sub_ps(a1, b1));
-            _mm512_storeu_ps(po.add(i + 32), _mm512_sub_ps(a2, b2));
-            _mm512_storeu_ps(po.add(i + 48), _mm512_sub_ps(a3, b3));
+    if n > NT_F32_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 2;
+            let k = ((1u32 << head) - 1) as __mmask16;
+            // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let va = _mm512_maskz_loadu_ps(k, pa);
+                let vb = _mm512_maskz_loadu_ps(k, pb);
+                _mm512_mask_storeu_ps(po, k, _mm512_sub_ps(va, vb));
+            }
+            i = head;
         }
-        i += 64;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 64 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 64 <= n`.
+            unsafe {
+                let a0 = _mm512_loadu_ps(pa.add(i));
+                let b0 = _mm512_loadu_ps(pb.add(i));
+                let a1 = _mm512_loadu_ps(pa.add(i + 16));
+                let b1 = _mm512_loadu_ps(pb.add(i + 16));
+                let a2 = _mm512_loadu_ps(pa.add(i + 32));
+                let b2 = _mm512_loadu_ps(pb.add(i + 32));
+                let a3 = _mm512_loadu_ps(pa.add(i + 48));
+                let b3 = _mm512_loadu_ps(pb.add(i + 48));
+                _mm512_stream_ps(po.add(i), _mm512_sub_ps(a0, b0));
+                _mm512_stream_ps(po.add(i + 16), _mm512_sub_ps(a1, b1));
+                _mm512_stream_ps(po.add(i + 32), _mm512_sub_ps(a2, b2));
+                _mm512_stream_ps(po.add(i + 48), _mm512_sub_ps(a3, b3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 16 <= n`.
+            unsafe {
+                let va = _mm512_loadu_ps(pa.add(i));
+                let vb = _mm512_loadu_ps(pb.add(i));
+                _mm512_stream_ps(po.add(i), _mm512_sub_ps(va, vb));
+            }
+            i += 16;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees all 4 unrolled 16-lane loads and stores are in-bounds.
+            unsafe {
+                let a0 = _mm512_loadu_ps(pa.add(i));
+                let b0 = _mm512_loadu_ps(pb.add(i));
+                let a1 = _mm512_loadu_ps(pa.add(i + 16));
+                let b1 = _mm512_loadu_ps(pb.add(i + 16));
+                let a2 = _mm512_loadu_ps(pa.add(i + 32));
+                let b2 = _mm512_loadu_ps(pb.add(i + 32));
+                let a3 = _mm512_loadu_ps(pa.add(i + 48));
+                let b3 = _mm512_loadu_ps(pb.add(i + 48));
+                _mm512_storeu_ps(po.add(i), _mm512_sub_ps(a0, b0));
+                _mm512_storeu_ps(po.add(i + 16), _mm512_sub_ps(a1, b1));
+                _mm512_storeu_ps(po.add(i + 32), _mm512_sub_ps(a2, b2));
+                _mm512_storeu_ps(po.add(i + 48), _mm512_sub_ps(a3, b3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n` guarantees 16-lane load and store are in-bounds.
+            unsafe {
+                let va = _mm512_loadu_ps(pa.add(i));
+                let vb = _mm512_loadu_ps(pb.add(i));
+                _mm512_storeu_ps(po.add(i), _mm512_sub_ps(va, vb));
+            }
+            i += 16;
+        }
     }
 
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` guarantees 16-lane load and store are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked loads and store touch only `i..n`.
         unsafe {
-            let va = _mm512_loadu_ps(pa.add(i));
-            let vb = _mm512_loadu_ps(pb.add(i));
-            _mm512_storeu_ps(po.add(i), _mm512_sub_ps(va, vb));
+            let va = _mm512_maskz_loadu_ps(k, pa.add(i));
+            let vb = _mm512_maskz_loadu_ps(k, pb.add(i));
+            _mm512_mask_storeu_ps(po.add(i), k, _mm512_sub_ps(va, vb));
         }
-        i += 16;
-    }
-
-    while i < n {
-        out[i] = a[i] - b[i];
-        i += 1;
     }
 }
 
@@ -544,9 +1429,15 @@ unsafe fn axpy_inplace_f64_avx512(alpha: f64, x: &[f64], y: &mut [f64]) {
         i += 8;
     }
 
-    while i < n {
-        y[i] += alpha * x[i];
-        i += 1;
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked loads and store touch only `i..n`.
+        unsafe {
+            let vx = _mm512_maskz_loadu_pd(k, px.add(i));
+            let vy = _mm512_maskz_loadu_pd(k, py.add(i));
+            _mm512_mask_storeu_pd(py.add(i), k, _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+        }
     }
 }
 
@@ -587,9 +1478,15 @@ unsafe fn axpy_inplace_f32_avx512(alpha: f32, x: &[f32], y: &mut [f32]) {
         i += 16;
     }
 
-    while i < n {
-        y[i] += alpha * x[i];
-        i += 1;
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked loads and store touch only `i..n`.
+        unsafe {
+            let vx = _mm512_maskz_loadu_ps(k, px.add(i));
+            let vy = _mm512_maskz_loadu_ps(k, py.add(i));
+            _mm512_mask_storeu_ps(py.add(i), k, _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+        }
     }
 }
 
@@ -602,38 +1499,91 @@ unsafe fn axpy_out_f64_avx512(alpha: f64, x: &[f64], y: &[f64], out: &mut [f64])
     let va = _mm512_set1_pd(alpha);
     let mut i = 0usize;
 
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` guarantees 32 elements of `x`, `y`, and `out` are in-bounds.
-        unsafe {
-            let x0 = _mm512_loadu_pd(px.add(i));
-            let y0 = _mm512_loadu_pd(py.add(i));
-            let x1 = _mm512_loadu_pd(px.add(i + 8));
-            let y1 = _mm512_loadu_pd(py.add(i + 8));
-            let x2 = _mm512_loadu_pd(px.add(i + 16));
-            let y2 = _mm512_loadu_pd(py.add(i + 16));
-            let x3 = _mm512_loadu_pd(px.add(i + 24));
-            let y3 = _mm512_loadu_pd(py.add(i + 24));
-            _mm512_storeu_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, x0), y0));
-            _mm512_storeu_pd(po.add(i + 8), _mm512_add_pd(_mm512_mul_pd(va, x1), y1));
-            _mm512_storeu_pd(po.add(i + 16), _mm512_add_pd(_mm512_mul_pd(va, x2), y2));
-            _mm512_storeu_pd(po.add(i + 24), _mm512_add_pd(_mm512_mul_pd(va, x3), y3));
+    if n > NT_F64_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 3;
+            let k = ((1u16 << head) - 1) as __mmask8;
+            // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let vx = _mm512_maskz_loadu_pd(k, px);
+                let vy = _mm512_maskz_loadu_pd(k, py);
+                _mm512_mask_storeu_pd(po, k, _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+            }
+            i = head;
         }
-        i += 32;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 32 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 32 <= n`.
+            unsafe {
+                let x0 = _mm512_loadu_pd(px.add(i));
+                let y0 = _mm512_loadu_pd(py.add(i));
+                let x1 = _mm512_loadu_pd(px.add(i + 8));
+                let y1 = _mm512_loadu_pd(py.add(i + 8));
+                let x2 = _mm512_loadu_pd(px.add(i + 16));
+                let y2 = _mm512_loadu_pd(py.add(i + 16));
+                let x3 = _mm512_loadu_pd(px.add(i + 24));
+                let y3 = _mm512_loadu_pd(py.add(i + 24));
+                _mm512_stream_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, x0), y0));
+                _mm512_stream_pd(po.add(i + 8), _mm512_add_pd(_mm512_mul_pd(va, x1), y1));
+                _mm512_stream_pd(po.add(i + 16), _mm512_add_pd(_mm512_mul_pd(va, x2), y2));
+                _mm512_stream_pd(po.add(i + 24), _mm512_add_pd(_mm512_mul_pd(va, x3), y3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 8 <= n`.
+            unsafe {
+                let vx = _mm512_loadu_pd(px.add(i));
+                let vy = _mm512_loadu_pd(py.add(i));
+                _mm512_stream_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+            }
+            i += 8;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements of `x`, `y`, and `out` are in-bounds.
+            unsafe {
+                let x0 = _mm512_loadu_pd(px.add(i));
+                let y0 = _mm512_loadu_pd(py.add(i));
+                let x1 = _mm512_loadu_pd(px.add(i + 8));
+                let y1 = _mm512_loadu_pd(py.add(i + 8));
+                let x2 = _mm512_loadu_pd(px.add(i + 16));
+                let y2 = _mm512_loadu_pd(py.add(i + 16));
+                let x3 = _mm512_loadu_pd(px.add(i + 24));
+                let y3 = _mm512_loadu_pd(py.add(i + 24));
+                _mm512_storeu_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, x0), y0));
+                _mm512_storeu_pd(po.add(i + 8), _mm512_add_pd(_mm512_mul_pd(va, x1), y1));
+                _mm512_storeu_pd(po.add(i + 16), _mm512_add_pd(_mm512_mul_pd(va, x2), y2));
+                _mm512_storeu_pd(po.add(i + 24), _mm512_add_pd(_mm512_mul_pd(va, x3), y3));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+            unsafe {
+                let vx = _mm512_loadu_pd(px.add(i));
+                let vy = _mm512_loadu_pd(py.add(i));
+                _mm512_storeu_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+            }
+            i += 8;
+        }
     }
 
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked loads and store touch only `i..n`.
         unsafe {
-            let vx = _mm512_loadu_pd(px.add(i));
-            let vy = _mm512_loadu_pd(py.add(i));
-            _mm512_storeu_pd(po.add(i), _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+            let vx = _mm512_maskz_loadu_pd(k, px.add(i));
+            let vy = _mm512_maskz_loadu_pd(k, py.add(i));
+            _mm512_mask_storeu_pd(po.add(i), k, _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
         }
-        i += 8;
-    }
-
-    while i < n {
-        out[i] = alpha * x[i] + y[i];
-        i += 1;
     }
 }
 
@@ -646,38 +1596,91 @@ unsafe fn axpy_out_f32_avx512(alpha: f32, x: &[f32], y: &[f32], out: &mut [f32])
     let va = _mm512_set1_ps(alpha);
     let mut i = 0usize;
 
-    while i + 64 <= n {
-        // SAFETY: `i + 64 <= n` guarantees 64 elements of `x`, `y`, and `out` are in-bounds.
-        unsafe {
-            let x0 = _mm512_loadu_ps(px.add(i));
-            let y0 = _mm512_loadu_ps(py.add(i));
-            let x1 = _mm512_loadu_ps(px.add(i + 16));
-            let y1 = _mm512_loadu_ps(py.add(i + 16));
-            let x2 = _mm512_loadu_ps(px.add(i + 32));
-            let y2 = _mm512_loadu_ps(py.add(i + 32));
-            let x3 = _mm512_loadu_ps(px.add(i + 48));
-            let y3 = _mm512_loadu_ps(py.add(i + 48));
-            _mm512_storeu_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, x0), y0));
-            _mm512_storeu_ps(po.add(i + 16), _mm512_add_ps(_mm512_mul_ps(va, x1), y1));
-            _mm512_storeu_ps(po.add(i + 32), _mm512_add_ps(_mm512_mul_ps(va, x2), y2));
-            _mm512_storeu_ps(po.add(i + 48), _mm512_add_ps(_mm512_mul_ps(va, x3), y3));
+    if n > NT_F32_MIN_LEN {
+        let misalign = (po as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 2;
+            let k = ((1u32 << head) - 1) as __mmask16;
+            // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let vx = _mm512_maskz_loadu_ps(k, px);
+                let vy = _mm512_maskz_loadu_ps(k, py);
+                _mm512_mask_storeu_ps(po, k, _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+            }
+            i = head;
         }
-        i += 64;
+        debug_assert_eq!((po.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 64 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 64 <= n`.
+            unsafe {
+                let x0 = _mm512_loadu_ps(px.add(i));
+                let y0 = _mm512_loadu_ps(py.add(i));
+                let x1 = _mm512_loadu_ps(px.add(i + 16));
+                let y1 = _mm512_loadu_ps(py.add(i + 16));
+                let x2 = _mm512_loadu_ps(px.add(i + 32));
+                let y2 = _mm512_loadu_ps(py.add(i + 32));
+                let x3 = _mm512_loadu_ps(px.add(i + 48));
+                let y3 = _mm512_loadu_ps(py.add(i + 48));
+                _mm512_stream_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, x0), y0));
+                _mm512_stream_ps(po.add(i + 16), _mm512_add_ps(_mm512_mul_ps(va, x1), y1));
+                _mm512_stream_ps(po.add(i + 32), _mm512_add_ps(_mm512_mul_ps(va, x2), y2));
+                _mm512_stream_ps(po.add(i + 48), _mm512_add_ps(_mm512_mul_ps(va, x3), y3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `po.add(i)` is 64-byte aligned and `i + 16 <= n`.
+            unsafe {
+                let vx = _mm512_loadu_ps(px.add(i));
+                let vy = _mm512_loadu_ps(py.add(i));
+                _mm512_stream_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+            }
+            i += 16;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements of `x`, `y`, and `out` are in-bounds.
+            unsafe {
+                let x0 = _mm512_loadu_ps(px.add(i));
+                let y0 = _mm512_loadu_ps(py.add(i));
+                let x1 = _mm512_loadu_ps(px.add(i + 16));
+                let y1 = _mm512_loadu_ps(py.add(i + 16));
+                let x2 = _mm512_loadu_ps(px.add(i + 32));
+                let y2 = _mm512_loadu_ps(py.add(i + 32));
+                let x3 = _mm512_loadu_ps(px.add(i + 48));
+                let y3 = _mm512_loadu_ps(py.add(i + 48));
+                _mm512_storeu_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, x0), y0));
+                _mm512_storeu_ps(po.add(i + 16), _mm512_add_ps(_mm512_mul_ps(va, x1), y1));
+                _mm512_storeu_ps(po.add(i + 32), _mm512_add_ps(_mm512_mul_ps(va, x2), y2));
+                _mm512_storeu_ps(po.add(i + 48), _mm512_add_ps(_mm512_mul_ps(va, x3), y3));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+            unsafe {
+                let vx = _mm512_loadu_ps(px.add(i));
+                let vy = _mm512_loadu_ps(py.add(i));
+                _mm512_storeu_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+            }
+            i += 16;
+        }
     }
 
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked loads and store touch only `i..n`.
         unsafe {
-            let vx = _mm512_loadu_ps(px.add(i));
-            let vy = _mm512_loadu_ps(py.add(i));
-            _mm512_storeu_ps(po.add(i), _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+            let vx = _mm512_maskz_loadu_ps(k, px.add(i));
+            let vy = _mm512_maskz_loadu_ps(k, py.add(i));
+            _mm512_mask_storeu_ps(po.add(i), k, _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
         }
-        i += 16;
-    }
-
-    while i < n {
-        out[i] = alpha * x[i] + y[i];
-        i += 1;
     }
 }
 
@@ -689,48 +1692,115 @@ unsafe fn abs_f64_avx512(src: &[f64], dst: &mut [f64]) {
     let mask = _mm512_set1_epi64(F64_ABS_MASK);
     let mut i = 0usize;
 
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` guarantees 32 elements of `src` and `dst` are in-bounds.
-        unsafe {
-            let v0 = _mm512_castsi512_pd(_mm512_and_si512(
-                _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
-                mask,
-            ));
-            let v1 = _mm512_castsi512_pd(_mm512_and_si512(
-                _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 8))),
-                mask,
-            ));
-            let v2 = _mm512_castsi512_pd(_mm512_and_si512(
-                _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 16))),
-                mask,
-            ));
-            let v3 = _mm512_castsi512_pd(_mm512_and_si512(
-                _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 24))),
-                mask,
-            ));
-            _mm512_storeu_pd(pd.add(i), v0);
-            _mm512_storeu_pd(pd.add(i + 8), v1);
-            _mm512_storeu_pd(pd.add(i + 16), v2);
-            _mm512_storeu_pd(pd.add(i + 24), v3);
+    if n > NT_F64_MIN_LEN {
+        let misalign = (pd as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 3;
+            let k = ((1u16 << head) - 1) as __mmask8;
+            // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let v = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_maskz_loadu_pd(k, ps)),
+                    mask,
+                ));
+                _mm512_mask_storeu_pd(pd, k, v);
+            }
+            i = head;
         }
-        i += 32;
+        debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 32 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 32 <= n`.
+            unsafe {
+                let v0 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
+                    mask,
+                ));
+                let v1 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 8))),
+                    mask,
+                ));
+                let v2 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 16))),
+                    mask,
+                ));
+                let v3 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 24))),
+                    mask,
+                ));
+                _mm512_stream_pd(pd.add(i), v0);
+                _mm512_stream_pd(pd.add(i + 8), v1);
+                _mm512_stream_pd(pd.add(i + 16), v2);
+                _mm512_stream_pd(pd.add(i + 24), v3);
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 8 <= n`.
+            unsafe {
+                let v = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
+                    mask,
+                ));
+                _mm512_stream_pd(pd.add(i), v);
+            }
+            i += 8;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements of `src` and `dst` are in-bounds.
+            unsafe {
+                let v0 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
+                    mask,
+                ));
+                let v1 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 8))),
+                    mask,
+                ));
+                let v2 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 16))),
+                    mask,
+                ));
+                let v3 = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i + 24))),
+                    mask,
+                ));
+                _mm512_storeu_pd(pd.add(i), v0);
+                _mm512_storeu_pd(pd.add(i + 8), v1);
+                _mm512_storeu_pd(pd.add(i + 16), v2);
+                _mm512_storeu_pd(pd.add(i + 24), v3);
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+            unsafe {
+                let v = _mm512_castsi512_pd(_mm512_and_si512(
+                    _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
+                    mask,
+                ));
+                _mm512_storeu_pd(pd.add(i), v);
+            }
+            i += 8;
+        }
     }
 
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked load and store touch only `i..n`.
         unsafe {
             let v = _mm512_castsi512_pd(_mm512_and_si512(
-                _mm512_castpd_si512(_mm512_loadu_pd(ps.add(i))),
+                _mm512_castpd_si512(_mm512_maskz_loadu_pd(k, ps.add(i))),
                 mask,
             ));
-            _mm512_storeu_pd(pd.add(i), v);
+            _mm512_mask_storeu_pd(pd.add(i), k, v);
         }
-        i += 8;
-    }
-
-    while i < n {
-        dst[i] = Magnitude::abs(src[i]);
-        i += 1;
     }
 }
 
@@ -742,48 +1812,115 @@ unsafe fn abs_f32_avx512(src: &[f32], dst: &mut [f32]) {
     let mask = _mm512_set1_epi32(F32_ABS_MASK);
     let mut i = 0usize;
 
-    while i + 64 <= n {
-        // SAFETY: `i + 64 <= n` guarantees 64 elements of `src` and `dst` are in-bounds.
-        unsafe {
-            let v0 = _mm512_castsi512_ps(_mm512_and_si512(
-                _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
-                mask,
-            ));
-            let v1 = _mm512_castsi512_ps(_mm512_and_si512(
-                _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 16))),
-                mask,
-            ));
-            let v2 = _mm512_castsi512_ps(_mm512_and_si512(
-                _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 32))),
-                mask,
-            ));
-            let v3 = _mm512_castsi512_ps(_mm512_and_si512(
-                _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 48))),
-                mask,
-            ));
-            _mm512_storeu_ps(pd.add(i), v0);
-            _mm512_storeu_ps(pd.add(i + 16), v1);
-            _mm512_storeu_ps(pd.add(i + 32), v2);
-            _mm512_storeu_ps(pd.add(i + 48), v3);
+    if n > NT_F32_MIN_LEN {
+        let misalign = (pd as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 2;
+            let k = ((1u32 << head) - 1) as __mmask16;
+            // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let v = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_maskz_loadu_ps(k, ps)),
+                    mask,
+                ));
+                _mm512_mask_storeu_ps(pd, k, v);
+            }
+            i = head;
         }
-        i += 64;
+        debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 64 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 64 <= n`.
+            unsafe {
+                let v0 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
+                    mask,
+                ));
+                let v1 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 16))),
+                    mask,
+                ));
+                let v2 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 32))),
+                    mask,
+                ));
+                let v3 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 48))),
+                    mask,
+                ));
+                _mm512_stream_ps(pd.add(i), v0);
+                _mm512_stream_ps(pd.add(i + 16), v1);
+                _mm512_stream_ps(pd.add(i + 32), v2);
+                _mm512_stream_ps(pd.add(i + 48), v3);
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 16 <= n`.
+            unsafe {
+                let v = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
+                    mask,
+                ));
+                _mm512_stream_ps(pd.add(i), v);
+            }
+            i += 16;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements of `src` and `dst` are in-bounds.
+            unsafe {
+                let v0 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
+                    mask,
+                ));
+                let v1 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 16))),
+                    mask,
+                ));
+                let v2 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 32))),
+                    mask,
+                ));
+                let v3 = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i + 48))),
+                    mask,
+                ));
+                _mm512_storeu_ps(pd.add(i), v0);
+                _mm512_storeu_ps(pd.add(i + 16), v1);
+                _mm512_storeu_ps(pd.add(i + 32), v2);
+                _mm512_storeu_ps(pd.add(i + 48), v3);
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+            unsafe {
+                let v = _mm512_castsi512_ps(_mm512_and_si512(
+                    _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
+                    mask,
+                ));
+                _mm512_storeu_ps(pd.add(i), v);
+            }
+            i += 16;
+        }
     }
 
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked load and store touch only `i..n`.
         unsafe {
             let v = _mm512_castsi512_ps(_mm512_and_si512(
-                _mm512_castps_si512(_mm512_loadu_ps(ps.add(i))),
+                _mm512_castps_si512(_mm512_maskz_loadu_ps(k, ps.add(i))),
                 mask,
             ));
-            _mm512_storeu_ps(pd.add(i), v);
+            _mm512_mask_storeu_ps(pd.add(i), k, v);
         }
-        i += 16;
-    }
-
-    while i < n {
-        dst[i] = Magnitude::abs(src[i]);
-        i += 1;
     }
 }
 
@@ -798,40 +1935,79 @@ unsafe fn clamp_f64_avx512(src: &[f64], min: f64, max: f64, dst: &mut [f64]) {
 
     // Operand order (`vmin` / `vmax` first, value second) guarantees x86 `vmaxpd`/`vminpd`
     // return `v` verbatim on `NaN` and preserve signed zero bit-for-bit with scalar `clamp`.
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` guarantees 32 elements of `src` and `dst` are in-bounds.
-        unsafe {
-            let v0 = _mm512_loadu_pd(ps.add(i));
-            let v1 = _mm512_loadu_pd(ps.add(i + 8));
-            let v2 = _mm512_loadu_pd(ps.add(i + 16));
-            let v3 = _mm512_loadu_pd(ps.add(i + 24));
-            _mm512_storeu_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v0)));
-            _mm512_storeu_pd(pd.add(i + 8), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v1)));
-            _mm512_storeu_pd(pd.add(i + 16), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v2)));
-            _mm512_storeu_pd(pd.add(i + 24), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v3)));
+    if n > NT_F64_MIN_LEN {
+        let misalign = (pd as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 3;
+            let k = ((1u16 << head) - 1) as __mmask8;
+            // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let v = _mm512_maskz_loadu_pd(k, ps);
+                _mm512_mask_storeu_pd(pd, k, _mm512_min_pd(vmax, _mm512_max_pd(vmin, v)));
+            }
+            i = head;
         }
-        i += 32;
+        debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 32 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 32 <= n`.
+            unsafe {
+                let v0 = _mm512_loadu_pd(ps.add(i));
+                let v1 = _mm512_loadu_pd(ps.add(i + 8));
+                let v2 = _mm512_loadu_pd(ps.add(i + 16));
+                let v3 = _mm512_loadu_pd(ps.add(i + 24));
+                _mm512_stream_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v0)));
+                _mm512_stream_pd(pd.add(i + 8), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v1)));
+                _mm512_stream_pd(pd.add(i + 16), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v2)));
+                _mm512_stream_pd(pd.add(i + 24), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v3)));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 8 <= n`.
+            unsafe {
+                let v = _mm512_loadu_pd(ps.add(i));
+                _mm512_stream_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v)));
+            }
+            i += 8;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements of `src` and `dst` are in-bounds.
+            unsafe {
+                let v0 = _mm512_loadu_pd(ps.add(i));
+                let v1 = _mm512_loadu_pd(ps.add(i + 8));
+                let v2 = _mm512_loadu_pd(ps.add(i + 16));
+                let v3 = _mm512_loadu_pd(ps.add(i + 24));
+                _mm512_storeu_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v0)));
+                _mm512_storeu_pd(pd.add(i + 8), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v1)));
+                _mm512_storeu_pd(pd.add(i + 16), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v2)));
+                _mm512_storeu_pd(pd.add(i + 24), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v3)));
+            }
+            i += 32;
+        }
+
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+            unsafe {
+                let v = _mm512_loadu_pd(ps.add(i));
+                _mm512_storeu_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v)));
+            }
+            i += 8;
+        }
     }
 
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked load and store touch only `i..n`.
         unsafe {
-            let v = _mm512_loadu_pd(ps.add(i));
-            _mm512_storeu_pd(pd.add(i), _mm512_min_pd(vmax, _mm512_max_pd(vmin, v)));
+            let v = _mm512_maskz_loadu_pd(k, ps.add(i));
+            _mm512_mask_storeu_pd(pd.add(i), k, _mm512_min_pd(vmax, _mm512_max_pd(vmin, v)));
         }
-        i += 8;
-    }
-
-    while i < n {
-        let v = src[i];
-        dst[i] = if v < min {
-            min
-        } else if v > max {
-            max
-        } else {
-            v
-        };
-        i += 1;
     }
 }
 
@@ -844,40 +2020,79 @@ unsafe fn clamp_f32_avx512(src: &[f32], min: f32, max: f32, dst: &mut [f32]) {
     let vmax = _mm512_set1_ps(max);
     let mut i = 0usize;
 
-    while i + 64 <= n {
-        // SAFETY: `i + 64 <= n` guarantees 64 elements of `src` and `dst` are in-bounds.
-        unsafe {
-            let v0 = _mm512_loadu_ps(ps.add(i));
-            let v1 = _mm512_loadu_ps(ps.add(i + 16));
-            let v2 = _mm512_loadu_ps(ps.add(i + 32));
-            let v3 = _mm512_loadu_ps(ps.add(i + 48));
-            _mm512_storeu_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v0)));
-            _mm512_storeu_ps(pd.add(i + 16), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v1)));
-            _mm512_storeu_ps(pd.add(i + 32), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v2)));
-            _mm512_storeu_ps(pd.add(i + 48), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v3)));
+    if n > NT_F32_MIN_LEN {
+        let misalign = (pd as usize) & 63;
+        if misalign != 0 {
+            let head = (64 - misalign) >> 2;
+            let k = ((1u32 << head) - 1) as __mmask16;
+            // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+            unsafe {
+                let v = _mm512_maskz_loadu_ps(k, ps);
+                _mm512_mask_storeu_ps(pd, k, _mm512_min_ps(vmax, _mm512_max_ps(vmin, v)));
+            }
+            i = head;
         }
-        i += 64;
+        debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+        while i + 64 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 64 <= n`.
+            unsafe {
+                let v0 = _mm512_loadu_ps(ps.add(i));
+                let v1 = _mm512_loadu_ps(ps.add(i + 16));
+                let v2 = _mm512_loadu_ps(ps.add(i + 32));
+                let v3 = _mm512_loadu_ps(ps.add(i + 48));
+                _mm512_stream_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v0)));
+                _mm512_stream_ps(pd.add(i + 16), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v1)));
+                _mm512_stream_ps(pd.add(i + 32), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v2)));
+                _mm512_stream_ps(pd.add(i + 48), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v3)));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 16 <= n`.
+            unsafe {
+                let v = _mm512_loadu_ps(ps.add(i));
+                _mm512_stream_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v)));
+            }
+            i += 16;
+        }
+
+        _mm_sfence();
+    } else {
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements of `src` and `dst` are in-bounds.
+            unsafe {
+                let v0 = _mm512_loadu_ps(ps.add(i));
+                let v1 = _mm512_loadu_ps(ps.add(i + 16));
+                let v2 = _mm512_loadu_ps(ps.add(i + 32));
+                let v3 = _mm512_loadu_ps(ps.add(i + 48));
+                _mm512_storeu_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v0)));
+                _mm512_storeu_ps(pd.add(i + 16), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v1)));
+                _mm512_storeu_ps(pd.add(i + 32), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v2)));
+                _mm512_storeu_ps(pd.add(i + 48), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v3)));
+            }
+            i += 64;
+        }
+
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+            unsafe {
+                let v = _mm512_loadu_ps(ps.add(i));
+                _mm512_storeu_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v)));
+            }
+            i += 16;
+        }
     }
 
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked load and store touch only `i..n`.
         unsafe {
-            let v = _mm512_loadu_ps(ps.add(i));
-            _mm512_storeu_ps(pd.add(i), _mm512_min_ps(vmax, _mm512_max_ps(vmin, v)));
+            let v = _mm512_maskz_loadu_ps(k, ps.add(i));
+            _mm512_mask_storeu_ps(pd.add(i), k, _mm512_min_ps(vmax, _mm512_max_ps(vmin, v)));
         }
-        i += 16;
-    }
-
-    while i < n {
-        let v = src[i];
-        dst[i] = if v < min {
-            min
-        } else if v > max {
-            max
-        } else {
-            v
-        };
-        i += 1;
     }
 }
 
@@ -1511,11 +2726,32 @@ unsafe fn clamp_f32_avx2(src: &[f32], min: f32, max: f32, dst: &mut [f32]) {
 // min_max & max_abs (exact NaN ignoring + signed-zero ordering)
 // ---------------------------------------------------------------------------
 
+#[target_feature(enable = "avx512f")]
+#[inline(always)]
+unsafe fn hmax_8_f64_avx512(v: __m512d) -> f64 {
+    let m4 = _mm256_max_pd(_mm512_castpd512_pd256(v), _mm512_extractf64x4_pd(v, 1));
+    let m2 = _mm_max_pd(_mm256_castpd256_pd128(m4), _mm256_extractf128_pd(m4, 1));
+    _mm_cvtsd_f64(_mm_max_sd(m2, _mm_unpackhi_pd(m2, m2)))
+}
+
+#[target_feature(enable = "avx512f")]
+#[inline(always)]
+unsafe fn hmax_16_f32_avx512(v: __m512) -> f32 {
+    let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(v), 1));
+    let m8 = _mm256_max_ps(_mm512_castps512_ps256(v), hi);
+    let m4 = _mm_max_ps(_mm256_castps256_ps128(m8), _mm256_extractf128_ps(m8, 1));
+    let m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+    _mm_cvtss_f32(_mm_max_ss(m2, _mm_shuffle_ps(m2, m2, 1)))
+}
+
 pub(crate) fn min_max_f64(values: &[f64]) -> Option<(f64, f64)> {
     if values.is_empty() {
         return None;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL and `values` is non-empty.
+        Some(unsafe { min_max_f64_avx512dq(values) })
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support and `values` is non-empty.
         Some(unsafe { min_max_f64_avx512(values) })
     } else if has_avx2() {
@@ -1530,7 +2766,10 @@ pub(crate) fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
     if values.is_empty() {
         return None;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL and `values` is non-empty.
+        Some(unsafe { min_max_f32_avx512dq(values) })
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support and `values` is non-empty.
         Some(unsafe { min_max_f32_avx512(values) })
     } else if has_avx2() {
@@ -1539,6 +2778,173 @@ pub(crate) fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
     } else {
         broomstick_simd::min_max(values)
     }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn min_max_f64_avx512dq(values: &[f64]) -> (f64, f64) {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let mut vmin0 = _mm512_set1_pd(f64::INFINITY);
+    let mut vmax0 = _mm512_set1_pd(f64::NEG_INFINITY);
+    let mut i = 0usize;
+
+    if n >= 32 {
+        let mut vmin1 = vmin0;
+        let mut vmax1 = vmax0;
+        let mut vmin2 = vmin0;
+        let mut vmax2 = vmax0;
+        let mut vmin3 = vmin0;
+        let mut vmax3 = vmax0;
+
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements are in-bounds.
+            // Putting the loaded vector first makes x86 `vminpd`/`vmaxpd` return the non-NaN
+            // accumulator whenever an input lane is `NaN`.
+            unsafe {
+                let v0 = _mm512_loadu_pd(ptr.add(i));
+                let v1 = _mm512_loadu_pd(ptr.add(i + 8));
+                let v2 = _mm512_loadu_pd(ptr.add(i + 16));
+                let v3 = _mm512_loadu_pd(ptr.add(i + 24));
+                vmin0 = _mm512_min_pd(v0, vmin0);
+                vmax0 = _mm512_max_pd(v0, vmax0);
+                vmin1 = _mm512_min_pd(v1, vmin1);
+                vmax1 = _mm512_max_pd(v1, vmax1);
+                vmin2 = _mm512_min_pd(v2, vmin2);
+                vmax2 = _mm512_max_pd(v2, vmax2);
+                vmin3 = _mm512_min_pd(v3, vmin3);
+                vmax3 = _mm512_max_pd(v3, vmax3);
+            }
+            i += 32;
+        }
+
+        vmin0 = _mm512_min_pd(_mm512_min_pd(vmin0, vmin1), _mm512_min_pd(vmin2, vmin3));
+        vmax0 = _mm512_max_pd(_mm512_max_pd(vmax0, vmax1), _mm512_max_pd(vmax2, vmax3));
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+        unsafe {
+            let v = _mm512_loadu_pd(ptr.add(i));
+            vmin0 = _mm512_min_pd(v, vmin0);
+            vmax0 = _mm512_max_pd(v, vmax0);
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load reads only `i..n`; merge-masked min/max preserves inactive lanes.
+        unsafe {
+            let v = _mm512_maskz_loadu_pd(k, ptr.add(i));
+            vmin0 = _mm512_mask_min_pd(vmin0, k, v, vmin0);
+            vmax0 = _mm512_mask_max_pd(vmax0, k, v, vmax0);
+        }
+    }
+
+    // SAFETY: `vmin0`/`vmax0` never contain `NaN`, so in-register horizontal min/max is exact.
+    let (mut lo, mut hi) = unsafe { hminmax_8_f64_avx512(vmin0, vmax0) };
+    if lo > hi {
+        return (f64::NAN, f64::NAN);
+    }
+
+    // Exact signed-zero tie-break (`-0.0 < +0.0`) using 1-instruction `vfpclasspd`.
+    if lo == 0.0 && lo.is_sign_positive() {
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        if unsafe { has_fpclass_f64_avx512dq::<FPCLASS_NEG_ZERO>(values) } {
+            lo = -0.0;
+        }
+    }
+    if hi == 0.0 && hi.is_sign_negative() {
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        if unsafe { has_fpclass_f64_avx512dq::<FPCLASS_POS_ZERO>(values) } {
+            hi = 0.0;
+        }
+    }
+
+    (lo, hi)
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn min_max_f32_avx512dq(values: &[f32]) -> (f32, f32) {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let mut vmin0 = _mm512_set1_ps(f32::INFINITY);
+    let mut vmax0 = _mm512_set1_ps(f32::NEG_INFINITY);
+    let mut i = 0usize;
+
+    if n >= 64 {
+        let mut vmin1 = vmin0;
+        let mut vmax1 = vmax0;
+        let mut vmin2 = vmin0;
+        let mut vmax2 = vmax0;
+        let mut vmin3 = vmin0;
+        let mut vmax3 = vmax0;
+
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements are in-bounds.
+            unsafe {
+                let v0 = _mm512_loadu_ps(ptr.add(i));
+                let v1 = _mm512_loadu_ps(ptr.add(i + 16));
+                let v2 = _mm512_loadu_ps(ptr.add(i + 32));
+                let v3 = _mm512_loadu_ps(ptr.add(i + 48));
+                vmin0 = _mm512_min_ps(v0, vmin0);
+                vmax0 = _mm512_max_ps(v0, vmax0);
+                vmin1 = _mm512_min_ps(v1, vmin1);
+                vmax1 = _mm512_max_ps(v1, vmax1);
+                vmin2 = _mm512_min_ps(v2, vmin2);
+                vmax2 = _mm512_max_ps(v2, vmax2);
+                vmin3 = _mm512_min_ps(v3, vmin3);
+                vmax3 = _mm512_max_ps(v3, vmax3);
+            }
+            i += 64;
+        }
+
+        vmin0 = _mm512_min_ps(_mm512_min_ps(vmin0, vmin1), _mm512_min_ps(vmin2, vmin3));
+        vmax0 = _mm512_max_ps(_mm512_max_ps(vmax0, vmax1), _mm512_max_ps(vmax2, vmax3));
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+        unsafe {
+            let v = _mm512_loadu_ps(ptr.add(i));
+            vmin0 = _mm512_min_ps(v, vmin0);
+            vmax0 = _mm512_max_ps(v, vmax0);
+        }
+        i += 16;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load reads only `i..n`; merge-masked min/max preserves inactive lanes.
+        unsafe {
+            let v = _mm512_maskz_loadu_ps(k, ptr.add(i));
+            vmin0 = _mm512_mask_min_ps(vmin0, k, v, vmin0);
+            vmax0 = _mm512_mask_max_ps(vmax0, k, v, vmax0);
+        }
+    }
+
+    // SAFETY: `vmin0`/`vmax0` never contain `NaN`, so in-register horizontal min/max is exact.
+    let (mut lo, mut hi) = unsafe { hminmax_16_f32_avx512(vmin0, vmax0) };
+    if lo > hi {
+        return (f32::NAN, f32::NAN);
+    }
+
+    if lo == 0.0 && lo.is_sign_positive() {
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        if unsafe { has_fpclass_f32_avx512dq::<FPCLASS_NEG_ZERO>(values) } {
+            lo = -0.0;
+        }
+    }
+    if hi == 0.0 && hi.is_sign_negative() {
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        if unsafe { has_fpclass_f32_avx512dq::<FPCLASS_POS_ZERO>(values) } {
+            hi = 0.0;
+        }
+    }
+
+    (lo, hi)
 }
 
 #[target_feature(enable = "avx512f")]
@@ -1944,7 +3350,10 @@ pub(crate) fn max_abs_f64(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL and `values` is non-empty.
+        Some(unsafe { max_abs_f64_avx512dq(values) })
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support and `values` is non-empty.
         Some(unsafe { max_abs_f64_avx512(values) })
     } else if has_avx2() {
@@ -1959,7 +3368,10 @@ pub(crate) fn max_abs_f32(values: &[f32]) -> Option<f32> {
     if values.is_empty() {
         return None;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL and `values` is non-empty.
+        Some(unsafe { max_abs_f32_avx512dq(values) })
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support and `values` is non-empty.
         Some(unsafe { max_abs_f32_avx512(values) })
     } else if has_avx2() {
@@ -1968,6 +3380,116 @@ pub(crate) fn max_abs_f32(values: &[f32]) -> Option<f32> {
     } else {
         broomstick_simd::max_abs(values)
     }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn max_abs_f64_avx512dq(values: &[f64]) -> f64 {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let abs_mask = _mm512_castsi512_pd(_mm512_set1_epi64(F64_ABS_MASK));
+    let mut vmax0 = _mm512_set1_pd(-1.0);
+    let mut i = 0usize;
+
+    if n >= 32 {
+        let mut vmax1 = vmax0;
+        let mut vmax2 = vmax0;
+        let mut vmax3 = vmax0;
+
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements are in-bounds.
+            unsafe {
+                let a0 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i)), abs_mask);
+                let a1 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 8)), abs_mask);
+                let a2 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 16)), abs_mask);
+                let a3 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 24)), abs_mask);
+                vmax0 = _mm512_max_pd(a0, vmax0);
+                vmax1 = _mm512_max_pd(a1, vmax1);
+                vmax2 = _mm512_max_pd(a2, vmax2);
+                vmax3 = _mm512_max_pd(a3, vmax3);
+            }
+            i += 32;
+        }
+
+        vmax0 = _mm512_max_pd(_mm512_max_pd(vmax0, vmax1), _mm512_max_pd(vmax2, vmax3));
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+        unsafe {
+            let a = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i)), abs_mask);
+            vmax0 = _mm512_max_pd(a, vmax0);
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load reads only `i..n`; merge-masked max preserves `-1.0` on inactive lanes.
+        unsafe {
+            let a = _mm512_and_pd(_mm512_maskz_loadu_pd(k, ptr.add(i)), abs_mask);
+            vmax0 = _mm512_mask_max_pd(vmax0, k, a, vmax0);
+        }
+    }
+
+    // SAFETY: `vmax0` never contains `NaN` (`-1.0` sentinel is non-NaN second operand).
+    let best = unsafe { hmax_8_f64_avx512(vmax0) };
+    if best < 0.0 { f64::NAN } else { best }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn max_abs_f32_avx512dq(values: &[f32]) -> f32 {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let abs_mask = _mm512_castsi512_ps(_mm512_set1_epi32(F32_ABS_MASK));
+    let mut vmax0 = _mm512_set1_ps(-1.0);
+    let mut i = 0usize;
+
+    if n >= 64 {
+        let mut vmax1 = vmax0;
+        let mut vmax2 = vmax0;
+        let mut vmax3 = vmax0;
+
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements are in-bounds.
+            unsafe {
+                let a0 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i)), abs_mask);
+                let a1 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 16)), abs_mask);
+                let a2 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 32)), abs_mask);
+                let a3 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 48)), abs_mask);
+                vmax0 = _mm512_max_ps(a0, vmax0);
+                vmax1 = _mm512_max_ps(a1, vmax1);
+                vmax2 = _mm512_max_ps(a2, vmax2);
+                vmax3 = _mm512_max_ps(a3, vmax3);
+            }
+            i += 64;
+        }
+
+        vmax0 = _mm512_max_ps(_mm512_max_ps(vmax0, vmax1), _mm512_max_ps(vmax2, vmax3));
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+        unsafe {
+            let a = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i)), abs_mask);
+            vmax0 = _mm512_max_ps(a, vmax0);
+        }
+        i += 16;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load reads only `i..n`; merge-masked max preserves `-1.0` on inactive lanes.
+        unsafe {
+            let a = _mm512_and_ps(_mm512_maskz_loadu_ps(k, ptr.add(i)), abs_mask);
+            vmax0 = _mm512_mask_max_ps(vmax0, k, a, vmax0);
+        }
+    }
+
+    // SAFETY: `vmax0` never contains `NaN`.
+    let best = unsafe { hmax_16_f32_avx512(vmax0) };
+    if best < 0.0 { f32::NAN } else { best }
 }
 
 #[target_feature(enable = "avx512f")]
@@ -2258,11 +3780,165 @@ fn sum_abs_f32_scalar(values: &[f32]) -> f32 {
     sum + comp
 }
 
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn neumaier_step_512_pd(sum: &mut __m512d, comp: &mut __m512d, x: __m512d) {
+    let t = _mm512_add_pd(*sum, x);
+    let m = _mm512_cmp_pd_mask(*sum, x, _CMP_GE_OQ);
+    let hi = _mm512_mask_blend_pd(m, x, *sum);
+    let lo = _mm512_mask_blend_pd(m, *sum, x);
+    *comp = _mm512_add_pd(*comp, _mm512_add_pd(_mm512_sub_pd(hi, t), lo));
+    *sum = t;
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn neumaier_merge_512_pd(
+    s0: __m512d,
+    c0: __m512d,
+    s1: __m512d,
+    c1: __m512d,
+) -> (__m512d, __m512d) {
+    let t = _mm512_add_pd(s0, s1);
+    let m = _mm512_cmp_pd_mask(s0, s1, _CMP_GE_OQ);
+    let hi = _mm512_mask_blend_pd(m, s1, s0);
+    let lo = _mm512_mask_blend_pd(m, s0, s1);
+    let c = _mm512_add_pd(
+        _mm512_add_pd(c0, c1),
+        _mm512_add_pd(_mm512_sub_pd(hi, t), lo),
+    );
+    (t, c)
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn hsum_neumaier_512_pd(sum: __m512d, comp: __m512d) -> f64 {
+    // 8 -> 4 lanes using AVX-512VL 256-bit masked ops.
+    let s_lo4 = _mm512_castpd512_pd256(sum);
+    let s_hi4 = _mm512_extractf64x4_pd(sum, 1);
+    let c_lo4 = _mm512_castpd512_pd256(comp);
+    let c_hi4 = _mm512_extractf64x4_pd(comp, 1);
+    let t4 = _mm256_add_pd(s_lo4, s_hi4);
+    let m4 = _mm256_cmp_pd_mask(s_lo4, s_hi4, _CMP_GE_OQ);
+    let hi4 = _mm256_mask_blend_pd(m4, s_hi4, s_lo4);
+    let lo4 = _mm256_mask_blend_pd(m4, s_lo4, s_hi4);
+    let c4 = _mm256_add_pd(
+        _mm256_add_pd(c_lo4, c_hi4),
+        _mm256_add_pd(_mm256_sub_pd(hi4, t4), lo4),
+    );
+
+    // 4 -> 2 lanes using AVX-512VL 128-bit masked ops.
+    let s_lo2 = _mm256_castpd256_pd128(t4);
+    let s_hi2 = _mm256_extractf128_pd(t4, 1);
+    let c_lo2 = _mm256_castpd256_pd128(c4);
+    let c_hi2 = _mm256_extractf128_pd(c4, 1);
+    let t2 = _mm_add_pd(s_lo2, s_hi2);
+    let m2 = _mm_cmp_pd_mask(s_lo2, s_hi2, _CMP_GE_OQ);
+    let hi2 = _mm_mask_blend_pd(m2, s_hi2, s_lo2);
+    let lo2 = _mm_mask_blend_pd(m2, s_lo2, s_hi2);
+    let c2 = _mm_add_pd(
+        _mm_add_pd(c_lo2, c_hi2),
+        _mm_add_pd(_mm_sub_pd(hi2, t2), lo2),
+    );
+
+    // 2 -> 1 scalar Neumaier combine.
+    let mut total = _mm_cvtsd_f64(t2);
+    let mut corr = _mm_cvtsd_f64(c2);
+    let s_top = _mm_cvtsd_f64(_mm_unpackhi_pd(t2, t2));
+    let c_top = _mm_cvtsd_f64(_mm_unpackhi_pd(c2, c2));
+    neumaier_add_f64(&mut total, &mut corr, s_top);
+    corr += c_top;
+    total + corr
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn neumaier_step_512_ps(sum: &mut __m512, comp: &mut __m512, x: __m512) {
+    let t = _mm512_add_ps(*sum, x);
+    let m = _mm512_cmp_ps_mask(*sum, x, _CMP_GE_OQ);
+    let hi = _mm512_mask_blend_ps(m, x, *sum);
+    let lo = _mm512_mask_blend_ps(m, *sum, x);
+    *comp = _mm512_add_ps(*comp, _mm512_add_ps(_mm512_sub_ps(hi, t), lo));
+    *sum = t;
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn neumaier_merge_512_ps(
+    s0: __m512,
+    c0: __m512,
+    s1: __m512,
+    c1: __m512,
+) -> (__m512, __m512) {
+    let t = _mm512_add_ps(s0, s1);
+    let m = _mm512_cmp_ps_mask(s0, s1, _CMP_GE_OQ);
+    let hi = _mm512_mask_blend_ps(m, s1, s0);
+    let lo = _mm512_mask_blend_ps(m, s0, s1);
+    let c = _mm512_add_ps(
+        _mm512_add_ps(c0, c1),
+        _mm512_add_ps(_mm512_sub_ps(hi, t), lo),
+    );
+    (t, c)
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+#[inline(always)]
+unsafe fn hsum_neumaier_512_ps(sum: __m512, comp: __m512) -> f32 {
+    // 16 -> 8 lanes using AVX-512DQ `vextractf32x8` + AVX-512VL 256-bit masked ops.
+    let s_lo8 = _mm512_castps512_ps256(sum);
+    let s_hi8 = _mm512_extractf32x8_ps(sum, 1);
+    let c_lo8 = _mm512_castps512_ps256(comp);
+    let c_hi8 = _mm512_extractf32x8_ps(comp, 1);
+    let t8 = _mm256_add_ps(s_lo8, s_hi8);
+    let m8 = _mm256_cmp_ps_mask(s_lo8, s_hi8, _CMP_GE_OQ);
+    let hi8 = _mm256_mask_blend_ps(m8, s_hi8, s_lo8);
+    let lo8 = _mm256_mask_blend_ps(m8, s_lo8, s_hi8);
+    let c8 = _mm256_add_ps(
+        _mm256_add_ps(c_lo8, c_hi8),
+        _mm256_add_ps(_mm256_sub_ps(hi8, t8), lo8),
+    );
+
+    // 8 -> 4 lanes using AVX-512VL 128-bit masked ops.
+    let s_lo4 = _mm256_castps256_ps128(t8);
+    let s_hi4 = _mm256_extractf128_ps(t8, 1);
+    let c_lo4 = _mm256_castps256_ps128(c8);
+    let c_hi4 = _mm256_extractf128_ps(c8, 1);
+    let t4 = _mm_add_ps(s_lo4, s_hi4);
+    let m4 = _mm_cmp_ps_mask(s_lo4, s_hi4, _CMP_GE_OQ);
+    let hi4 = _mm_mask_blend_ps(m4, s_hi4, s_lo4);
+    let lo4 = _mm_mask_blend_ps(m4, s_lo4, s_hi4);
+    let c4 = _mm_add_ps(
+        _mm_add_ps(c_lo4, c_hi4),
+        _mm_add_ps(_mm_sub_ps(hi4, t4), lo4),
+    );
+
+    // 4 -> 2 lanes.
+    let s_hi2 = _mm_movehl_ps(t4, t4);
+    let c_hi2 = _mm_movehl_ps(c4, c4);
+    let t2 = _mm_add_ps(t4, s_hi2);
+    let m2 = _mm_cmp_ps_mask(t4, s_hi2, _CMP_GE_OQ);
+    let hi2 = _mm_mask_blend_ps(m2, s_hi2, t4);
+    let lo2 = _mm_mask_blend_ps(m2, t4, s_hi2);
+    let c2 = _mm_add_ps(_mm_add_ps(c4, c_hi2), _mm_add_ps(_mm_sub_ps(hi2, t2), lo2));
+
+    // 2 -> 1 scalar Neumaier combine.
+    let mut total = _mm_cvtss_f32(t2);
+    let mut corr = _mm_cvtss_f32(c2);
+    let s_top = _mm_cvtss_f32(_mm_shuffle_ps(t2, t2, 1));
+    let c_top = _mm_cvtss_f32(_mm_shuffle_ps(c2, c2, 1));
+    neumaier_add_f32(&mut total, &mut corr, s_top);
+    corr += c_top;
+    total + corr
+}
+
 pub(crate) fn sum_abs_f64(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        unsafe { sum_abs_f64_avx512dq(values) }
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support.
         unsafe { sum_abs_f64_avx512(values) }
     } else {
@@ -2274,11 +3950,178 @@ pub(crate) fn sum_abs_f32(values: &[f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        unsafe { sum_abs_f32_avx512dq(values) }
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support.
         unsafe { sum_abs_f32_avx512(values) }
     } else {
         broomstick_simd::sum_abs(values)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn sum_abs_f64_avx512dq(values: &[f64]) -> f64 {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let abs_mask = _mm512_castsi512_pd(_mm512_set1_epi64(F64_ABS_MASK));
+    let mut sum0 = _mm512_setzero_pd();
+    let mut comp0 = _mm512_setzero_pd();
+    let mut i = 0usize;
+
+    if n >= 32 {
+        let mut sum1 = _mm512_setzero_pd();
+        let mut comp1 = _mm512_setzero_pd();
+        let mut sum2 = _mm512_setzero_pd();
+        let mut comp2 = _mm512_setzero_pd();
+        let mut sum3 = _mm512_setzero_pd();
+        let mut comp3 = _mm512_setzero_pd();
+
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements are in-bounds.
+            unsafe {
+                let a0 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i)), abs_mask);
+                let a1 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 8)), abs_mask);
+                let a2 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 16)), abs_mask);
+                let a3 = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i + 24)), abs_mask);
+                neumaier_step_512_pd(&mut sum0, &mut comp0, a0);
+                neumaier_step_512_pd(&mut sum1, &mut comp1, a1);
+                neumaier_step_512_pd(&mut sum2, &mut comp2, a2);
+                neumaier_step_512_pd(&mut sum3, &mut comp3, a3);
+            }
+            i += 32;
+        }
+
+        let nf = _mm512_fpclass_pd_mask(sum0, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum1, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum2, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum3, FPCLASS_NON_FINITE);
+        if nf != 0 {
+            return sum_abs_f64_scalar(values);
+        }
+
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        unsafe {
+            let (s01, c01) = neumaier_merge_512_pd(sum0, comp0, sum1, comp1);
+            let (s23, c23) = neumaier_merge_512_pd(sum2, comp2, sum3, comp3);
+            let (s, c) = neumaier_merge_512_pd(s01, c01, s23, c23);
+            sum0 = s;
+            comp0 = c;
+        }
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+        unsafe {
+            let a = _mm512_and_pd(_mm512_loadu_pd(ptr.add(i)), abs_mask);
+            neumaier_step_512_pd(&mut sum0, &mut comp0, a);
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load fills inactive lanes with `+0.0` (exact Neumaier additive identity).
+        unsafe {
+            let a = _mm512_and_pd(_mm512_maskz_loadu_pd(k, ptr.add(i)), abs_mask);
+            neumaier_step_512_pd(&mut sum0, &mut comp0, a);
+        }
+    }
+
+    if _mm512_fpclass_pd_mask(sum0, FPCLASS_NON_FINITE) != 0 {
+        return sum_abs_f64_scalar(values);
+    }
+
+    // SAFETY: AVX-512F + DQ + VL enabled in this function.
+    let res = unsafe { hsum_neumaier_512_pd(sum0, comp0) };
+    if res.is_finite() {
+        res
+    } else {
+        sum_abs_f64_scalar(values)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn sum_abs_f32_avx512dq(values: &[f32]) -> f32 {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let abs_mask = _mm512_castsi512_ps(_mm512_set1_epi32(F32_ABS_MASK));
+    let mut sum0 = _mm512_setzero_ps();
+    let mut comp0 = _mm512_setzero_ps();
+    let mut i = 0usize;
+
+    if n >= 64 {
+        let mut sum1 = _mm512_setzero_ps();
+        let mut comp1 = _mm512_setzero_ps();
+        let mut sum2 = _mm512_setzero_ps();
+        let mut comp2 = _mm512_setzero_ps();
+        let mut sum3 = _mm512_setzero_ps();
+        let mut comp3 = _mm512_setzero_ps();
+
+        while i + 64 <= n {
+            // SAFETY: `i + 64 <= n` guarantees 64 elements are in-bounds.
+            unsafe {
+                let a0 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i)), abs_mask);
+                let a1 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 16)), abs_mask);
+                let a2 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 32)), abs_mask);
+                let a3 = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i + 48)), abs_mask);
+                neumaier_step_512_ps(&mut sum0, &mut comp0, a0);
+                neumaier_step_512_ps(&mut sum1, &mut comp1, a1);
+                neumaier_step_512_ps(&mut sum2, &mut comp2, a2);
+                neumaier_step_512_ps(&mut sum3, &mut comp3, a3);
+            }
+            i += 64;
+        }
+
+        let nf = _mm512_fpclass_ps_mask(sum0, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_ps_mask(sum1, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_ps_mask(sum2, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_ps_mask(sum3, FPCLASS_NON_FINITE);
+        if nf != 0 {
+            return sum_abs_f32_scalar(values);
+        }
+
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        unsafe {
+            let (s01, c01) = neumaier_merge_512_ps(sum0, comp0, sum1, comp1);
+            let (s23, c23) = neumaier_merge_512_ps(sum2, comp2, sum3, comp3);
+            let (s, c) = neumaier_merge_512_ps(s01, c01, s23, c23);
+            sum0 = s;
+            comp0 = c;
+        }
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n` guarantees 16 elements are in-bounds.
+        unsafe {
+            let a = _mm512_and_ps(_mm512_loadu_ps(ptr.add(i)), abs_mask);
+            neumaier_step_512_ps(&mut sum0, &mut comp0, a);
+        }
+        i += 16;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load fills inactive lanes with `+0.0`.
+        unsafe {
+            let a = _mm512_and_ps(_mm512_maskz_loadu_ps(k, ptr.add(i)), abs_mask);
+            neumaier_step_512_ps(&mut sum0, &mut comp0, a);
+        }
+    }
+
+    if _mm512_fpclass_ps_mask(sum0, FPCLASS_NON_FINITE) != 0 {
+        return sum_abs_f32_scalar(values);
+    }
+
+    // SAFETY: AVX-512F + DQ + VL enabled in this function.
+    let res = unsafe { hsum_neumaier_512_ps(sum0, comp0) };
+    if res.is_finite() {
+        res
+    } else {
+        sum_abs_f32_scalar(values)
     }
 }
 
@@ -2499,7 +4342,10 @@ pub(crate) fn norm_l2_f64(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        unsafe { norm_l2_f64_avx512dq(values) }
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support.
         unsafe { norm_l2_f64_avx512(values) }
     } else {
@@ -2511,12 +4357,204 @@ pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    if has_avx512f() {
+    if has_avx512_dq_vl() {
+        // SAFETY: `has_avx512_dq_vl()` verified AVX-512F + DQ + VL support.
+        unsafe { norm_l2_f32_avx512dq(values) }
+    } else if has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F support.
         unsafe { norm_l2_f32_avx512(values) }
     } else {
         broomstick_simd::norm_l2(values)
     }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn norm_l2_f64_avx512dq(values: &[f64]) -> f64 {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let abs_mask = _mm512_castsi512_pd(_mm512_set1_epi64(F64_ABS_MASK));
+    let mut vmax0 = _mm512_setzero_pd();
+    let mut sum0 = _mm512_setzero_pd();
+    let mut comp0 = _mm512_setzero_pd();
+    let mut i = 0usize;
+
+    if n >= 32 {
+        let mut vmax1 = _mm512_setzero_pd();
+        let mut vmax2 = _mm512_setzero_pd();
+        let mut vmax3 = _mm512_setzero_pd();
+        let mut sum1 = _mm512_setzero_pd();
+        let mut comp1 = _mm512_setzero_pd();
+        let mut sum2 = _mm512_setzero_pd();
+        let mut comp2 = _mm512_setzero_pd();
+        let mut sum3 = _mm512_setzero_pd();
+        let mut comp3 = _mm512_setzero_pd();
+
+        while i + 32 <= n {
+            // SAFETY: `i + 32 <= n` guarantees 32 elements are in-bounds.
+            unsafe {
+                let x0 = _mm512_loadu_pd(ptr.add(i));
+                let x1 = _mm512_loadu_pd(ptr.add(i + 8));
+                let x2 = _mm512_loadu_pd(ptr.add(i + 16));
+                let x3 = _mm512_loadu_pd(ptr.add(i + 24));
+                vmax0 = _mm512_max_pd(_mm512_and_pd(x0, abs_mask), vmax0);
+                vmax1 = _mm512_max_pd(_mm512_and_pd(x1, abs_mask), vmax1);
+                vmax2 = _mm512_max_pd(_mm512_and_pd(x2, abs_mask), vmax2);
+                vmax3 = _mm512_max_pd(_mm512_and_pd(x3, abs_mask), vmax3);
+                neumaier_step_512_pd(&mut sum0, &mut comp0, _mm512_mul_pd(x0, x0));
+                neumaier_step_512_pd(&mut sum1, &mut comp1, _mm512_mul_pd(x1, x1));
+                neumaier_step_512_pd(&mut sum2, &mut comp2, _mm512_mul_pd(x2, x2));
+                neumaier_step_512_pd(&mut sum3, &mut comp3, _mm512_mul_pd(x3, x3));
+            }
+            i += 32;
+        }
+
+        let nf = _mm512_fpclass_pd_mask(sum0, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum1, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum2, FPCLASS_NON_FINITE)
+            | _mm512_fpclass_pd_mask(sum3, FPCLASS_NON_FINITE);
+        if nf != 0 {
+            return norm_l2_f64_scaled_fallback(values);
+        }
+
+        vmax0 = _mm512_max_pd(_mm512_max_pd(vmax0, vmax1), _mm512_max_pd(vmax2, vmax3));
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        unsafe {
+            let (s01, c01) = neumaier_merge_512_pd(sum0, comp0, sum1, comp1);
+            let (s23, c23) = neumaier_merge_512_pd(sum2, comp2, sum3, comp3);
+            let (s, c) = neumaier_merge_512_pd(s01, c01, s23, c23);
+            sum0 = s;
+            comp0 = c;
+        }
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 elements are in-bounds.
+        unsafe {
+            let x = _mm512_loadu_pd(ptr.add(i));
+            vmax0 = _mm512_max_pd(_mm512_and_pd(x, abs_mask), vmax0);
+            neumaier_step_512_pd(&mut sum0, &mut comp0, _mm512_mul_pd(x, x));
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load fills inactive lanes with `0.0` (exact identity for both max and sq-sum).
+        unsafe {
+            let x = _mm512_maskz_loadu_pd(k, ptr.add(i));
+            vmax0 = _mm512_max_pd(_mm512_and_pd(x, abs_mask), vmax0);
+            neumaier_step_512_pd(&mut sum0, &mut comp0, _mm512_mul_pd(x, x));
+        }
+    }
+
+    if _mm512_fpclass_pd_mask(sum0, FPCLASS_NON_FINITE) != 0 {
+        return norm_l2_f64_scaled_fallback(values);
+    }
+
+    // SAFETY: `vmax0` contains finite non-negative magnitudes.
+    let max_abs = unsafe { hmax_8_f64_avx512(vmax0) };
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    if !(F64_NORM_LO_SAFE..=F64_NORM_HI_SAFE).contains(&max_abs) {
+        return norm_l2_f64_scaled_fallback(values);
+    }
+
+    // SAFETY: AVX-512F + DQ + VL enabled in this function.
+    let sum_sq = unsafe { hsum_neumaier_512_pd(sum0, comp0) };
+    if sum_sq.is_finite() {
+        thaum::Elementary::sqrt(sum_sq)
+    } else {
+        norm_l2_f64_scaled_fallback(values)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn norm_l2_f32_avx512dq(values: &[f32]) -> f32 {
+    // Every finite `f32` squares in `f64` with zero overflow/underflow and zero rounding error
+    // (24-bit mantissa squared fits in 48 bits <= 53-bit `f64` mantissa). Accumulating 4-way
+    // `vfmadd231pd` into local `f64` block accumulators (32 iters = 1024 `f32` per block) and
+    // folding each block into compensated Neumaier `(sum, comp)` gives >47 bits of precision
+    // (>23 extra bits beyond `f32`) while saturating Zen 5's dual 512-bit FMA pipes.
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let mut sum0 = _mm512_setzero_pd();
+    let mut comp0 = _mm512_setzero_pd();
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        let block_end = (i + 1024).min(n - ((n - i) & 31));
+        let mut b0 = _mm512_setzero_pd();
+        let mut b1 = _mm512_setzero_pd();
+        let mut b2 = _mm512_setzero_pd();
+        let mut b3 = _mm512_setzero_pd();
+
+        while i < block_end {
+            // SAFETY: `i + 32 <= block_end <= n` guarantees 4 x 8-lane `f32` loads are in-bounds.
+            unsafe {
+                let x0 = _mm512_cvtps_pd(_mm256_loadu_ps(ptr.add(i)));
+                let x1 = _mm512_cvtps_pd(_mm256_loadu_ps(ptr.add(i + 8)));
+                let x2 = _mm512_cvtps_pd(_mm256_loadu_ps(ptr.add(i + 16)));
+                let x3 = _mm512_cvtps_pd(_mm256_loadu_ps(ptr.add(i + 24)));
+                b0 = _mm512_fmadd_pd(x0, x0, b0);
+                b1 = _mm512_fmadd_pd(x1, x1, b1);
+                b2 = _mm512_fmadd_pd(x2, x2, b2);
+                b3 = _mm512_fmadd_pd(x3, x3, b3);
+            }
+            i += 32;
+        }
+
+        let b01 = _mm512_add_pd(b0, b1);
+        let b23 = _mm512_add_pd(b2, b3);
+        let b_all = _mm512_add_pd(b01, b23);
+        if _mm512_fpclass_pd_mask(b_all, FPCLASS_NON_FINITE) != 0 {
+            for &x in values {
+                if x.is_nan() {
+                    return f32::NAN;
+                }
+            }
+            return f32::INFINITY;
+        }
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        unsafe { neumaier_step_512_pd(&mut sum0, &mut comp0, b_all) };
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees an 8-lane `f32` load is in-bounds.
+        unsafe {
+            let x = _mm512_cvtps_pd(_mm256_loadu_ps(ptr.add(i)));
+            neumaier_step_512_pd(&mut sum0, &mut comp0, _mm512_mul_pd(x, x));
+        }
+        i += 8;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: AVX-512VL zero-masked 256-bit load reads only `i..n`; inactive lanes are `0.0`.
+        unsafe {
+            let x = _mm512_cvtps_pd(_mm256_maskz_loadu_ps(k, ptr.add(i)));
+            neumaier_step_512_pd(&mut sum0, &mut comp0, _mm512_mul_pd(x, x));
+        }
+    }
+
+    if _mm512_fpclass_pd_mask(sum0, FPCLASS_NON_FINITE) == 0 {
+        // SAFETY: AVX-512F + DQ + VL enabled in this function.
+        let sum_sq = unsafe { hsum_neumaier_512_pd(sum0, comp0) };
+        if sum_sq.is_finite() {
+            let res = thaum::Elementary::sqrt(sum_sq) as f32;
+            return if res == 0.0 { 0.0 } else { res };
+        }
+    }
+
+    // Non-finite fallback: NaN takes precedence over infinity.
+    for &x in values {
+        if x.is_nan() {
+            return f32::NAN;
+        }
+    }
+    f32::INFINITY
 }
 
 #[target_feature(enable = "avx512f")]
@@ -3151,12 +5189,52 @@ unsafe fn argmin_argmax_f64_avx512(values: &[f64]) -> (usize, usize) {
         return argmin_argmax_f64_scalar(values);
     }
 
-    // Stage 2: find exact earliest index matching `min_s` and `max_s` with early exit.
+    // Stage 2: 4x-unrolled search for earliest index matching `min_s` and `max_s` with early exit.
     let vmin_b = _mm512_set1_pd(min_s);
     let vmax_b = _mm512_set1_pd(max_s);
     let mut min_idx = usize::MAX;
     let mut max_idx = usize::MAX;
     let mut j = 0usize;
+
+    while j + 32 <= n {
+        // SAFETY: `j + 32 <= n` guarantees 32 elements are readable.
+        let (km0, kx0, km1, kx1, km2, kx2, km3, kx3) = unsafe {
+            let x0 = _mm512_loadu_pd(ptr.add(j));
+            let x1 = _mm512_loadu_pd(ptr.add(j + 8));
+            let x2 = _mm512_loadu_pd(ptr.add(j + 16));
+            let x3 = _mm512_loadu_pd(ptr.add(j + 24));
+            (
+                _mm512_cmp_pd_mask(x0, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x0, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x1, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x1, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x2, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x2, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x3, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_pd_mask(x3, vmax_b, _CMP_EQ_OQ),
+            )
+        };
+        let km_all = u32::from(km0)
+            | (u32::from(km1) << 8)
+            | (u32::from(km2) << 16)
+            | (u32::from(km3) << 24);
+        let kx_all = u32::from(kx0)
+            | (u32::from(kx1) << 8)
+            | (u32::from(kx2) << 16)
+            | (u32::from(kx3) << 24);
+        if (km_all | kx_all) != 0 {
+            if min_idx == usize::MAX && km_all != 0 {
+                min_idx = j + km_all.trailing_zeros() as usize;
+            }
+            if max_idx == usize::MAX && kx_all != 0 {
+                max_idx = j + kx_all.trailing_zeros() as usize;
+            }
+            if min_idx != usize::MAX && max_idx != usize::MAX {
+                return (min_idx, max_idx);
+            }
+        }
+        j += 32;
+    }
 
     while j + 8 <= n {
         // SAFETY: `j + 8 <= n` guarantees 8 elements are readable.
@@ -3177,18 +5255,22 @@ unsafe fn argmin_argmax_f64_avx512(values: &[f64]) -> (usize, usize) {
         j += 8;
     }
 
-    while j < n {
-        let v = values[j];
-        if min_idx == usize::MAX && v == min_s {
-            min_idx = j;
+    let rem = n - j;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: zero-masked load reads only `j..n`; masked compares ignore inactive lanes.
+        let x = unsafe { _mm512_maskz_loadu_pd(k, ptr.add(j)) };
+        let km = _mm512_mask_cmp_pd_mask(k, x, vmin_b, _CMP_EQ_OQ);
+        let kx = _mm512_mask_cmp_pd_mask(k, x, vmax_b, _CMP_EQ_OQ);
+        if min_idx == usize::MAX && km != 0 {
+            min_idx = j + km.trailing_zeros() as usize;
         }
-        if max_idx == usize::MAX && v == max_s {
-            max_idx = j;
+        if max_idx == usize::MAX && kx != 0 {
+            max_idx = j + kx.trailing_zeros() as usize;
         }
         if min_idx != usize::MAX && max_idx != usize::MAX {
             return (min_idx, max_idx);
         }
-        j += 1;
     }
 
     argmin_argmax_f64_scalar(values)
@@ -3279,6 +5361,46 @@ unsafe fn argmin_argmax_f32_avx512(values: &[f32]) -> (usize, usize) {
     let mut max_idx = usize::MAX;
     let mut j = 0usize;
 
+    while j + 64 <= n {
+        // SAFETY: `j + 64 <= n` guarantees 64 elements are readable.
+        let (km0, kx0, km1, kx1, km2, kx2, km3, kx3) = unsafe {
+            let x0 = _mm512_loadu_ps(ptr.add(j));
+            let x1 = _mm512_loadu_ps(ptr.add(j + 16));
+            let x2 = _mm512_loadu_ps(ptr.add(j + 32));
+            let x3 = _mm512_loadu_ps(ptr.add(j + 48));
+            (
+                _mm512_cmp_ps_mask(x0, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x0, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x1, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x1, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x2, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x2, vmax_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x3, vmin_b, _CMP_EQ_OQ),
+                _mm512_cmp_ps_mask(x3, vmax_b, _CMP_EQ_OQ),
+            )
+        };
+        let km_all = u64::from(km0)
+            | (u64::from(km1) << 16)
+            | (u64::from(km2) << 32)
+            | (u64::from(km3) << 48);
+        let kx_all = u64::from(kx0)
+            | (u64::from(kx1) << 16)
+            | (u64::from(kx2) << 32)
+            | (u64::from(kx3) << 48);
+        if (km_all | kx_all) != 0 {
+            if min_idx == usize::MAX && km_all != 0 {
+                min_idx = j + km_all.trailing_zeros() as usize;
+            }
+            if max_idx == usize::MAX && kx_all != 0 {
+                max_idx = j + kx_all.trailing_zeros() as usize;
+            }
+            if min_idx != usize::MAX && max_idx != usize::MAX {
+                return (min_idx, max_idx);
+            }
+        }
+        j += 64;
+    }
+
     while j + 16 <= n {
         // SAFETY: `j + 16 <= n` guarantees 16 elements are readable.
         let x = unsafe { _mm512_loadu_ps(ptr.add(j)) };
@@ -3298,18 +5420,22 @@ unsafe fn argmin_argmax_f32_avx512(values: &[f32]) -> (usize, usize) {
         j += 16;
     }
 
-    while j < n {
-        let v = values[j];
-        if min_idx == usize::MAX && v == min_s {
-            min_idx = j;
+    let rem = n - j;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: zero-masked load reads only `j..n`; masked compares ignore inactive lanes.
+        let x = unsafe { _mm512_maskz_loadu_ps(k, ptr.add(j)) };
+        let km = _mm512_mask_cmp_ps_mask(k, x, vmin_b, _CMP_EQ_OQ);
+        let kx = _mm512_mask_cmp_ps_mask(k, x, vmax_b, _CMP_EQ_OQ);
+        if min_idx == usize::MAX && km != 0 {
+            min_idx = j + km.trailing_zeros() as usize;
         }
-        if max_idx == usize::MAX && v == max_s {
-            max_idx = j;
+        if max_idx == usize::MAX && kx != 0 {
+            max_idx = j + kx.trailing_zeros() as usize;
         }
         if min_idx != usize::MAX && max_idx != usize::MAX {
             return (min_idx, max_idx);
         }
-        j += 1;
     }
 
     argmin_argmax_f32_scalar(values)
@@ -3543,16 +5669,70 @@ unsafe fn argmin_argmax_chunks_f64_avx512(
     let n = values.len();
     let ptr = values.as_ptr();
     if chunk_size == 8 {
-        for (c, dst) in out.iter_mut().enumerate() {
+        let mut c = 0usize;
+        let num_chunks = out.len();
+        while c + 4 <= num_chunks && (c + 4) * 8 <= n {
+            let s0 = c * 8;
+            // SAFETY: `(c + 4) * 8 <= n` guarantees 32 readable `f64` elements.
+            unsafe {
+                let v0 = _mm512_loadu_pd(ptr.add(s0));
+                let v1 = _mm512_loadu_pd(ptr.add(s0 + 8));
+                let v2 = _mm512_loadu_pd(ptr.add(s0 + 16));
+                let v3 = _mm512_loadu_pd(ptr.add(s0 + 24));
+                let (lo0, hi0) = hminmax_8_f64_avx512(v0, v0);
+                let (lo1, hi1) = hminmax_8_f64_avx512(v1, v1);
+                let (lo2, hi2) = hminmax_8_f64_avx512(v2, v2);
+                let (lo3, hi3) = hminmax_8_f64_avx512(v3, v3);
+                let km0 = _mm512_cmp_pd_mask(v0, _mm512_set1_pd(lo0), _CMP_EQ_OQ);
+                let kx0 = _mm512_cmp_pd_mask(v0, _mm512_set1_pd(hi0), _CMP_EQ_OQ);
+                let km1 = _mm512_cmp_pd_mask(v1, _mm512_set1_pd(lo1), _CMP_EQ_OQ);
+                let kx1 = _mm512_cmp_pd_mask(v1, _mm512_set1_pd(hi1), _CMP_EQ_OQ);
+                let km2 = _mm512_cmp_pd_mask(v2, _mm512_set1_pd(lo2), _CMP_EQ_OQ);
+                let kx2 = _mm512_cmp_pd_mask(v2, _mm512_set1_pd(hi2), _CMP_EQ_OQ);
+                let km3 = _mm512_cmp_pd_mask(v3, _mm512_set1_pd(lo3), _CMP_EQ_OQ);
+                let kx3 = _mm512_cmp_pd_mask(v3, _mm512_set1_pd(hi3), _CMP_EQ_OQ);
+                if (km0 != 0 && kx0 != 0)
+                    && (km1 != 0 && kx1 != 0)
+                    && (km2 != 0 && kx2 != 0)
+                    && (km3 != 0 && kx3 != 0)
+                {
+                    out[c] = (
+                        base_offset + s0 + km0.trailing_zeros() as usize,
+                        base_offset + s0 + kx0.trailing_zeros() as usize,
+                    );
+                    out[c + 1] = (
+                        base_offset + s0 + 8 + km1.trailing_zeros() as usize,
+                        base_offset + s0 + 8 + kx1.trailing_zeros() as usize,
+                    );
+                    out[c + 2] = (
+                        base_offset + s0 + 16 + km2.trailing_zeros() as usize,
+                        base_offset + s0 + 16 + kx2.trailing_zeros() as usize,
+                    );
+                    out[c + 3] = (
+                        base_offset + s0 + 24 + km3.trailing_zeros() as usize,
+                        base_offset + s0 + 24 + kx3.trailing_zeros() as usize,
+                    );
+                } else {
+                    for k in 0..4 {
+                        let st = s0 + k * 8;
+                        let (mi, ma) = argmin_argmax_f64_scalar(&values[st..st + 8]);
+                        out[c + k] = (base_offset + st + mi, base_offset + st + ma);
+                    }
+                }
+            }
+            c += 4;
+        }
+        while c < num_chunks {
             let start = c * 8;
             if start + 8 <= n {
                 // SAFETY: `start + 8 <= n` guarantees 8 readable elements.
                 let (mi, ma) = unsafe { argmin_argmax_8_f64_avx512(ptr.add(start)) };
-                *dst = (base_offset + start + mi, base_offset + start + ma);
+                out[c] = (base_offset + start + mi, base_offset + start + ma);
             } else {
                 let (mi, ma) = argmin_argmax_f64_scalar(&values[start..n]);
-                *dst = (base_offset + start + mi, base_offset + start + ma);
+                out[c] = (base_offset + start + mi, base_offset + start + ma);
             }
+            c += 1;
         }
         return;
     }
@@ -3643,4 +5823,983 @@ unsafe fn argmin_argmax_chunks_f32_avx2(
         let (mi, ma) = unsafe { argmin_argmax_f32_avx2(&values[start..end]) };
         *dst = (base_offset + start + mi, base_offset + start + ma);
     }
+}
+
+/// Fused single-pass `all_finite` + chunked `(argmin, argmax)` for `WaveformPyramid` (`f64`).
+/// Returns `false` if any element in `values` is non-finite (`NaN` or `±Inf`).
+pub(crate) fn argmin_argmax_chunks_f64_checked(
+    values: &[f64],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    if has_avx512_dq_vl() {
+        // SAFETY: AVX-512F + DQ + VL verified.
+        unsafe { argmin_argmax_chunks_f64_checked_avx512dq(values, chunk_size, base_offset, out) }
+    } else {
+        if !all_finite_f64(values) {
+            return false;
+        }
+        argmin_argmax_chunks_f64(values, chunk_size, base_offset, out);
+        true
+    }
+}
+
+/// Fused single-pass `all_finite` + chunked `(argmin, argmax)` for `WaveformPyramid` (`f32`).
+pub(crate) fn argmin_argmax_chunks_f32_checked(
+    values: &[f32],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    if has_avx512_dq_vl() {
+        // SAFETY: AVX-512F + DQ + VL verified.
+        unsafe { argmin_argmax_chunks_f32_checked_avx512dq(values, chunk_size, base_offset, out) }
+    } else {
+        if !all_finite_f32(values) {
+            return false;
+        }
+        argmin_argmax_chunks_f32(values, chunk_size, base_offset, out);
+        true
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn argmin_argmax_chunks_f64_checked_avx512dq(
+    values: &[f64],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    let n = values.len();
+    let ptr = values.as_ptr();
+    if chunk_size == 8 {
+        let mut c = 0usize;
+        let num_chunks = out.len();
+        while c + 4 <= num_chunks && (c + 4) * 8 <= n {
+            let s0 = c * 8;
+            // SAFETY: `(c + 4) * 8 <= n` guarantees 32 readable `f64` elements.
+            unsafe {
+                let v0 = _mm512_loadu_pd(ptr.add(s0));
+                let v1 = _mm512_loadu_pd(ptr.add(s0 + 8));
+                let v2 = _mm512_loadu_pd(ptr.add(s0 + 16));
+                let v3 = _mm512_loadu_pd(ptr.add(s0 + 24));
+                let nf = _mm512_fpclass_pd_mask(v0, FPCLASS_NON_FINITE)
+                    | _mm512_fpclass_pd_mask(v1, FPCLASS_NON_FINITE)
+                    | _mm512_fpclass_pd_mask(v2, FPCLASS_NON_FINITE)
+                    | _mm512_fpclass_pd_mask(v3, FPCLASS_NON_FINITE);
+                if nf != 0 {
+                    return false;
+                }
+                let (lo0, hi0) = hminmax_8_f64_avx512(v0, v0);
+                let (lo1, hi1) = hminmax_8_f64_avx512(v1, v1);
+                let (lo2, hi2) = hminmax_8_f64_avx512(v2, v2);
+                let (lo3, hi3) = hminmax_8_f64_avx512(v3, v3);
+                let mi0 = _mm512_cmp_pd_mask(v0, _mm512_set1_pd(lo0), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let ma0 = _mm512_cmp_pd_mask(v0, _mm512_set1_pd(hi0), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let mi1 = _mm512_cmp_pd_mask(v1, _mm512_set1_pd(lo1), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let ma1 = _mm512_cmp_pd_mask(v1, _mm512_set1_pd(hi1), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let mi2 = _mm512_cmp_pd_mask(v2, _mm512_set1_pd(lo2), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let ma2 = _mm512_cmp_pd_mask(v2, _mm512_set1_pd(hi2), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let mi3 = _mm512_cmp_pd_mask(v3, _mm512_set1_pd(lo3), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                let ma3 = _mm512_cmp_pd_mask(v3, _mm512_set1_pd(hi3), _CMP_EQ_OQ).trailing_zeros()
+                    as usize;
+                out[c] = (base_offset + s0 + mi0, base_offset + s0 + ma0);
+                out[c + 1] = (base_offset + s0 + 8 + mi1, base_offset + s0 + 8 + ma1);
+                out[c + 2] = (base_offset + s0 + 16 + mi2, base_offset + s0 + 16 + ma2);
+                out[c + 3] = (base_offset + s0 + 24 + mi3, base_offset + s0 + 24 + ma3);
+            }
+            c += 4;
+        }
+        while c < num_chunks {
+            let start = c * 8;
+            if start + 8 <= n {
+                // SAFETY: `start + 8 <= n` guarantees 8 readable `f64` elements.
+                unsafe {
+                    let v = _mm512_loadu_pd(ptr.add(start));
+                    if _mm512_fpclass_pd_mask(v, FPCLASS_NON_FINITE) != 0 {
+                        return false;
+                    }
+                    let (lo, hi) = hminmax_8_f64_avx512(v, v);
+                    let mi = _mm512_cmp_pd_mask(v, _mm512_set1_pd(lo), _CMP_EQ_OQ).trailing_zeros()
+                        as usize;
+                    let ma = _mm512_cmp_pd_mask(v, _mm512_set1_pd(hi), _CMP_EQ_OQ).trailing_zeros()
+                        as usize;
+                    out[c] = (base_offset + start + mi, base_offset + start + ma);
+                }
+            } else {
+                let tail = &values[start..n];
+                if !tail.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                let (mi, ma) = argmin_argmax_f64_scalar(tail);
+                out[c] = (base_offset + start + mi, base_offset + start + ma);
+            }
+            c += 1;
+        }
+        return true;
+    }
+
+    // General chunk sizes: validate chunk batch with `vfpclasspd` (hot in L1) then scan.
+    // SAFETY: AVX-512F + DQ + VL enabled in this function.
+    if unsafe { has_fpclass_f64_avx512dq::<FPCLASS_NON_FINITE>(values) } {
+        return false;
+    }
+    // SAFETY: AVX-512F enabled in this function.
+    unsafe { argmin_argmax_chunks_f64_avx512(values, chunk_size, base_offset, out) };
+    true
+}
+
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn argmin_argmax_chunks_f32_checked_avx512dq(
+    values: &[f32],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    // SAFETY: AVX-512F + DQ + VL enabled in this function.
+    if unsafe { has_fpclass_f32_avx512dq::<FPCLASS_NON_FINITE>(values) } {
+        return false;
+    }
+    // SAFETY: AVX-512F enabled in this function.
+    unsafe { argmin_argmax_chunks_f32_avx512(values, chunk_size, base_offset, out) };
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Streaming copy for >48 MiB unit/temperature identity transfers
+// ---------------------------------------------------------------------------
+
+pub(crate) fn copy_f64(src: &[f64], dst: &mut [f64]) {
+    debug_assert_eq!(src.len(), dst.len());
+    if src.len() > NT_F64_MIN_LEN && has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F support and slices have equal length.
+        unsafe { copy_f64_nt_avx512(src, dst) };
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
+pub(crate) fn copy_f32(src: &[f32], dst: &mut [f32]) {
+    debug_assert_eq!(src.len(), dst.len());
+    if src.len() > NT_F32_MIN_LEN && has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F support and slices have equal length.
+        unsafe { copy_f32_nt_avx512(src, dst) };
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn copy_f64_nt_avx512(src: &[f64], dst: &mut [f64]) {
+    let n = src.len();
+    let ps = src.as_ptr();
+    let pd = dst.as_mut_ptr();
+    let mut i = 0usize;
+
+    let misalign = (pd as usize) & 63;
+    if misalign != 0 {
+        let head = (64 - misalign) >> 3;
+        let k = ((1u16 << head) - 1) as __mmask8;
+        // SAFETY: `head < 8 < n`; masked ops touch only `0..head`.
+        unsafe {
+            _mm512_mask_storeu_pd(pd, k, _mm512_maskz_loadu_pd(k, ps));
+        }
+        i = head;
+    }
+    debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+    while i + 32 <= n {
+        // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 32 <= n`.
+        unsafe {
+            let v0 = _mm512_loadu_pd(ps.add(i));
+            let v1 = _mm512_loadu_pd(ps.add(i + 8));
+            let v2 = _mm512_loadu_pd(ps.add(i + 16));
+            let v3 = _mm512_loadu_pd(ps.add(i + 24));
+            _mm512_stream_pd(pd.add(i), v0);
+            _mm512_stream_pd(pd.add(i + 8), v1);
+            _mm512_stream_pd(pd.add(i + 16), v2);
+            _mm512_stream_pd(pd.add(i + 24), v3);
+        }
+        i += 32;
+    }
+
+    while i + 8 <= n {
+        // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 8 <= n`.
+        unsafe {
+            _mm512_stream_pd(pd.add(i), _mm512_loadu_pd(ps.add(i)));
+        }
+        i += 8;
+    }
+
+    _mm_sfence();
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u16 << rem) - 1) as __mmask8;
+        // SAFETY: `rem in 1..=7`; masked ops touch only `i..n`.
+        unsafe {
+            _mm512_mask_storeu_pd(pd.add(i), k, _mm512_maskz_loadu_pd(k, ps.add(i)));
+        }
+    }
+}
+
+#[target_feature(enable = "avx512f")]
+unsafe fn copy_f32_nt_avx512(src: &[f32], dst: &mut [f32]) {
+    let n = src.len();
+    let ps = src.as_ptr();
+    let pd = dst.as_mut_ptr();
+    let mut i = 0usize;
+
+    let misalign = (pd as usize) & 63;
+    if misalign != 0 {
+        let head = (64 - misalign) >> 2;
+        let k = ((1u32 << head) - 1) as __mmask16;
+        // SAFETY: `head < 16 < n`; masked ops touch only `0..head`.
+        unsafe {
+            _mm512_mask_storeu_ps(pd, k, _mm512_maskz_loadu_ps(k, ps));
+        }
+        i = head;
+    }
+    debug_assert_eq!((pd.wrapping_add(i) as usize) & 63, 0);
+
+    while i + 64 <= n {
+        // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 64 <= n`.
+        unsafe {
+            let v0 = _mm512_loadu_ps(ps.add(i));
+            let v1 = _mm512_loadu_ps(ps.add(i + 16));
+            let v2 = _mm512_loadu_ps(ps.add(i + 32));
+            let v3 = _mm512_loadu_ps(ps.add(i + 48));
+            _mm512_stream_ps(pd.add(i), v0);
+            _mm512_stream_ps(pd.add(i + 16), v1);
+            _mm512_stream_ps(pd.add(i + 32), v2);
+            _mm512_stream_ps(pd.add(i + 48), v3);
+        }
+        i += 64;
+    }
+
+    while i + 16 <= n {
+        // SAFETY: `pd.add(i)` is 64-byte aligned and `i + 16 <= n`.
+        unsafe {
+            _mm512_stream_ps(pd.add(i), _mm512_loadu_ps(ps.add(i)));
+        }
+        i += 16;
+    }
+
+    _mm_sfence();
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = ((1u32 << rem) - 1) as __mmask16;
+        // SAFETY: `rem in 1..=15`; masked ops touch only `i..n`.
+        unsafe {
+            _mm512_mask_storeu_ps(pd.add(i), k, _mm512_maskz_loadu_ps(k, ps.add(i)));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AVX-512BW 64-byte/cycle ASCII lexer / delimiter / whitespace scanner
+// ---------------------------------------------------------------------------
+
+pub(crate) fn lex_is_ascii(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_is_ascii_avx512bw(bytes) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_is_ascii_avx2(bytes) }
+    } else {
+        bytes.is_ascii()
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_is_ascii_avx512bw(bytes: &[u8]) -> bool {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+
+    while i + 256 <= n {
+        // SAFETY: `i + 256 <= n` guarantees 256 bytes are readable.
+        let any_hi = unsafe {
+            let v0 = _mm512_loadu_si512(ptr.add(i).cast());
+            let v1 = _mm512_loadu_si512(ptr.add(i + 64).cast());
+            let v2 = _mm512_loadu_si512(ptr.add(i + 128).cast());
+            let v3 = _mm512_loadu_si512(ptr.add(i + 192).cast());
+            let acc = _mm512_or_si512(_mm512_or_si512(v0, v1), _mm512_or_si512(v2, v3));
+            _mm512_movepi8_mask(acc)
+        };
+        if any_hi != 0 {
+            return false;
+        }
+        i += 256;
+    }
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(i).cast()) };
+        if _mm512_movepi8_mask(v) != 0 {
+            return false;
+        }
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: zero-masked load reads only `i..n`; inactive lanes are `0` (ASCII).
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        if _mm512_movepi8_mask(v) != 0 {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_is_ascii_avx2(bytes: &[u8]) -> bool {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i).cast()) };
+        if _mm256_movemask_epi8(v) != 0 {
+            return false;
+        }
+        i += 32;
+    }
+    bytes[i..].is_ascii()
+}
+
+pub(crate) fn lex_skip_ascii_whitespace(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_skip_ascii_whitespace_avx512bw(bytes) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_skip_ascii_whitespace_avx2(bytes) }
+    } else {
+        let mut i = 0usize;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        i
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+#[inline]
+unsafe fn avx512bw_ws_lut() -> __m512i {
+    // 2-instruction ASCII whitespace classifier (`vpshufb` + `vpcmpeqb`):
+    // Low-nibble table mapping: 0x0 -> 0x20 (' '), 0x9 -> 0x09 ('\t'),
+    // 0xA -> 0x0A ('\n'), 0xD -> 0x0D ('\r'), all other nibbles -> 0x00.
+    // Any byte with low nibble != 0 cannot equal 0x00, any byte >= 0x80 yields
+    // 0x00 from `vpshufb` (and cannot equal 0x00), and among low-nibble-0 bytes
+    // only 0x20 equals 0x20. Exact across all 256 byte values!
+    let lane = _mm_setr_epi8(
+        0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0A, 0x00, 0x00, 0x0D, 0x00,
+        0x00,
+    );
+    _mm512_broadcast_i32x4(lane)
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_skip_ascii_whitespace_avx512bw(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    // SAFETY: AVX-512BW + VL enabled in this function.
+    let ws_lut = unsafe { avx512bw_ws_lut() };
+    let mut i = 0usize;
+
+    while i + 256 <= n {
+        // SAFETY: `i + 256 <= n` guarantees 256 bytes are readable.
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                _mm512_loadu_si512(ptr.add(i).cast()),
+                _mm512_loadu_si512(ptr.add(i + 64).cast()),
+                _mm512_loadu_si512(ptr.add(i + 128).cast()),
+                _mm512_loadu_si512(ptr.add(i + 192).cast()),
+            )
+        };
+        let m0 = _mm512_cmpeq_epi8_mask(v0, _mm512_shuffle_epi8(ws_lut, v0));
+        let m1 = _mm512_cmpeq_epi8_mask(v1, _mm512_shuffle_epi8(ws_lut, v1));
+        let m2 = _mm512_cmpeq_epi8_mask(v2, _mm512_shuffle_epi8(ws_lut, v2));
+        let m3 = _mm512_cmpeq_epi8_mask(v3, _mm512_shuffle_epi8(ws_lut, v3));
+        if (m0 & m1 & m2 & m3) != u64::MAX {
+            if m0 != u64::MAX {
+                return i + (!m0).trailing_zeros() as usize;
+            }
+            if m1 != u64::MAX {
+                return i + 64 + (!m1).trailing_zeros() as usize;
+            }
+            if m2 != u64::MAX {
+                return i + 128 + (!m2).trailing_zeros() as usize;
+            }
+            return i + 192 + (!m3).trailing_zeros() as usize;
+        }
+        i += 256;
+    }
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(i).cast()) };
+        let ws = _mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(ws_lut, v));
+        if ws != u64::MAX {
+            return i + (!ws).trailing_zeros() as usize;
+        }
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: zero-masked load reads only `i..n`; inactive lanes are `0` (non-ws), masked by `k`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        let ws = _mm512_mask_cmpeq_epi8_mask(k, v, _mm512_shuffle_epi8(ws_lut, v));
+        let non_ws = (!ws) & k;
+        if non_ws != 0 {
+            return i + non_ws.trailing_zeros() as usize;
+        }
+    }
+
+    n
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_skip_ascii_whitespace_avx2(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let v_sp = _mm256_set1_epi8(b' ' as i8);
+    let v_tab = _mm256_set1_epi8(b'\t' as i8);
+    let v_cr = _mm256_set1_epi8(b'\r' as i8);
+    let v_nl = _mm256_set1_epi8(b'\n' as i8);
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i).cast()) };
+        let eq = _mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v_sp), _mm256_cmpeq_epi8(v, v_tab)),
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v_cr), _mm256_cmpeq_epi8(v, v_nl)),
+        );
+        let ws = _mm256_movemask_epi8(eq) as u32;
+        if ws != u32::MAX {
+            return i + (!ws).trailing_zeros() as usize;
+        }
+        i += 32;
+    }
+
+    while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn lex_find_byte(bytes: &[u8], needle: u8) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_find_byte_avx512bw(bytes, needle) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_find_byte_avx2(bytes, needle) }
+    } else {
+        bytes.iter().position(|&b| b == needle)
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_find_byte_avx512bw(bytes: &[u8], needle: u8) -> Option<usize> {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let vn = _mm512_set1_epi8(needle as i8);
+    let mut i = 0usize;
+
+    while i + 256 <= n {
+        // SAFETY: `i + 256 <= n` guarantees 256 bytes are readable.
+        let (m0, m1, m2, m3) = unsafe {
+            (
+                _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(ptr.add(i).cast()), vn),
+                _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(ptr.add(i + 64).cast()), vn),
+                _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(ptr.add(i + 128).cast()), vn),
+                _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(ptr.add(i + 192).cast()), vn),
+            )
+        };
+        if (m0 | m1 | m2 | m3) != 0 {
+            if m0 != 0 {
+                return Some(i + m0.trailing_zeros() as usize);
+            }
+            if m1 != 0 {
+                return Some(i + 64 + m1.trailing_zeros() as usize);
+            }
+            if m2 != 0 {
+                return Some(i + 128 + m2.trailing_zeros() as usize);
+            }
+            return Some(i + 192 + m3.trailing_zeros() as usize);
+        }
+        i += 256;
+    }
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let m = unsafe { _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(ptr.add(i).cast()), vn) };
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: masked load + masked compare touches only `i..n`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        let m = _mm512_mask_cmpeq_epi8_mask(k, v, vn);
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+    }
+
+    None
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_find_byte_avx2(bytes: &[u8], needle: u8) -> Option<usize> {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let vn = _mm256_set1_epi8(needle as i8);
+    let mut i = 0usize;
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let m = unsafe {
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i).cast()), vn))
+        } as u32;
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+        i += 32;
+    }
+    bytes[i..].iter().position(|&b| b == needle).map(|o| i + o)
+}
+
+pub(crate) fn lex_find_any_byte4(bytes: &[u8], needles: [u8; 4]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_find_any_byte4_avx512bw(bytes, needles) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_find_any_byte4_avx2(bytes, needles) }
+    } else {
+        let [n0, n1, n2, n3] = needles;
+        bytes
+            .iter()
+            .position(|&b| b == n0 || b == n1 || b == n2 || b == n3)
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_find_any_byte4_avx512bw(bytes: &[u8], needles: [u8; 4]) -> Option<usize> {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let v0 = _mm512_set1_epi8(needles[0] as i8);
+    let v1 = _mm512_set1_epi8(needles[1] as i8);
+    let v2 = _mm512_set1_epi8(needles[2] as i8);
+    let v3 = _mm512_set1_epi8(needles[3] as i8);
+    let mut i = 0usize;
+
+    while i + 128 <= n {
+        // SAFETY: `i + 128 <= n` guarantees 128 bytes are readable.
+        let (a, b) = unsafe {
+            (
+                _mm512_loadu_si512(ptr.add(i).cast()),
+                _mm512_loadu_si512(ptr.add(i + 64).cast()),
+            )
+        };
+        let ma = (_mm512_cmpeq_epi8_mask(a, v0) | _mm512_cmpeq_epi8_mask(a, v1))
+            | (_mm512_cmpeq_epi8_mask(a, v2) | _mm512_cmpeq_epi8_mask(a, v3));
+        let mb = (_mm512_cmpeq_epi8_mask(b, v0) | _mm512_cmpeq_epi8_mask(b, v1))
+            | (_mm512_cmpeq_epi8_mask(b, v2) | _mm512_cmpeq_epi8_mask(b, v3));
+        if (ma | mb) != 0 {
+            if ma != 0 {
+                return Some(i + ma.trailing_zeros() as usize);
+            }
+            return Some(i + 64 + mb.trailing_zeros() as usize);
+        }
+        i += 128;
+    }
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(i).cast()) };
+        let m = (_mm512_cmpeq_epi8_mask(v, v0) | _mm512_cmpeq_epi8_mask(v, v1))
+            | (_mm512_cmpeq_epi8_mask(v, v2) | _mm512_cmpeq_epi8_mask(v, v3));
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: masked load + masked compares touch only `i..n`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        let m = _mm512_mask_cmpeq_epi8_mask(k, v, v0)
+            | _mm512_mask_cmpeq_epi8_mask(k, v, v1)
+            | _mm512_mask_cmpeq_epi8_mask(k, v, v2)
+            | _mm512_mask_cmpeq_epi8_mask(k, v, v3);
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+    }
+
+    None
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_find_any_byte4_avx2(bytes: &[u8], needles: [u8; 4]) -> Option<usize> {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let v0 = _mm256_set1_epi8(needles[0] as i8);
+    let v1 = _mm256_set1_epi8(needles[1] as i8);
+    let v2 = _mm256_set1_epi8(needles[2] as i8);
+    let v3 = _mm256_set1_epi8(needles[3] as i8);
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i).cast()) };
+        let eq = _mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v0), _mm256_cmpeq_epi8(v, v1)),
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v2), _mm256_cmpeq_epi8(v, v3)),
+        );
+        let m = _mm256_movemask_epi8(eq) as u32;
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+        i += 32;
+    }
+
+    let [n0, n1, n2, n3] = needles;
+    bytes[i..]
+        .iter()
+        .position(|&b| b == n0 || b == n1 || b == n2 || b == n3)
+        .map(|o| i + o)
+}
+
+pub(crate) fn lex_scan_ascii_digits(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_scan_ascii_digits_avx512bw(bytes) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_scan_ascii_digits_avx2(bytes) }
+    } else {
+        let mut i = 0usize;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        i
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_scan_ascii_digits_avx512bw(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let v_zero = _mm512_set1_epi8(b'0' as i8);
+    let v_nine = _mm512_set1_epi8(9);
+    let mut i = 0usize;
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(i).cast()) };
+        let non_digit = _mm512_cmpgt_epu8_mask(_mm512_sub_epi8(v, v_zero), v_nine);
+        if non_digit != 0 {
+            return i + non_digit.trailing_zeros() as usize;
+        }
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: masked load + masked unsigned compare touches only `i..n`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        let non_digit = _mm512_mask_cmpgt_epu8_mask(k, _mm512_sub_epi8(v, v_zero), v_nine);
+        if non_digit != 0 {
+            return i + non_digit.trailing_zeros() as usize;
+        }
+    }
+
+    n
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_scan_ascii_digits_avx2(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    // Map [b'0'..=b'9'] to [-128..=-119] so signed `cmpgt(v_lo, -119)` flags non-digits.
+    let v_bias = _mm256_set1_epi8((b'0'.wrapping_add(128)) as i8);
+    let v_lim = _mm256_set1_epi8((-128_i8) + 9);
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i).cast()) };
+        let shifted = _mm256_sub_epi8(v, v_bias);
+        let non_digit = _mm256_movemask_epi8(_mm256_cmpgt_epi8(shifted, v_lim)) as u32;
+        if non_digit != 0 {
+            return i + non_digit.trailing_zeros() as usize;
+        }
+        i += 32;
+    }
+
+    while i < n && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn lex_split_whitespace_ranges(bytes: &[u8], out: &mut [(usize, usize)]) -> usize {
+    if bytes.is_empty() || out.is_empty() {
+        return 0;
+    }
+    if has_avx512_bw_vl() {
+        // SAFETY: `has_avx512_bw_vl()` verified AVX-512BW + VL support.
+        unsafe { lex_split_whitespace_ranges_avx512bw(bytes, out) }
+    } else if has_avx2() {
+        // SAFETY: `has_avx2()` verified AVX2 support.
+        unsafe { lex_split_whitespace_ranges_avx2(bytes, out) }
+    } else {
+        lex_split_whitespace_ranges_scalar(bytes, out)
+    }
+}
+
+fn lex_split_whitespace_ranges_scalar(bytes: &[u8], out: &mut [(usize, usize)]) -> usize {
+    let mut count = 0usize;
+    let mut i = 0usize;
+    let n = bytes.len();
+    while i < n && count < out.len() {
+        while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let start = i;
+        while i < n && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        out[count] = (start, i);
+        count += 1;
+    }
+    count
+}
+
+#[target_feature(enable = "avx512bw,avx512vl")]
+unsafe fn lex_split_whitespace_ranges_avx512bw(bytes: &[u8], out: &mut [(usize, usize)]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let cap = out.len();
+    // SAFETY: AVX-512BW + VL enabled in this function.
+    let ws_lut = unsafe { avx512bw_ws_lut() };
+
+    let mut count = 0usize;
+    let mut in_token = false;
+    let mut tok_start = 0usize;
+    let mut i = 0usize;
+
+    while i + 64 <= n {
+        // SAFETY: `i + 64 <= n` guarantees 64 bytes are readable.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(i).cast()) };
+        let ws = _mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(ws_lut, v));
+        let non_ws = !ws;
+        let prev = (non_ws << 1) | u64::from(in_token);
+        let mut starts = non_ws & !prev;
+        let mut ends = (!non_ws) & prev;
+
+        if in_token {
+            if ends == 0 {
+                i += 64;
+                continue;
+            }
+            let e = ends.trailing_zeros() as usize;
+            ends &= ends - 1;
+            out[count] = (tok_start, i + e);
+            count += 1;
+            in_token = false;
+            if count == cap {
+                return count;
+            }
+        }
+
+        while starts != 0 {
+            let s = starts.trailing_zeros() as usize;
+            starts &= starts - 1;
+            if ends != 0 {
+                let e = ends.trailing_zeros() as usize;
+                ends &= ends - 1;
+                out[count] = (i + s, i + e);
+                count += 1;
+                if count == cap {
+                    return count;
+                }
+            } else {
+                tok_start = i + s;
+                in_token = true;
+                break;
+            }
+        }
+
+        i += 64;
+    }
+
+    let rem = n - i;
+    if rem > 0 {
+        let k = (1u64 << rem) - 1;
+        // SAFETY: zero-masked load reads only `i..n`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(k, ptr.add(i).cast()) };
+        let ws = _mm512_mask_cmpeq_epi8_mask(k, v, _mm512_shuffle_epi8(ws_lut, v));
+        let non_ws = (!ws) & k;
+        let prev = (non_ws << 1) | u64::from(in_token);
+        let mut starts = non_ws & !prev;
+        let mut ends = (!non_ws) & prev;
+
+        if in_token {
+            let e = ends.trailing_zeros() as usize;
+            ends &= ends - 1;
+            out[count] = (tok_start, i + e);
+            count += 1;
+            if count == cap {
+                return count;
+            }
+        }
+
+        while starts != 0 {
+            let s = starts.trailing_zeros() as usize;
+            starts &= starts - 1;
+            let e = ends.trailing_zeros() as usize;
+            ends &= ends - 1;
+            out[count] = (i + s, i + e);
+            count += 1;
+            if count == cap {
+                return count;
+            }
+        }
+    } else if in_token && count < cap {
+        out[count] = (tok_start, n);
+        count += 1;
+    }
+
+    count
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn lex_split_whitespace_ranges_avx2(bytes: &[u8], out: &mut [(usize, usize)]) -> usize {
+    let n = bytes.len();
+    let ptr = bytes.as_ptr();
+    let cap = out.len();
+    let v_sp = _mm256_set1_epi8(b' ' as i8);
+    let v_tab = _mm256_set1_epi8(b'\t' as i8);
+    let v_cr = _mm256_set1_epi8(b'\r' as i8);
+    let v_nl = _mm256_set1_epi8(b'\n' as i8);
+
+    let mut count = 0usize;
+    let mut in_token = false;
+    let mut tok_start = 0usize;
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: `i + 32 <= n` guarantees 32 bytes are readable.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(i).cast()) };
+        let eq = _mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v_sp), _mm256_cmpeq_epi8(v, v_tab)),
+            _mm256_or_si256(_mm256_cmpeq_epi8(v, v_cr), _mm256_cmpeq_epi8(v, v_nl)),
+        );
+        let non_ws = !(_mm256_movemask_epi8(eq) as u32);
+        let prev = (non_ws << 1) | u32::from(in_token);
+        let mut starts = non_ws & !prev;
+        let mut ends = (!non_ws) & prev;
+
+        if in_token {
+            if ends == 0 {
+                i += 32;
+                continue;
+            }
+            let e = ends.trailing_zeros() as usize;
+            ends &= ends - 1;
+            out[count] = (tok_start, i + e);
+            count += 1;
+            in_token = false;
+            if count == cap {
+                return count;
+            }
+        }
+
+        while starts != 0 {
+            let s = starts.trailing_zeros() as usize;
+            starts &= starts - 1;
+            if ends != 0 {
+                let e = ends.trailing_zeros() as usize;
+                ends &= ends - 1;
+                out[count] = (i + s, i + e);
+                count += 1;
+                if count == cap {
+                    return count;
+                }
+            } else {
+                tok_start = i + s;
+                in_token = true;
+                break;
+            }
+        }
+
+        i += 32;
+    }
+
+    while i < n && count < cap {
+        let is_ws = matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n');
+        if in_token {
+            if is_ws {
+                out[count] = (tok_start, i);
+                count += 1;
+                in_token = false;
+            }
+        } else if !is_ws {
+            tok_start = i;
+            in_token = true;
+        }
+        i += 1;
+    }
+    if in_token && count < cap {
+        out[count] = (tok_start, n);
+        count += 1;
+    }
+
+    count
 }

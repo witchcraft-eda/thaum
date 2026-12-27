@@ -408,3 +408,123 @@ fn rejects_malformed_xml_invalid_values_uncertainties_and_units() {
         Err(DsiError::InvalidUnit(_))
     ));
 }
+
+#[test]
+fn streaming_xml_and_json_handle_v2_2_mu_custom_xmlns_cdata_and_strict_errors() {
+    // 1. Custom xmlns prefix inheritance, XML comments, CDATA, PI, and D-SI v2.2
+    //    measurementUncertaintyUnivariate (expandedMU + coverageIntervalMU).
+    let v2_xml = "\u{feff}<?xml version=\"1.0\"?>\
+<!-- header comment -->\
+<ptb:real xmlns:ptb=\"https://ptb.de/si\" extra=\"a &amp; b\">\
+  <ptb:label><![CDATA[Ref <V> & 1]]></ptb:label>\
+  <ptb:value> 12.5 <!-- inline comment --> </ptb:value>\
+  <ptb:unit>\\milli\\volt</ptb:unit>\
+  <ptb:measurementUncertaintyUnivariate>\
+    <ptb:expandedMU>\
+      <ptb:valueExpandedMU>0.25</ptb:valueExpandedMU>\
+      <ptb:coverageFactor>2</ptb:coverageFactor>\
+      <ptb:coverageProbability>0.95</ptb:coverageProbability>\
+      <ptb:distribution>rectangular</ptb:distribution>\
+    </ptb:expandedMU>\
+    <ptb:coverageIntervalMU>\
+      <ptb:valueStandardMU>0.125</ptb:valueStandardMU>\
+      <ptb:intervalMin>12.25</ptb:intervalMin>\
+      <ptb:intervalMax>12.75</ptb:intervalMax>\
+      <ptb:coverageProbability>0.95</ptb:coverageProbability>\
+      <ptb:distribution>custom-dist</ptb:distribution>\
+    </ptb:coverageIntervalMU>\
+  </ptb:measurementUncertaintyUnivariate>\
+  <other:ignored xmlns:other=\"https://example.org/x\" k=\"1\"><other:child/></other:ignored>\
+</ptb:real>";
+
+    let parsed = DsiReal::<Voltage>::from_dsi_xml(v2_xml).expect("valid v2.2 XML");
+    assert_eq!(parsed.label(), Some("Ref <V> & 1"));
+    assert_eq!(parsed.value(), 12.5 * millivolt);
+    let eu = parsed.expanded_uncertainty().unwrap();
+    assert_eq!(eu.uncertainty, 0.25);
+    assert_eq!(eu.distribution, Some(DsiDistribution::Rectangular));
+    let ci = parsed.coverage_interval().unwrap();
+    assert_eq!(ci.standard_uncertainty, 0.125);
+    assert_eq!(
+        ci.distribution,
+        Some(DsiDistribution::Other("custom-dist".to_owned()))
+    );
+
+    // 2. D-SI v2.2 JSON with measurementUncertaintyUnivariate + null optional fields.
+    let v2_json = r#"{
+        "si:real": {
+            "si:label": null,
+            "si:value": 12.5,
+            "si:unit": "\\milli\\volt",
+            "si:dateTime": null,
+            "si:expandedUnc": null,
+            "si:measurementUncertaintyUnivariate": {
+                "si:expandedMU": {
+                    "si:valueExpandedMU": 0.25,
+                    "si:coverageFactor": 2,
+                    "si:coverageProbability": 0.95,
+                    "si:distribution": "rectangular"
+                },
+                "si:coverageIntervalMU": {
+                    "si:valueStandardMU": 0.125,
+                    "si:intervalMin": 12.25,
+                    "si:intervalMax": 12.75,
+                    "si:coverageProbability": 0.95,
+                    "si:distribution": null
+                }
+            }
+        }
+    }"#;
+    let parsed_j = DsiReal::<Voltage>::from_dsi_json(v2_json).expect("valid v2.2 JSON");
+    assert_eq!(parsed_j.label(), None);
+    assert_eq!(parsed_j.value(), 12.5 * millivolt);
+    assert_eq!(parsed_j.expanded_uncertainty().unwrap().uncertainty, 0.25);
+    assert_eq!(parsed_j.coverage_interval().unwrap().interval_max, 12.75);
+
+    // 3. Strict duplicate prefixed + unprefixed JSON key rejection & duplicate uncertainty rejection.
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_json(r#"{"si:value": 1.0, "value": 2.0, "si:unit": "V"}"#),
+        Err(DsiError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_json(
+            r#"{"si:value": 1.0, "si:unit": "V",
+                "si:expandedUnc": {"si:uncertainty": 0.1, "si:coverageFactor": 2, "si:coverageProbability": 0.95},
+                "si:measurementUncertaintyUnivariate": {"si:expandedMU": {"si:valueExpandedMU": 0.1, "si:coverageFactor": 2, "si:coverageProbability": 0.95}}}"#
+        ),
+        Err(DsiError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_json(r#"{"si:value": 1.0, "si:unit": "V"} trailing"#),
+        Err(DsiError::InvalidJson(_))
+    ));
+
+    // 4. XML mixed content, duplicate attributes, illegal ']]>', and >64 nesting rejection.
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_xml(
+            r#"<si:real>stray<si:value>1.0</si:value><si:unit>V</si:unit></si:real>"#
+        ),
+        Err(DsiError::InvalidXml(_))
+    ));
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_xml(
+            r#"<si:real a="1" a="2"><si:value>1.0</si:value><si:unit>V</si:unit></si:real>"#
+        ),
+        Err(DsiError::InvalidXml(_))
+    ));
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_xml(
+            r#"<si:real><si:label>bad]]>text</si:label><si:value>1.0</si:value><si:unit>V</si:unit></si:real>"#
+        ),
+        Err(DsiError::InvalidXml(_))
+    ));
+    let deep = format!(
+        "{}<si:value>1</si:value><si:unit>V</si:unit>{}",
+        "<si:real>".repeat(65),
+        "</si:real>".repeat(65)
+    );
+    assert!(matches!(
+        DsiReal::<Voltage>::from_dsi_xml(&deep),
+        Err(DsiError::InvalidXml(_))
+    ));
+}

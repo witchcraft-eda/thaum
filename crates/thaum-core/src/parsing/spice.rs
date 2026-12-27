@@ -12,11 +12,12 @@
 //!   is atto (`1e-18`).
 //! - Sub-unit SI prefixes (`1e-3`..`1e-18`) apply exact IEEE-754 division (`value / 1eN`).
 
-use alloc::{borrow::Cow, format, string::String};
+use alloc::{format, string::String};
 
 use broomstick_core::Magnitude;
 
 use crate::dimension::Dimension;
+use crate::parsing::{MAX_EXACT_F64_INT, MAX_MUL10_SAFE, POW10_EXACT};
 use crate::prefixed::shortest_exact_scaled;
 use crate::unit::{prefix_threshold, scale_from_prefix_exact, scale_to_prefix_exact};
 use crate::{ParseQuantityError, PrefixedUnit, QuantityKind};
@@ -102,27 +103,25 @@ impl SpiceDialect {
     /// (`µ`, `μ`, `−`, `Ω`, `Ω`, `°C`, `℃`), scientific notation, and SPICE engineering suffixes.
     #[must_use]
     pub fn parse_scalar_with_tail(self, raw: &str) -> Option<(f64, Option<SpiceUnitTail>)> {
-        let trimmed = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+        let trimmed = trim_spice_outer(raw);
         if trimmed.is_empty() {
             return None;
         }
 
-        let normalized: Cow<'_, str> = if trimmed.is_ascii() {
-            Cow::Borrowed(trimmed)
-        } else {
-            Cow::Owned(normalize_spice_chars(trimmed))
-        };
-
-        let (num_str, suf_str) = split_number_and_suffix(&normalized)?;
-        let base: f64 = num_str.parse().ok()?;
-        if !base.is_finite() {
-            return None;
+        if trimmed.is_ascii() {
+            return parse_normalized_scalar(trimmed, self.mode);
         }
 
-        let (factor, tail) = resolve_suffix_normalized(suf_str, self.mode)?;
-        let val = factor.apply(base);
+        let mut stack_buf = [0u8; 96];
+        if let Some(len) = normalize_spice_into_buf(trimmed, &mut stack_buf) {
+            // SAFETY-free UTF-8 validation: `normalize_spice_into_buf` preserves valid UTF-8.
+            if let Ok(norm) = core::str::from_utf8(&stack_buf[..len]) {
+                return parse_normalized_scalar(norm, self.mode);
+            }
+        }
 
-        val.is_finite().then_some((val, tail))
+        let owned = normalize_spice_chars(trimmed);
+        parse_normalized_scalar(&owned, self.mode)
     }
 
     /// Parse a single SPICE scalar literal into a finite `f64` under this dialect.
@@ -136,53 +135,47 @@ impl SpiceDialect {
     /// units under this dialect.
     #[must_use]
     pub fn parse_leading_with_tail(self, raw: &str) -> Option<(f64, Option<SpiceUnitTail>)> {
-        let trimmed = raw.trim();
+        let trimmed = trim_ascii_ws(raw);
         if trimmed.is_empty() {
             return None;
         }
 
-        if let Some(res) = self.parse_scalar_with_tail(trimmed) {
-            return Some(res);
-        }
-
-        let mut rest = trimmed;
-        if let Some((_, after)) = trimmed
-            .split_once(char::is_whitespace)
-            .filter(|(kw, _)| kw.eq_ignore_ascii_case("dc") || kw.eq_ignore_ascii_case("ac"))
+        let bytes = trimmed.as_bytes();
+        // Fast strip of leading `dc` / `ac` directive token (case-insensitive).
+        let rest = if bytes.len() >= 3
+            && matches!(bytes[0] | 0x20, b'd' | b'a')
+            && (bytes[1] | 0x20) == b'c'
+            && is_ws_boundary(trimmed, 2)
         {
-            rest = after.trim_start();
-        }
+            trim_ascii_ws_start(&trimmed[2..])
+        } else {
+            trimmed
+        };
+
         if rest.is_empty() {
             return None;
         }
 
-        if let Some(res) = self.parse_scalar_with_tail(rest) {
+        // Quoted scalars (`'10 pF'`, `"4.7k"`) go straight through `parse_scalar_with_tail`.
+        if matches!(rest.as_bytes()[0], b'\'' | b'"')
+            && let Some(res) = self.parse_scalar_with_tail(rest)
+        {
             return Some(res);
         }
 
-        let normalized = normalize_spice_chars(rest);
-        let (num_str, after_num) = split_number_and_suffix(&normalized)?;
-        let base: f64 = num_str.parse().ok()?;
-        if !base.is_finite() {
-            return None;
+        if rest.is_ascii() {
+            return parse_leading_normalized(rest, self.mode);
         }
 
-        if !after_num.is_empty() && !after_num.starts_with(char::is_whitespace) {
-            let suf_tok = after_num.split_whitespace().next().unwrap_or("");
-            let (factor, tail) = resolve_suffix_internal(suf_tok, self.mode)?;
-            let val = factor.apply(base);
-            return val.is_finite().then_some((val, tail));
-        }
-
-        let next_tok = after_num.split_whitespace().next();
-        if let Some(tok) = next_tok
-            && let Some((factor, tail)) = resolve_suffix_internal(tok, self.mode)
+        let mut stack_buf = [0u8; 96];
+        if let Some(len) = normalize_spice_into_buf(rest, &mut stack_buf)
+            && let Ok(norm) = core::str::from_utf8(&stack_buf[..len])
         {
-            let val = factor.apply(base);
-            return val.is_finite().then_some((val, tail));
+            return parse_leading_normalized(norm, self.mode);
         }
 
-        Some((base, None))
+        let owned = normalize_spice_chars(rest);
+        parse_leading_normalized(&owned, self.mode)
     }
 
     /// Extract and parse the leading SPICE numeric value from an attribute string under this dialect.
@@ -452,12 +445,383 @@ impl SpiceUnitTail {
 /// into canonical ASCII spellings while preserving ASCII letter casing (so `"MHz"` and
 /// `"MΩ"` -> `"Mohm"` stay distinguishable from `"mHz"` and `"mΩ"` -> `"mohm"`).
 pub fn normalize_spice_chars(raw: &str) -> String {
-    raw.replace(['µ', 'μ'], "u")
-        .replace('−', "-")
-        .replace(['Ω', 'Ω', 'ω'], "ohm")
-        .replace("°C", "degC")
-        .replace("°c", "degc")
-        .replace('℃', "degC")
+    if raw.is_ascii() {
+        return alloc::borrow::ToOwned::to_owned(raw);
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(bytes.len() + 8);
+    let mut i = 0usize;
+    let mut copy_from = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            i += 1;
+            continue;
+        }
+        let replacement: Option<(&str, usize)> = match b {
+            0xC2 if i + 1 < bytes.len() => match bytes[i + 1] {
+                0xB5 => Some(("u", 2)), // µ
+                0xB0 if i + 2 < bytes.len() && bytes[i + 2] == b'C' => Some(("degC", 3)),
+                0xB0 if i + 2 < bytes.len() && bytes[i + 2] == b'c' => Some(("degc", 3)),
+                _ => None,
+            },
+            0xCE if i + 1 < bytes.len() => match bytes[i + 1] {
+                0xBC => Some(("u", 2)),   // μ
+                0xA9 => Some(("ohm", 2)), // Ω
+                _ => None,
+            },
+            0xCF if i + 1 < bytes.len() && bytes[i + 1] == 0x89 => Some(("ohm", 2)), // ω
+            0xE2 if i + 2 < bytes.len() => match (bytes[i + 1], bytes[i + 2]) {
+                (0x88, 0x92) => Some(("-", 3)),    // −
+                (0x84, 0xA6) => Some(("ohm", 3)),  // Ω
+                (0x84, 0x83) => Some(("degC", 3)), // ℃
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((rep, step)) = replacement {
+            out.push_str(&raw[copy_from..i]);
+            out.push_str(rep);
+            i += step;
+            copy_from = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&raw[copy_from..]);
+    out
+}
+
+#[inline]
+fn normalize_spice_into_buf(raw: &str, buf: &mut [u8; 96]) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut o = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if o >= buf.len() {
+                return None;
+            }
+            buf[o] = b;
+            o += 1;
+            i += 1;
+            continue;
+        }
+        let replacement: Option<(&[u8], usize)> = match b {
+            0xC2 if i + 1 < bytes.len() => match bytes[i + 1] {
+                0xB5 => Some((b"u", 2)),
+                0xB0 if i + 2 < bytes.len() && bytes[i + 2] == b'C' => Some((b"degC", 3)),
+                0xB0 if i + 2 < bytes.len() && bytes[i + 2] == b'c' => Some((b"degc", 3)),
+                _ => None,
+            },
+            0xCE if i + 1 < bytes.len() => match bytes[i + 1] {
+                0xBC => Some((b"u", 2)),
+                0xA9 => Some((b"ohm", 2)),
+                _ => None,
+            },
+            0xCF if i + 1 < bytes.len() && bytes[i + 1] == 0x89 => Some((b"ohm", 2)),
+            0xE2 if i + 2 < bytes.len() => match (bytes[i + 1], bytes[i + 2]) {
+                (0x88, 0x92) => Some((b"-", 3)),
+                (0x84, 0xA6) => Some((b"ohm", 3)),
+                (0x84, 0x83) => Some((b"degC", 3)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((rep, step)) = replacement {
+            if o + rep.len() > buf.len() {
+                return None;
+            }
+            buf[o..o + rep.len()].copy_from_slice(rep);
+            o += rep.len();
+            i += step;
+        } else {
+            if o >= buf.len() {
+                return None;
+            }
+            buf[o] = b;
+            o += 1;
+            i += 1;
+        }
+    }
+    Some(o)
+}
+
+#[inline]
+fn trim_ascii_ws(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    if n == 0 {
+        return "";
+    }
+    if bytes[0] < 0x80 && bytes[n - 1] < 0x80 {
+        let mut a = 0usize;
+        let mut b = n;
+        while a < b && bytes[a].is_ascii_whitespace() {
+            a += 1;
+        }
+        while b > a && bytes[b - 1].is_ascii_whitespace() {
+            b -= 1;
+        }
+        if a < b && (bytes[a] >= 0x80 || bytes[b - 1] >= 0x80) {
+            return s[a..b].trim();
+        }
+        return &s[a..b];
+    }
+    s.trim()
+}
+
+#[inline]
+fn trim_ascii_ws_start(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut a = 0usize;
+    while a < bytes.len() && bytes[a].is_ascii_whitespace() {
+        a += 1;
+    }
+    if a < bytes.len() && bytes[a] >= 0x80 {
+        return s[a..].trim_start();
+    }
+    &s[a..]
+}
+
+#[inline]
+fn trim_spice_outer(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    if n == 0 {
+        return "";
+    }
+    if bytes[0] < 0x80 && bytes[n - 1] < 0x80 {
+        let mut a = 0usize;
+        let mut b = n;
+        while a < b && bytes[a].is_ascii_whitespace() {
+            a += 1;
+        }
+        while b > a && bytes[b - 1].is_ascii_whitespace() {
+            b -= 1;
+        }
+        let qa = a;
+        let qb = b;
+        while a < b && matches!(bytes[a], b'\'' | b'"') {
+            a += 1;
+        }
+        while b > a && matches!(bytes[b - 1], b'\'' | b'"') {
+            b -= 1;
+        }
+        if a != qa || b != qb {
+            while a < b && bytes[a].is_ascii_whitespace() {
+                a += 1;
+            }
+            while b > a && bytes[b - 1].is_ascii_whitespace() {
+                b -= 1;
+            }
+        }
+        if a < b && (bytes[a] >= 0x80 || bytes[b - 1] >= 0x80) {
+            return raw[a..b].trim();
+        }
+        return &raw[a..b];
+    }
+    raw.trim().trim_matches(|c| c == '\'' || c == '"').trim()
+}
+
+#[inline]
+fn is_ws_boundary(s: &str, idx: usize) -> bool {
+    let bytes = s.as_bytes();
+    if idx >= bytes.len() {
+        return false;
+    }
+    let b = bytes[idx];
+    if b < 0x80 {
+        b.is_ascii_whitespace()
+    } else {
+        s[idx..].chars().next().is_some_and(char::is_whitespace)
+    }
+}
+
+/// Fused single-pass SPICE numeric prefix scanner + exact single-rounding `f64` parser.
+#[inline]
+fn scan_and_parse_spice_prefix(s: &str) -> Option<(f64, &str)> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    if n == 0 {
+        return None;
+    }
+
+    let mut i = 0usize;
+    let neg = match bytes[0] {
+        b'-' => {
+            i = 1;
+            true
+        }
+        b'+' => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+
+    let mut mantissa: u64 = 0;
+    let mut saw_digit = false;
+    let mut overflow = false;
+
+    while i < n {
+        let d = bytes[i].wrapping_sub(b'0');
+        if d <= 9 {
+            saw_digit = true;
+            if mantissa <= MAX_MUL10_SAFE {
+                mantissa = mantissa * 10 + u64::from(d);
+            } else {
+                overflow = true;
+            }
+            i += 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut frac_digits: i32 = 0;
+    if i < n && bytes[i] == b'.' {
+        i += 1;
+        while i < n {
+            let d = bytes[i].wrapping_sub(b'0');
+            if d <= 9 {
+                saw_digit = true;
+                if mantissa <= MAX_MUL10_SAFE {
+                    mantissa = mantissa * 10 + u64::from(d);
+                    frac_digits += 1;
+                } else if d != 0 {
+                    overflow = true;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if !saw_digit {
+        return None;
+    }
+
+    let mut exp: i32 = 0;
+    let mut exp_overflow = false;
+    if i < n && matches!(bytes[i], b'e' | b'E') {
+        let save = i;
+        i += 1;
+        let exp_neg = if i < n && bytes[i] == b'-' {
+            i += 1;
+            true
+        } else if i < n && bytes[i] == b'+' {
+            i += 1;
+            false
+        } else {
+            false
+        };
+        let exp_start = i;
+        while i < n {
+            let d = bytes[i].wrapping_sub(b'0');
+            if d <= 9 {
+                if exp < 1000 {
+                    exp = exp * 10 + i32::from(d);
+                } else {
+                    exp_overflow = true;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i == exp_start {
+            i = save;
+            exp = 0;
+            exp_overflow = false;
+        } else if exp_neg {
+            exp = -exp;
+        }
+    }
+
+    let suffix = &s[i..];
+    if !overflow && !exp_overflow && mantissa <= MAX_EXACT_F64_INT {
+        if mantissa == 0 {
+            return Some((if neg { -0.0 } else { 0.0 }, suffix));
+        }
+        let eff_exp = exp - frac_digits;
+        if (-22..=22).contains(&eff_exp) {
+            let m = mantissa as f64;
+            let val = if eff_exp == 0 {
+                m
+            } else if eff_exp > 0 {
+                m * POW10_EXACT[eff_exp as usize]
+            } else {
+                m / POW10_EXACT[(-eff_exp) as usize]
+            };
+            return Some((if neg { -val } else { val }, suffix));
+        }
+    }
+
+    let base: f64 = s[..i].parse().ok()?;
+    base.is_finite().then_some((base, suffix))
+}
+
+#[inline]
+fn parse_normalized_scalar(
+    norm: &str,
+    mode: SpiceCaseMode,
+) -> Option<(f64, Option<SpiceUnitTail>)> {
+    let (base, suf_str) = scan_and_parse_spice_prefix(norm)?;
+    let (factor, tail) = resolve_suffix_normalized(suf_str, mode)?;
+    let val = factor.apply(base);
+    val.is_finite().then_some((val, tail))
+}
+
+#[inline]
+fn first_ws_token(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_whitespace() {
+                return &s[..i];
+            }
+            i += 1;
+        } else {
+            return s.split_whitespace().next().unwrap_or("");
+        }
+    }
+    s
+}
+
+#[inline]
+fn parse_leading_normalized(
+    norm: &str,
+    mode: SpiceCaseMode,
+) -> Option<(f64, Option<SpiceUnitTail>)> {
+    let (base, after_num) = scan_and_parse_spice_prefix(norm)?;
+    if after_num.is_empty() {
+        return Some((base, None));
+    }
+
+    if !is_ws_boundary(after_num, 0) {
+        let suf_tok = first_ws_token(after_num);
+        let (factor, tail) = resolve_suffix_normalized(suf_tok, mode)?;
+        let val = factor.apply(base);
+        return val.is_finite().then_some((val, tail));
+    }
+
+    let after_ws = trim_ascii_ws_start(after_num);
+    if !after_ws.is_empty() {
+        let next_tok = first_ws_token(after_ws);
+        if let Some((factor, tail)) = resolve_suffix_normalized(next_tok, mode) {
+            let val = factor.apply(base);
+            return val.is_finite().then_some((val, tail));
+        }
+    }
+
+    Some((base, None))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -484,112 +848,133 @@ impl ScaleFactor {
     }
 }
 
+#[inline]
 fn parse_unit_tail(raw_tail: &str) -> Option<Option<SpiceUnitTail>> {
-    if raw_tail.is_empty() {
-        return Some(None);
-    }
-    if raw_tail == "S" {
-        return Some(Some(SpiceUnitTail::Conductance));
-    }
-    if raw_tail == "s" {
-        return Some(Some(SpiceUnitTail::TimeOrConductance));
-    }
-    if raw_tail.eq_ignore_ascii_case("m") {
-        Some(Some(SpiceUnitTail::Length))
-    } else if raw_tail.eq_ignore_ascii_case("f") {
-        Some(Some(SpiceUnitTail::Capacitance))
-    } else if raw_tail.eq_ignore_ascii_case("v") {
-        Some(Some(SpiceUnitTail::Voltage))
-    } else if raw_tail.eq_ignore_ascii_case("a") {
-        Some(Some(SpiceUnitTail::Current))
-    } else if raw_tail.eq_ignore_ascii_case("hz") {
-        Some(Some(SpiceUnitTail::Frequency))
-    } else if raw_tail.eq_ignore_ascii_case("ohm") || raw_tail.eq_ignore_ascii_case("ohms") {
-        Some(Some(SpiceUnitTail::Resistance))
-    } else if raw_tail.eq_ignore_ascii_case("h") {
-        Some(Some(SpiceUnitTail::Inductance))
-    } else if raw_tail.eq_ignore_ascii_case("w") {
-        Some(Some(SpiceUnitTail::Power))
-    } else if raw_tail.eq_ignore_ascii_case("sec") {
-        Some(Some(SpiceUnitTail::Time))
-    } else {
-        None
+    let b = raw_tail.as_bytes();
+    match b.len() {
+        0 => Some(None),
+        1 => match b[0] {
+            b'S' => Some(Some(SpiceUnitTail::Conductance)),
+            b's' => Some(Some(SpiceUnitTail::TimeOrConductance)),
+            b'm' | b'M' => Some(Some(SpiceUnitTail::Length)),
+            b'f' | b'F' => Some(Some(SpiceUnitTail::Capacitance)),
+            b'v' | b'V' => Some(Some(SpiceUnitTail::Voltage)),
+            b'a' | b'A' => Some(Some(SpiceUnitTail::Current)),
+            b'h' | b'H' => Some(Some(SpiceUnitTail::Inductance)),
+            b'w' | b'W' => Some(Some(SpiceUnitTail::Power)),
+            _ => None,
+        },
+        2 if (b[0] | 0x20) == b'h' && (b[1] | 0x20) == b'z' => Some(Some(SpiceUnitTail::Frequency)),
+        3 if (b[0] | 0x20) == b'o' && (b[1] | 0x20) == b'h' && (b[2] | 0x20) == b'm' => {
+            Some(Some(SpiceUnitTail::Resistance))
+        }
+        3 if (b[0] | 0x20) == b's' && (b[1] | 0x20) == b'e' && (b[2] | 0x20) == b'c' => {
+            Some(Some(SpiceUnitTail::Time))
+        }
+        4 if (b[0] | 0x20) == b'o'
+            && (b[1] | 0x20) == b'h'
+            && (b[2] | 0x20) == b'm'
+            && (b[3] | 0x20) == b's' =>
+        {
+            Some(Some(SpiceUnitTail::Resistance))
+        }
+        _ => None,
     }
 }
 
+#[inline]
 fn resolve_suffix_normalized(
     suf: &str,
     mode: SpiceCaseMode,
 ) -> Option<(ScaleFactor, Option<SpiceUnitTail>)> {
-    let suf = suf.trim();
-    if suf.is_empty() {
-        return Some((ScaleFactor::Mul(1.0), None));
+    let suf = trim_ascii_ws(suf);
+    let b = suf.as_bytes();
+    match b.len() {
+        0 => return Some((ScaleFactor::Mul(1.0), None)),
+        1 => {
+            return match b[0] {
+                b'f' | b'F' => Some((ScaleFactor::DivExact(1e15), None)),
+                b'p' | b'P' => Some((ScaleFactor::DivExact(1e12), None)),
+                b'n' | b'N' => Some((ScaleFactor::DivExact(1e9), None)),
+                b'u' | b'U' => Some((ScaleFactor::DivExact(1e6), None)),
+                b'm' | b'M' => Some((ScaleFactor::DivExact(1e3), None)),
+                b'k' | b'K' => Some((ScaleFactor::Mul(1e3), None)),
+                b'g' | b'G' => Some((ScaleFactor::Mul(1e9), None)),
+                b't' | b'T' => Some((ScaleFactor::Mul(1e12), None)),
+                b'v' | b'V' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Voltage))),
+                b'a' | b'A' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Current))),
+                b'S' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Conductance))),
+                b's' => Some((
+                    ScaleFactor::Mul(1.0),
+                    Some(SpiceUnitTail::TimeOrConductance),
+                )),
+                b'h' | b'H' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Inductance))),
+                b'w' | b'W' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Power))),
+                _ => None,
+            };
+        }
+        2 if (b[0] | 0x20) == b'h' && (b[1] | 0x20) == b'z' => {
+            return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Frequency)));
+        }
+        3 => {
+            let l0 = b[0] | 0x20;
+            let l1 = b[1] | 0x20;
+            let l2 = b[2] | 0x20;
+            if l0 == b'm' && l1 == b'i' && l2 == b'l' {
+                return Some((ScaleFactor::Mul(25.4e-6), Some(SpiceUnitTail::Length)));
+            }
+            if l0 == b'o' && l1 == b'h' && l2 == b'm' {
+                return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Resistance)));
+            }
+            if l0 == b's' && l1 == b'e' && l2 == b'c' {
+                return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Time)));
+            }
+            if l0 == b'm' && l1 == b'e' && l2 == b'g' {
+                return Some((ScaleFactor::Mul(1e6), None));
+            }
+        }
+        4 => {
+            let l0 = b[0] | 0x20;
+            let l1 = b[1] | 0x20;
+            let l2 = b[2] | 0x20;
+            let l3 = b[3] | 0x20;
+            if l0 == b'o' && l1 == b'h' && l2 == b'm' && l3 == b's' {
+                return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Resistance)));
+            }
+            if l0 == b'd' && l1 == b'e' && l2 == b'g' && l3 == b'c' {
+                return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Temperature)));
+            }
+        }
+        _ => {}
     }
 
-    if suf.len() == 1 {
-        return match suf.as_bytes()[0] {
-            b'f' | b'F' => Some((ScaleFactor::DivExact(1e15), None)),
-            b'p' | b'P' => Some((ScaleFactor::DivExact(1e12), None)),
-            b'n' | b'N' => Some((ScaleFactor::DivExact(1e9), None)),
-            b'u' | b'U' => Some((ScaleFactor::DivExact(1e6), None)),
-            b'm' | b'M' => Some((ScaleFactor::DivExact(1e3), None)),
-            b'k' | b'K' => Some((ScaleFactor::Mul(1e3), None)),
-            b'g' | b'G' => Some((ScaleFactor::Mul(1e9), None)),
-            b't' | b'T' => Some((ScaleFactor::Mul(1e12), None)),
-            b'v' | b'V' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Voltage))),
-            b'a' | b'A' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Current))),
-            b'S' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Conductance))),
-            b's' => Some((
-                ScaleFactor::Mul(1.0),
-                Some(SpiceUnitTail::TimeOrConductance),
-            )),
-            b'h' | b'H' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Inductance))),
-            b'w' | b'W' => Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Power))),
-            _ => None,
-        };
-    }
-
-    if suf.eq_ignore_ascii_case("mil") {
-        return Some((ScaleFactor::Mul(25.4e-6), Some(SpiceUnitTail::Length)));
-    }
-    if suf.eq_ignore_ascii_case("hz") {
-        return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Frequency)));
-    }
-    if suf.eq_ignore_ascii_case("ohm") || suf.eq_ignore_ascii_case("ohms") {
-        return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Resistance)));
-    }
-    if suf.eq_ignore_ascii_case("sec") {
-        return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Time)));
-    }
-    if suf.eq_ignore_ascii_case("degc") {
-        return Some((ScaleFactor::Mul(1.0), Some(SpiceUnitTail::Temperature)));
-    }
-
-    if suf.len() >= 3 && suf.as_bytes()[..3].eq_ignore_ascii_case(b"meg") {
+    if b.len() > 3 && (b[0] | 0x20) == b'm' && (b[1] | 0x20) == b'e' && (b[2] | 0x20) == b'g' {
         let tail = parse_unit_tail(&suf[3..])?;
         return Some((ScaleFactor::Mul(1e6), tail));
     }
 
-    let mut chars = suf.chars();
-    let first = chars.next()?;
-    let rest = chars.as_str();
+    let first = b[0];
+    if first >= 0x80 {
+        return None;
+    }
+    let rest = &suf[1..];
     let tail = parse_unit_tail(rest)?;
 
     let factor = match first {
-        'a' | 'A' if !rest.is_empty() => ScaleFactor::DivExact(1e18),
-        'f' | 'F' => ScaleFactor::DivExact(1e15),
-        'p' | 'P' => ScaleFactor::DivExact(1e12),
-        'n' | 'N' => ScaleFactor::DivExact(1e9),
-        'u' | 'U' => ScaleFactor::DivExact(1e6),
-        'M' if mode == SpiceCaseMode::SiRoundTrip
+        b'a' | b'A' if !rest.is_empty() => ScaleFactor::DivExact(1e18),
+        b'f' | b'F' => ScaleFactor::DivExact(1e15),
+        b'p' | b'P' => ScaleFactor::DivExact(1e12),
+        b'n' | b'N' => ScaleFactor::DivExact(1e9),
+        b'u' | b'U' => ScaleFactor::DivExact(1e6),
+        b'M' if mode == SpiceCaseMode::SiRoundTrip
             && matches!(rest, "Hz" | "ohm" | "ohms" | "W") =>
         {
             ScaleFactor::Mul(1e6)
         }
-        'm' | 'M' => ScaleFactor::DivExact(1e3),
-        'k' | 'K' => ScaleFactor::Mul(1e3),
-        'g' | 'G' => ScaleFactor::Mul(1e9),
-        't' | 'T' => ScaleFactor::Mul(1e12),
+        b'm' | b'M' => ScaleFactor::DivExact(1e3),
+        b'k' | b'K' => ScaleFactor::Mul(1e3),
+        b'g' | b'G' => ScaleFactor::Mul(1e9),
+        b't' | b'T' => ScaleFactor::Mul(1e12),
         _ => return None,
     };
 
@@ -603,6 +988,12 @@ fn resolve_suffix_internal(
     if raw_suffix.is_ascii() {
         resolve_suffix_normalized(raw_suffix, mode)
     } else {
+        let mut stack_buf = [0u8; 96];
+        if let Some(len) = normalize_spice_into_buf(raw_suffix, &mut stack_buf)
+            && let Ok(norm) = core::str::from_utf8(&stack_buf[..len])
+        {
+            return resolve_suffix_normalized(norm, mode);
+        }
         let cleaned = normalize_spice_chars(raw_suffix);
         resolve_suffix_normalized(&cleaned, mode)
     }

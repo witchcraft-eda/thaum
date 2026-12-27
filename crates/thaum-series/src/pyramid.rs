@@ -401,6 +401,14 @@ fn fast_axis_valid<X: SampleValue, Y: SampleValue>(axis: &[X], values: &[Y]) -> 
         return false;
     }
 
+    #[cfg(target_arch = "x86_64")]
+    if let Some(raw_axis) = X::raw_sample_slice(axis) {
+        return match raw_axis {
+            RawSampleSlice::F64(s) => thaum_simd::__is_strictly_increasing_finite_f64(s),
+            RawSampleSlice::F32(s) => thaum_simd::__is_strictly_increasing_finite_f32(s),
+        };
+    }
+
     let first = axis[0].sample_value();
     let last = axis[n - 1].sample_value();
     if !first.is_finite() || !last.is_finite() || !(last - first).is_finite() {
@@ -458,16 +466,6 @@ fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
 
     #[cfg(target_arch = "x86_64")]
     let used_x86_fast_path = if let Some(raw_slice) = Y::raw_sample_slice(values) {
-        if CHECK_FINITE {
-            let finite = match raw_slice {
-                RawSampleSlice::F64(raw_y) => thaum_simd::all_finite(raw_y),
-                RawSampleSlice::F32(raw_y) => thaum_simd::all_finite(raw_y),
-            };
-            if !finite {
-                return None;
-            }
-        }
-
         let mut pairs = [(0usize, 0usize); PYRAMID_CHUNK_BATCH];
         let mut chunk_idx = 0usize;
 
@@ -476,42 +474,64 @@ fn build_levels<X: SampleValue, Y: SampleValue, const CHECK_FINITE: bool>(
             let sample_start = chunk_idx * fanout;
             let sample_end = ((chunk_idx + batch_chunks) * fanout).min(n);
 
-            match raw_slice {
-                RawSampleSlice::F64(raw_y) => {
-                    thaum_simd::__argmin_argmax_chunks_f64(
+            if CHECK_FINITE {
+                let finite = match raw_slice {
+                    RawSampleSlice::F64(raw_y) => thaum_simd::__argmin_argmax_chunks_f64_checked(
                         &raw_y[sample_start..sample_end],
                         fanout,
                         sample_start,
                         &mut pairs[..batch_chunks],
-                    );
-                }
-                RawSampleSlice::F32(raw_y) => {
-                    thaum_simd::__argmin_argmax_chunks_f32(
+                    ),
+                    RawSampleSlice::F32(raw_y) => thaum_simd::__argmin_argmax_chunks_f32_checked(
                         &raw_y[sample_start..sample_end],
                         fanout,
                         sample_start,
                         &mut pairs[..batch_chunks],
-                    );
+                    ),
+                };
+                if !finite {
+                    return None;
+                }
+            } else {
+                match raw_slice {
+                    RawSampleSlice::F64(raw_y) => {
+                        thaum_simd::__argmin_argmax_chunks_f64(
+                            &raw_y[sample_start..sample_end],
+                            fanout,
+                            sample_start,
+                            &mut pairs[..batch_chunks],
+                        );
+                    }
+                    RawSampleSlice::F32(raw_y) => {
+                        thaum_simd::__argmin_argmax_chunks_f32(
+                            &raw_y[sample_start..sample_end],
+                            fanout,
+                            sample_start,
+                            &mut pairs[..batch_chunks],
+                        );
+                    }
                 }
             }
 
-            for (local_c, &(min_idx, max_idx)) in pairs[..batch_chunks].iter().enumerate() {
-                let start = sample_start + local_c * fanout;
-                let end = (start + fanout).min(n);
+            level1.extend(pairs[..batch_chunks].iter().enumerate().map(
+                |(local_c, &(min_idx, max_idx))| {
+                    let start = sample_start + local_c * fanout;
+                    let end = (start + fanout).min(n);
 
-                level1.push(PyramidBucket {
-                    x_start: axis[start],
-                    y_first: values[start],
-                    x_min: axis[min_idx],
-                    y_min: values[min_idx],
-                    x_max: axis[max_idx],
-                    y_max: values[max_idx],
-                    x_end: axis[end - 1],
-                    y_last: values[end - 1],
-                    start_index: start,
-                    end_index: end,
-                });
-            }
+                    PyramidBucket {
+                        x_start: axis[start],
+                        y_first: values[start],
+                        x_min: axis[min_idx],
+                        y_min: values[min_idx],
+                        x_max: axis[max_idx],
+                        y_max: values[max_idx],
+                        x_end: axis[end - 1],
+                        y_last: values[end - 1],
+                        start_index: start,
+                        end_index: end,
+                    }
+                },
+            ));
 
             chunk_idx += batch_chunks;
         }

@@ -1,103 +1,261 @@
 use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use crate::conversion::LinearScale;
 use crate::dimension::Dimension;
-use crate::ucum::{ParsedUcumUnit, format_ucum_unit, parse_ucum_unit};
+use crate::parsing::swar_find_byte;
+use crate::ucum::{ParsedUcumUnit, format_ucum_unit, parse_ucum_unit_impl};
 use crate::{PrefixedUnit, QuantityKind};
 
 use super::types::{DsiCoverageInterval, DsiError, DsiExpandedUncertainty, DsiUnitFormat};
 
 // --- D-SI unit translation & formatting ---
 
-fn dsi_prefix_to_ucum(cmd: &str) -> Option<&'static str> {
+#[derive(Clone, Copy)]
+enum DsiCommand {
+    Per,
+    Mul,
+    PrefixPow(i16),
+    Raiseto,
+    Tothe,
+    PostPow(i16),
+    Prefix(&'static str),
+    Unit(&'static str),
+    Kilogram,
+}
+
+#[inline]
+fn lookup_dsi_command(cmd: &str) -> Option<DsiCommand> {
     match cmd {
-        "quetta" => Some("Q"),
-        "ronna" => Some("R"),
-        "yotta" => Some("Y"),
-        "zetta" => Some("Z"),
-        "exa" => Some("E"),
-        "peta" => Some("P"),
-        "tera" => Some("T"),
-        "giga" => Some("G"),
-        "mega" => Some("M"),
-        "kilo" => Some("k"),
-        "hecto" => Some("h"),
-        "deca" | "deka" => Some("da"),
-        "deci" => Some("d"),
-        "centi" => Some("c"),
-        "milli" => Some("m"),
-        "micro" => Some("u"),
-        "nano" => Some("n"),
-        "pico" => Some("p"),
-        "femto" => Some("f"),
-        "atto" => Some("a"),
-        "zepto" => Some("z"),
-        "yocto" => Some("y"),
-        "ronto" => Some("r"),
-        "quecto" => Some("q"),
-        "kibi" => Some("Ki"),
-        "mebi" => Some("Mi"),
-        "gibi" => Some("Gi"),
-        "tebi" => Some("Ti"),
+        // Operators & exponent keywords
+        "per" => Some(DsiCommand::Per),
+        "cdot" | "times" => Some(DsiCommand::Mul),
+        "square" => Some(DsiCommand::PrefixPow(2)),
+        "cubic" => Some(DsiCommand::PrefixPow(3)),
+        "raiseto" => Some(DsiCommand::Raiseto),
+        "tothe" => Some(DsiCommand::Tothe),
+        "squared" => Some(DsiCommand::PostPow(2)),
+        "cubed" => Some(DsiCommand::PostPow(3)),
+
+        // SI decimal & IEC binary prefixes
+        "quetta" => Some(DsiCommand::Prefix("Q")),
+        "ronna" => Some(DsiCommand::Prefix("R")),
+        "yotta" => Some(DsiCommand::Prefix("Y")),
+        "zetta" => Some(DsiCommand::Prefix("Z")),
+        "exa" => Some(DsiCommand::Prefix("E")),
+        "peta" => Some(DsiCommand::Prefix("P")),
+        "tera" => Some(DsiCommand::Prefix("T")),
+        "giga" => Some(DsiCommand::Prefix("G")),
+        "mega" => Some(DsiCommand::Prefix("M")),
+        "kilo" => Some(DsiCommand::Prefix("k")),
+        "hecto" => Some(DsiCommand::Prefix("h")),
+        "deca" | "deka" => Some(DsiCommand::Prefix("da")),
+        "deci" => Some(DsiCommand::Prefix("d")),
+        "centi" => Some(DsiCommand::Prefix("c")),
+        "milli" => Some(DsiCommand::Prefix("m")),
+        "micro" => Some(DsiCommand::Prefix("u")),
+        "nano" => Some(DsiCommand::Prefix("n")),
+        "pico" => Some(DsiCommand::Prefix("p")),
+        "femto" => Some(DsiCommand::Prefix("f")),
+        "atto" => Some(DsiCommand::Prefix("a")),
+        "zepto" => Some(DsiCommand::Prefix("z")),
+        "yocto" => Some(DsiCommand::Prefix("y")),
+        "ronto" => Some(DsiCommand::Prefix("r")),
+        "quecto" => Some(DsiCommand::Prefix("q")),
+        "kibi" => Some(DsiCommand::Prefix("Ki")),
+        "mebi" => Some(DsiCommand::Prefix("Mi")),
+        "gibi" => Some(DsiCommand::Prefix("Gi")),
+        "tebi" => Some(DsiCommand::Prefix("Ti")),
+
+        // Base & derived D-SI unit tokens
+        "kilogram" => Some(DsiCommand::Kilogram),
+        "gram" => Some(DsiCommand::Unit("g")),
+        "metre" | "meter" => Some(DsiCommand::Unit("m")),
+        "second" => Some(DsiCommand::Unit("s")),
+        "ampere" => Some(DsiCommand::Unit("A")),
+        "kelvin" => Some(DsiCommand::Unit("K")),
+        "mole" => Some(DsiCommand::Unit("mol")),
+        "candela" => Some(DsiCommand::Unit("cd")),
+        "hertz" => Some(DsiCommand::Unit("Hz")),
+        "newton" => Some(DsiCommand::Unit("N")),
+        "pascal" => Some(DsiCommand::Unit("Pa")),
+        "joule" => Some(DsiCommand::Unit("J")),
+        "watt" => Some(DsiCommand::Unit("W")),
+        "coulomb" => Some(DsiCommand::Unit("C")),
+        "volt" => Some(DsiCommand::Unit("V")),
+        "farad" => Some(DsiCommand::Unit("F")),
+        "ohm" => Some(DsiCommand::Unit("Ohm")),
+        "siemens" => Some(DsiCommand::Unit("S")),
+        "weber" => Some(DsiCommand::Unit("Wb")),
+        "tesla" => Some(DsiCommand::Unit("T")),
+        "henry" => Some(DsiCommand::Unit("H")),
+        "lumen" => Some(DsiCommand::Unit("lm")),
+        "lux" => Some(DsiCommand::Unit("lx")),
+        "becquerel" => Some(DsiCommand::Unit("Bq")),
+        "gray" => Some(DsiCommand::Unit("Gy")),
+        "sievert" => Some(DsiCommand::Unit("Sv")),
+        "katal" => Some(DsiCommand::Unit("kat")),
+        "radian" => Some(DsiCommand::Unit("rad")),
+        "steradian" => Some(DsiCommand::Unit("sr")),
+        "degreeCelsius" | "degreecelsius" | "celsius" => Some(DsiCommand::Unit("Cel")),
+        "one" => Some(DsiCommand::Unit("1")),
+        "percent" => Some(DsiCommand::Unit("%")),
+        "ppm" => Some(DsiCommand::Unit("[ppm]")),
+        "ppb" => Some(DsiCommand::Unit("[ppb]")),
+        "degree" => Some(DsiCommand::Unit("deg")),
+        "arcminute" => Some(DsiCommand::Unit("'")),
+        "arcsecond" => Some(DsiCommand::Unit("''")),
+        "minute" => Some(DsiCommand::Unit("min")),
+        "hour" => Some(DsiCommand::Unit("h")),
+        "day" => Some(DsiCommand::Unit("d")),
+        "litre" | "liter" => Some(DsiCommand::Unit("L")),
+        "tonne" => Some(DsiCommand::Unit("t")),
+        "electronvolt" => Some(DsiCommand::Unit("eV")),
+        "dalton" | "atomicmassunit" => Some(DsiCommand::Unit("u")),
+        "bar" => Some(DsiCommand::Unit("bar")),
+        "angstrom" => Some(DsiCommand::Unit("Ao")),
+        "bit" => Some(DsiCommand::Unit("bit")),
+        "byte" => Some(DsiCommand::Unit("By")),
         _ => None,
     }
 }
 
-fn dsi_unit_token_to_ucum(cmd: &str) -> Option<&'static str> {
-    match cmd {
-        "kilogram" => Some("kg"),
-        "gram" => Some("g"),
-        "metre" | "meter" => Some("m"),
-        "second" => Some("s"),
-        "ampere" => Some("A"),
-        "kelvin" => Some("K"),
-        "mole" => Some("mol"),
-        "candela" => Some("cd"),
-        "hertz" => Some("Hz"),
-        "newton" => Some("N"),
-        "pascal" => Some("Pa"),
-        "joule" => Some("J"),
-        "watt" => Some("W"),
-        "coulomb" => Some("C"),
-        "volt" => Some("V"),
-        "farad" => Some("F"),
-        "ohm" => Some("Ohm"),
-        "siemens" => Some("S"),
-        "weber" => Some("Wb"),
-        "tesla" => Some("T"),
-        "henry" => Some("H"),
-        "lumen" => Some("lm"),
-        "lux" => Some("lx"),
-        "becquerel" => Some("Bq"),
-        "gray" => Some("Gy"),
-        "sievert" => Some("Sv"),
-        "katal" => Some("kat"),
-        "radian" => Some("rad"),
-        "steradian" => Some("sr"),
-        "degreeCelsius" | "degreecelsius" | "celsius" => Some("Cel"),
-        "one" => Some("1"),
-        "percent" => Some("%"),
-        "ppm" => Some("[ppm]"),
-        "ppb" => Some("[ppb]"),
-        "degree" => Some("deg"),
-        "arcminute" => Some("'"),
-        "arcsecond" => Some("''"),
-        "minute" => Some("min"),
-        "hour" => Some("h"),
-        "day" => Some("d"),
-        "litre" | "liter" => Some("L"),
-        "tonne" => Some("t"),
-        "electronvolt" => Some("eV"),
-        "dalton" | "atomicmassunit" => Some("u"),
-        "bar" => Some("bar"),
-        "angstrom" => Some("Ao"),
-        "bit" => Some("bit"),
-        "byte" => Some("By"),
-        _ => None,
+/// Inline ASCII buffer avoiding heap allocation for translated UCUM strings up to 128 bytes.
+enum SmallAsciiBuf {
+    Inline { buf: [u8; 128], len: usize },
+    Heap(String),
+}
+
+impl SmallAsciiBuf {
+    #[inline]
+    const fn new() -> Self {
+        Self::Inline {
+            buf: [0; 128],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => {
+                // Only valid ASCII bytes are ever pushed into `SmallAsciiBuf`.
+                core::str::from_utf8(&buf[..*len]).unwrap_or("")
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(s) => s.as_bytes(),
+        }
+    }
+
+    #[inline]
+    fn truncate(&mut self, new_len: usize) {
+        match self {
+            Self::Inline { len, .. } => *len = new_len.min(*len),
+            Self::Heap(s) => s.truncate(new_len),
+        }
+    }
+
+    #[inline]
+    fn push_ascii_byte(&mut self, b: u8) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < buf.len() {
+                    buf[*len] = b;
+                    *len += 1;
+                } else {
+                    let mut s = String::with_capacity(256);
+                    if let Ok(prefix) = core::str::from_utf8(&buf[..*len]) {
+                        s.push_str(prefix);
+                    }
+                    s.push(b as char);
+                    *self = Self::Heap(s);
+                }
+            }
+            Self::Heap(s) => s.push(b as char),
+        }
+    }
+
+    #[inline]
+    fn push_ascii_str(&mut self, text: &str) {
+        let bytes = text.as_bytes();
+        match self {
+            Self::Inline { buf, len } => {
+                if *len + bytes.len() <= buf.len() {
+                    buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+                    *len += bytes.len();
+                } else {
+                    let mut s = String::with_capacity((*len + bytes.len()).max(256));
+                    if let Ok(prefix) = core::str::from_utf8(&buf[..*len]) {
+                        s.push_str(prefix);
+                    }
+                    s.push_str(text);
+                    *self = Self::Heap(s);
+                }
+            }
+            Self::Heap(s) => s.push_str(text),
+        }
+    }
+
+    #[inline]
+    fn push_i16(&mut self, value: i16) {
+        let mut digits = [0_u8; 6];
+        let mut mag = value.unsigned_abs();
+        let mut idx = digits.len();
+
+        if mag == 0 {
+            self.push_ascii_byte(b'0');
+            return;
+        }
+
+        while mag > 0 {
+            idx -= 1;
+            digits[idx] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+        }
+
+        if value < 0 {
+            idx -= 1;
+            digits[idx] = b'-';
+        }
+
+        if let Ok(s) = core::str::from_utf8(&digits[idx..]) {
+            self.push_ascii_str(s);
+        }
+    }
+
+    #[inline]
+    fn apply_ucum_exponent_from(&mut self, token_start: usize, exp: i16) {
+        if &self.as_bytes()[token_start..] == b"1" || exp == 0 {
+            self.truncate(token_start);
+            self.push_ascii_byte(b'1');
+        } else if exp != 1 {
+            self.push_i16(exp);
+        }
+    }
+
+    #[inline]
+    fn into_string(self) -> String {
+        match self {
+            Self::Inline { buf, len } => core::str::from_utf8(&buf[..len]).unwrap_or("").to_owned(),
+            Self::Heap(s) => s,
+        }
     }
 }
 
@@ -116,19 +274,16 @@ fn parse_braced_exponent(input: &str, pos: &mut usize) -> Result<i16, DsiError> 
 
     *pos += 1;
     let start = *pos;
+    let close = swar_find_byte(bytes, start, b'}');
 
-    while *pos < bytes.len() && bytes[*pos] != b'}' {
-        *pos += 1;
-    }
-
-    if *pos >= bytes.len() || bytes[*pos] != b'}' {
+    if close >= bytes.len() {
         return Err(DsiError::InvalidUnit(format!(
             "unclosed '{{' in D-SI unit exponent '{input}'"
         )));
     }
 
-    let inner = input[start..*pos].trim();
-    *pos += 1;
+    *pos = close + 1;
+    let inner = input[start..close].trim();
 
     if inner.is_empty() {
         return Err(DsiError::InvalidUnit(format!(
@@ -136,27 +291,51 @@ fn parse_braced_exponent(input: &str, pos: &mut usize) -> Result<i16, DsiError> 
         )));
     }
 
-    inner.parse::<i16>().map_err(|_| {
-        DsiError::InvalidUnit(format!(
-            "invalid integer exponent '{inner}' in D-SI unit '{input}'"
-        ))
-    })
-}
+    let ib = inner.as_bytes();
+    let (neg, mut idx) = match ib[0] {
+        b'-' => (true, 1),
+        b'+' => (false, 1),
+        _ => (false, 0),
+    };
 
-fn apply_ucum_exponent(token: &mut String, exp: i16) {
-    if token == "1" || exp == 0 {
-        token.clear();
-        token.push('1');
-    } else if exp != 1 {
-        let _ = write!(token, "{exp}");
+    if idx < ib.len() {
+        let mut acc: i32 = 0;
+        let mut ok = true;
+
+        while idx < ib.len() {
+            let d = ib[idx].wrapping_sub(b'0');
+            if d > 9 {
+                ok = false;
+                break;
+            }
+            acc = acc * 10 + i32::from(d);
+            if acc > 32768 {
+                ok = false;
+                break;
+            }
+            idx += 1;
+        }
+
+        if ok {
+            let signed = if neg { -acc } else { acc };
+            if let Ok(val) = i16::try_from(signed) {
+                return Ok(val);
+            }
+        }
     }
+
+    Err(DsiError::InvalidUnit(format!(
+        "invalid integer exponent '{inner}' in D-SI unit '{input}'"
+    )))
 }
 
-fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
+fn translate_dsi_backslash_to_buf(input: &str) -> Result<SmallAsciiBuf, DsiError> {
     let bytes = input.as_bytes();
     let mut pos = 0;
 
-    let mut factors: Vec<(bool, String)> = Vec::new();
+    let mut out = SmallAsciiBuf::new();
+    let mut factor_count: usize = 0;
+    let mut last_token_start: usize = 0;
     let mut pending_div = false;
     let mut pending_prefix: Option<&'static str> = None;
     let mut pending_prefix_exp: Option<i16> = None;
@@ -185,7 +364,7 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
         }
 
         if b == b'.' || b == b'*' {
-            if factors.is_empty()
+            if factor_count == 0
                 || pending_div
                 || pending_prefix.is_some()
                 || pending_prefix_exp.is_some()
@@ -224,8 +403,8 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
             )));
         }
 
-        match cmd {
-            "per" => {
+        match lookup_dsi_command(cmd) {
+            Some(DsiCommand::Per) => {
                 if pending_div || pending_prefix.is_some() || pending_prefix_exp.is_some() {
                     return Err(DsiError::InvalidUnit(format!(
                         "unexpected '\\per' in D-SI unit '{input}'"
@@ -235,8 +414,8 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
                 pending_div = true;
                 expect_factor = true;
             }
-            "cdot" | "times" => {
-                if factors.is_empty()
+            Some(DsiCommand::Mul) => {
+                if factor_count == 0
                     || pending_div
                     || pending_prefix.is_some()
                     || pending_prefix_exp.is_some()
@@ -249,17 +428,17 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
 
                 expect_factor = true;
             }
-            "square" | "cubic" => {
+            Some(DsiCommand::PrefixPow(exp)) => {
                 if pending_prefix.is_some() || pending_prefix_exp.is_some() {
                     return Err(DsiError::InvalidUnit(format!(
                         "unexpected '\\{cmd}' in D-SI unit '{input}'"
                     )));
                 }
 
-                pending_prefix_exp = Some(if cmd == "square" { 2 } else { 3 });
+                pending_prefix_exp = Some(exp);
                 expect_factor = true;
             }
-            "raiseto" => {
+            Some(DsiCommand::Raiseto) => {
                 if pending_prefix.is_some() || pending_prefix_exp.is_some() {
                     return Err(DsiError::InvalidUnit(format!(
                         "unexpected '\\raiseto' in D-SI unit '{input}'"
@@ -270,8 +449,8 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
                 pending_prefix_exp = Some(exp);
                 expect_factor = true;
             }
-            "tothe" | "squared" | "cubed" => {
-                if factors.is_empty()
+            Some(DsiCommand::Tothe) | Some(DsiCommand::PostPow(_)) => {
+                if factor_count == 0
                     || pending_div
                     || pending_prefix.is_some()
                     || pending_prefix_exp.is_some()
@@ -283,61 +462,91 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
                     )));
                 }
 
-                let exp = match cmd {
-                    "tothe" => parse_braced_exponent(input, &mut pos)?,
-                    "squared" => 2,
-                    _ => 3,
+                let exp = match lookup_dsi_command(cmd) {
+                    Some(DsiCommand::Tothe) => parse_braced_exponent(input, &mut pos)?,
+                    Some(DsiCommand::PostPow(p)) => p,
+                    _ => unreachable!(),
                 };
 
-                if let Some(last) = factors.last_mut() {
-                    apply_ucum_exponent(&mut last.1, exp);
-                }
-
+                out.apply_ucum_exponent_from(last_token_start, exp);
                 last_has_exp = true;
             }
-            other => {
-                if let Some(ucum_prefix) = dsi_prefix_to_ucum(other) {
-                    if pending_prefix.is_some() {
-                        return Err(DsiError::InvalidUnit(format!(
-                            "consecutive SI prefixes in D-SI unit '{input}'"
-                        )));
-                    }
-
-                    pending_prefix = Some(ucum_prefix);
-                    expect_factor = true;
-                } else if let Some(ucum_unit) = dsi_unit_token_to_ucum(other) {
-                    let mut token = if let Some(prefix) = pending_prefix.take() {
-                        if other == "kilogram" {
-                            return Err(DsiError::InvalidUnit(format!(
-                                "cannot apply SI prefix to '\\kilogram' in D-SI unit '{input}'"
-                            )));
-                        }
-
-                        format!("{prefix}{ucum_unit}")
-                    } else {
-                        ucum_unit.to_owned()
-                    };
-
-                    if let Some(exp) = pending_prefix_exp.take() {
-                        apply_ucum_exponent(&mut token, exp);
-                        last_has_exp = true;
-                    } else {
-                        last_has_exp = false;
-                    }
-
-                    factors.push((pending_div, token));
-                    pending_div = false;
-                    expect_factor = false;
-                } else {
+            Some(DsiCommand::Prefix(ucum_prefix)) => {
+                if pending_prefix.is_some() {
                     return Err(DsiError::InvalidUnit(format!(
-                        "unknown D-SI unit token '\\{other}'"
+                        "consecutive SI prefixes in D-SI unit '{input}'"
                     )));
                 }
+
+                pending_prefix = Some(ucum_prefix);
+                expect_factor = true;
+            }
+            Some(DsiCommand::Kilogram) => {
+                if pending_prefix.is_some() {
+                    return Err(DsiError::InvalidUnit(format!(
+                        "cannot apply SI prefix to '\\kilogram' in D-SI unit '{input}'"
+                    )));
+                }
+
+                if factor_count == 0 {
+                    if pending_div {
+                        out.push_ascii_byte(b'/');
+                    }
+                } else {
+                    out.push_ascii_byte(if pending_div { b'/' } else { b'.' });
+                }
+
+                last_token_start = out.len();
+                out.push_ascii_str("kg");
+
+                if let Some(exp) = pending_prefix_exp.take() {
+                    out.apply_ucum_exponent_from(last_token_start, exp);
+                    last_has_exp = true;
+                } else {
+                    last_has_exp = false;
+                }
+
+                factor_count += 1;
+                pending_div = false;
+                expect_factor = false;
+            }
+            Some(DsiCommand::Unit(ucum_unit)) => {
+                if factor_count == 0 {
+                    if pending_div {
+                        out.push_ascii_byte(b'/');
+                    }
+                } else {
+                    out.push_ascii_byte(if pending_div { b'/' } else { b'.' });
+                }
+
+                last_token_start = out.len();
+
+                if let Some(prefix) = pending_prefix.take() {
+                    out.push_ascii_str(prefix);
+                }
+
+                out.push_ascii_str(ucum_unit);
+
+                if let Some(exp) = pending_prefix_exp.take() {
+                    out.apply_ucum_exponent_from(last_token_start, exp);
+                    last_has_exp = true;
+                } else {
+                    last_has_exp = false;
+                }
+
+                factor_count += 1;
+                pending_div = false;
+                expect_factor = false;
+            }
+            None => {
+                return Err(DsiError::InvalidUnit(format!(
+                    "unknown D-SI unit token '\\{cmd}'"
+                )));
             }
         }
     }
 
-    if factors.is_empty()
+    if factor_count == 0
         || pending_div
         || pending_prefix.is_some()
         || pending_prefix_exp.is_some()
@@ -348,22 +557,7 @@ fn translate_dsi_backslash_to_ucum(input: &str) -> Result<String, DsiError> {
         )));
     }
 
-    let mut ucum = String::new();
-
-    for (idx, (is_div, tok)) in factors.into_iter().enumerate() {
-        if idx == 0 {
-            if is_div {
-                ucum.push('/');
-            }
-
-            ucum.push_str(&tok);
-        } else {
-            ucum.push(if is_div { '/' } else { '.' });
-            ucum.push_str(&tok);
-        }
-    }
-
-    Ok(ucum)
+    Ok(out)
 }
 
 /// Translate a PTB/BIPM D-SI backslash unit string (or direct UCUM unit string) into a
@@ -386,19 +580,39 @@ pub fn dsi_unit_to_ucum(unit: &str) -> Result<String, DsiError> {
         ));
     }
 
-    let candidate = if trimmed.contains('\\') {
-        translate_dsi_backslash_to_ucum(trimmed)?
+    let bytes = trimmed.as_bytes();
+    if swar_find_byte(bytes, 0, b'\\') < bytes.len() {
+        let buf = translate_dsi_backslash_to_buf(trimmed)?;
+        let _ = parse_ucum_unit_impl::<false>(buf.as_str())
+            .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))?;
+        Ok(buf.into_string())
     } else {
-        trimmed.to_owned()
-    };
-
-    let parsed = parse_ucum_unit(&candidate)
-        .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))?;
-
-    if trimmed.contains('\\') {
-        Ok(candidate)
-    } else {
+        let parsed = parse_ucum_unit_impl::<true>(trimmed)
+            .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))?;
         Ok(parsed.canonical_code().to_owned())
+    }
+}
+
+#[inline]
+pub(super) fn parse_dsi_unit_impl<const BUILD_CANONICAL: bool>(
+    unit: &str,
+) -> Result<ParsedUcumUnit, DsiError> {
+    let trimmed = unit.trim();
+
+    if trimmed.is_empty() {
+        return Err(DsiError::InvalidUnit(
+            "D-SI unit string is empty".to_owned(),
+        ));
+    }
+
+    let bytes = trimmed.as_bytes();
+    if swar_find_byte(bytes, 0, b'\\') < bytes.len() {
+        let buf = translate_dsi_backslash_to_buf(trimmed)?;
+        parse_ucum_unit_impl::<BUILD_CANONICAL>(buf.as_str())
+            .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))
+    } else {
+        parse_ucum_unit_impl::<BUILD_CANONICAL>(trimmed)
+            .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))
     }
 }
 
@@ -411,10 +625,7 @@ pub fn dsi_unit_to_ucum(unit: &str) -> Result<String, DsiError> {
 /// Returns [`DsiError::InvalidUnit`] if `unit` cannot be translated or parsed as a valid D-SI
 /// or UCUM unit expression.
 pub fn parse_dsi_unit(unit: &str) -> Result<ParsedUcumUnit, DsiError> {
-    let ucum = dsi_unit_to_ucum(unit)?;
-
-    parse_ucum_unit(&ucum)
-        .map_err(|err| DsiError::InvalidUnit(format!("invalid D-SI unit '{unit}': {err}")))
+    parse_dsi_unit_impl::<true>(unit)
 }
 
 /// Return the canonical PTB/BIPM D-SI backslash unit string for a [`QuantityKind`].
@@ -737,7 +948,7 @@ pub(super) fn rescale_coverage_interval(
 pub(super) fn parse_dsi_unit_for_quantity<Q: PrefixedUnit>(
     unit_str: &str,
 ) -> Result<ParsedUcumUnit, DsiError> {
-    let parsed = parse_dsi_unit(unit_str)?;
+    let parsed = parse_dsi_unit_impl::<false>(unit_str)?;
 
     if parsed.offset().is_some_and(|offset| offset != 0.0) {
         return Err(DsiError::DimensionMismatch {

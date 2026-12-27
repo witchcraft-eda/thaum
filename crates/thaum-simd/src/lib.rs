@@ -102,6 +102,8 @@ enum ScalarSliceMut<'a> {
 trait ScalarOps: SimdScalar {
     fn as_slice(s: &[Self]) -> ScalarSlice<'_>;
     fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_>;
+    fn simd_copy(src: &[Self], dst: &mut [Self]);
+    fn simd_all_finite(values: &[Self]) -> bool;
     fn simd_add(a: &[Self], b: &[Self], out: &mut [Self]);
     fn simd_sub(a: &[Self], b: &[Self], out: &mut [Self]);
     fn simd_axpy_inplace(alpha: Self, x: &[Self], y: &mut [Self]);
@@ -123,6 +125,30 @@ impl ScalarOps for f64 {
     #[inline(always)]
     fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_> {
         ScalarSliceMut::F64(s)
+    }
+
+    #[inline]
+    fn simd_copy(src: &[Self], dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::copy_f64(src, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+
+    #[inline]
+    fn simd_all_finite(values: &[Self]) -> bool {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::all_finite_f64(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::all_finite(values)
+        }
     }
 
     #[inline]
@@ -261,6 +287,30 @@ impl ScalarOps for f32 {
     #[inline(always)]
     fn as_slice_mut(s: &mut [Self]) -> ScalarSliceMut<'_> {
         ScalarSliceMut::F32(s)
+    }
+
+    #[inline]
+    fn simd_copy(src: &[Self], dst: &mut [Self]) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::copy_f32(src, dst);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+
+    #[inline]
+    fn simd_all_finite(values: &[Self]) -> bool {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            x86_64::all_finite_f32(values)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            broomstick_simd::all_finite(values)
+        }
     }
 
     #[inline]
@@ -662,7 +712,7 @@ pub fn temperatures_to_kelvin_slice<T: SimdTemperature>(
     kelvin_out: &mut [T::Scalar],
 ) -> Result<(), ShapeError> {
     check_lengths(temps.len(), kelvin_out.len())?;
-    kelvin_out.copy_from_slice(T::as_scalar_slice(temps));
+    T::Scalar::simd_copy(T::as_scalar_slice(temps), kelvin_out);
     Ok(())
 }
 
@@ -676,7 +726,7 @@ pub fn temperatures_from_kelvin_slice<T: SimdTemperature>(
     temps_out: &mut [T],
 ) -> Result<(), ShapeError> {
     check_lengths(kelvin_readings.len(), temps_out.len())?;
-    T::as_scalar_slice_mut(temps_out).copy_from_slice(kelvin_readings);
+    T::Scalar::simd_copy(kelvin_readings, T::as_scalar_slice_mut(temps_out));
     Ok(())
 }
 
@@ -755,7 +805,7 @@ fn temperature_slice<F: SimdScalar>(
 /// Empty slices return `true`.
 #[inline]
 pub fn all_finite<Q: SimdElement>(values: &[Q]) -> bool {
-    broomstick_simd::all_finite(Q::as_scalar_slice(values))
+    Q::Scalar::simd_all_finite(Q::as_scalar_slice(values))
 }
 
 /// Bulk SIMD `(min, max)` scan preserving `thaum` exact quantity `min` / `max` rules:
@@ -1474,6 +1524,210 @@ pub fn __argmin_argmax_chunks_f32(
             let end = (start + chunk_size).min(values.len());
             let (mi, ma) = argmin_argmax_f32_portable(&values[start..end]);
             *dst = (base_offset + start + mi, base_offset + start + ma);
+        }
+    }
+}
+
+/// Internal fused single-pass finiteness + chunked `(argmin, argmax)` (`f64`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_chunks_f64_checked(
+    values: &[f64],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_chunks_f64_checked(values, chunk_size, base_offset, out)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if !all_finite(values) {
+            return false;
+        }
+        __argmin_argmax_chunks_f64(values, chunk_size, base_offset, out);
+        true
+    }
+}
+
+/// Internal fused single-pass finiteness + chunked `(argmin, argmax)` (`f32`).
+#[doc(hidden)]
+#[inline]
+pub fn __argmin_argmax_chunks_f32_checked(
+    values: &[f32],
+    chunk_size: usize,
+    base_offset: usize,
+    out: &mut [(usize, usize)],
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::argmin_argmax_chunks_f32_checked(values, chunk_size, base_offset, out)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if !all_finite(values) {
+            return false;
+        }
+        __argmin_argmax_chunks_f32(values, chunk_size, base_offset, out);
+        true
+    }
+}
+
+/// Internal SIMD strictly-increasing + finite-span axis validator (`f64`).
+#[doc(hidden)]
+#[inline]
+pub fn __is_strictly_increasing_finite_f64(axis: &[f64]) -> bool {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::is_strictly_increasing_finite_f64(axis)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        let n = axis.len();
+        n >= 2
+            && axis[0].is_finite()
+            && axis[n - 1].is_finite()
+            && (axis[n - 1] - axis[0]).is_finite()
+            && axis.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+/// Internal SIMD strictly-increasing + finite-span axis validator (`f32`).
+#[doc(hidden)]
+#[inline]
+pub fn __is_strictly_increasing_finite_f32(axis: &[f32]) -> bool {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        x86_64::is_strictly_increasing_finite_f32(axis)
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        let n = axis.len();
+        n >= 2
+            && axis[0].is_finite()
+            && axis[n - 1].is_finite()
+            && (f64::from(axis[n - 1]) - f64::from(axis[0])).is_finite()
+            && axis.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+/// Safe 64-byte/cycle (`AVX-512BW` + `AVX-512VL` / `AVX2` / portable) ASCII lexing
+/// and delimiter-scanning kernels for zero-allocation SPICE, UCUM, and D-SI streams.
+pub mod lex {
+    /// Return `true` iff every byte in `bytes` is 7-bit ASCII (`<= 0x7F`).
+    ///
+    /// Dispatches to runtime-detected `AVX-512BW` (`vpmovb2m`, 64 bytes/register) and
+    /// `AVX2` on `x86_64`, falling back to `bytes.is_ascii()` elsewhere.
+    #[inline]
+    pub fn is_ascii(bytes: &[u8]) -> bool {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_is_ascii(bytes)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            bytes.is_ascii()
+        }
+    }
+
+    /// Return the byte offset of the first non-whitespace byte in `bytes` (skipping
+    /// ASCII space, `\t`, `\r`, and `\n`), or `bytes.len()` if all bytes are whitespace.
+    #[inline]
+    pub fn skip_ascii_whitespace(bytes: &[u8]) -> usize {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_skip_ascii_whitespace(bytes)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let mut i = 0usize;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+            i
+        }
+    }
+
+    /// Return the index of the first occurrence of `needle` in `bytes`, or `None`.
+    #[inline]
+    pub fn find_byte(bytes: &[u8], needle: u8) -> Option<usize> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_find_byte(bytes, needle)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            bytes.iter().position(|&b| b == needle)
+        }
+    }
+
+    /// Return the index of the earliest byte in `bytes` equal to any of the four
+    /// target bytes in `needles`, or `None`.
+    ///
+    /// Useful for scanning XML markup boundaries (`[b'<', b'&', b']', b'>']`),
+    /// UCUM operators (`[b'.', b'/', b'(', b')']`), or SPICE delimiters at 64 bytes/cycle.
+    #[inline]
+    pub fn find_any_byte4(bytes: &[u8], needles: [u8; 4]) -> Option<usize> {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_find_any_byte4(bytes, needles)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let [n0, n1, n2, n3] = needles;
+            bytes
+                .iter()
+                .position(|&b| b == n0 || b == n1 || b == n2 || b == n3)
+        }
+    }
+
+    /// Return the length of the leading contiguous run of ASCII decimal digits (`b'0'..=b'9'`).
+    #[inline]
+    pub fn scan_ascii_digits(bytes: &[u8]) -> usize {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_scan_ascii_digits(bytes)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let mut i = 0usize;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            i
+        }
+    }
+
+    /// Split `bytes` on ASCII whitespace (` `, `\t`, `\r`, `\n`), writing up to `out.len()`
+    /// contiguous non-whitespace `(start, end)` byte index pairs into `out` with zero heap
+    /// allocations. Returns the number of token ranges written.
+    #[inline]
+    pub fn split_whitespace_ranges(bytes: &[u8], out: &mut [(usize, usize)]) -> usize {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            crate::x86_64::lex_split_whitespace_ranges(bytes, out)
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            let mut count = 0usize;
+            let mut i = 0usize;
+            let n = bytes.len();
+            while i < n && count < out.len() {
+                while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                    i += 1;
+                }
+                if i >= n {
+                    break;
+                }
+                let start = i;
+                while i < n && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                    i += 1;
+                }
+                out[count] = (start, i);
+                count += 1;
+            }
+            count
         }
     }
 }

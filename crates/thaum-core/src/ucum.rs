@@ -97,6 +97,151 @@ impl ParsedUcumUnit {
     }
 }
 
+/// Inline stack buffer avoiding intermediate heap allocations when assembling UCUM
+/// `canonical_code` expressions up to 48 bytes.
+#[derive(Clone, Debug)]
+enum SmallCanonicalBuf {
+    Inline { buf: [u8; 48], len: u8 },
+    Heap(String),
+}
+
+impl SmallCanonicalBuf {
+    #[inline]
+    const fn empty() -> Self {
+        Self::Inline {
+            buf: [0; 48],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn from_str_inline(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 48 {
+            let mut buf = [0_u8; 48];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                buf,
+                len: bytes.len() as u8,
+            }
+        } else {
+            Self::Heap(s.to_owned())
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => {
+                core::str::from_utf8(&buf[..usize::from(*len)]).unwrap_or("")
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => usize::from(*len),
+            Self::Heap(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(s) => s.clear(),
+        }
+    }
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        match self {
+            Self::Inline { buf, len } => {
+                let n = usize::from(*len);
+                if n < 48 {
+                    buf[n] = b;
+                    *len = (n + 1) as u8;
+                } else {
+                    let mut s = String::with_capacity(64);
+                    if let Ok(prefix) = core::str::from_utf8(&buf[..n]) {
+                        s.push_str(prefix);
+                    }
+                    s.push(b as char);
+                    *self = Self::Heap(s);
+                }
+            }
+            Self::Heap(s) => s.push(b as char),
+        }
+    }
+
+    #[inline]
+    fn push_str(&mut self, text: &str) {
+        let bytes = text.as_bytes();
+        match self {
+            Self::Inline { buf, len } => {
+                let n = usize::from(*len);
+                if n + bytes.len() <= 48 {
+                    buf[n..n + bytes.len()].copy_from_slice(bytes);
+                    *len = (n + bytes.len()) as u8;
+                } else {
+                    let mut s = String::with_capacity((n + bytes.len()).max(64));
+                    if let Ok(prefix) = core::str::from_utf8(&buf[..n]) {
+                        s.push_str(prefix);
+                    }
+                    s.push_str(text);
+                    *self = Self::Heap(s);
+                }
+            }
+            Self::Heap(s) => s.push_str(text),
+        }
+    }
+
+    #[inline]
+    fn push_i16(&mut self, value: i16) {
+        let mut digits = [0_u8; 6];
+        let mut mag = value.unsigned_abs();
+        let mut idx = digits.len();
+
+        if mag == 0 {
+            self.push_byte(b'0');
+            return;
+        }
+
+        while mag > 0 {
+            idx -= 1;
+            digits[idx] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+        }
+
+        if value < 0 {
+            idx -= 1;
+            digits[idx] = b'-';
+        }
+
+        if let Ok(s) = core::str::from_utf8(&digits[idx..]) {
+            self.push_str(s);
+        }
+    }
+
+    #[inline]
+    fn into_string(self) -> String {
+        match self {
+            Self::Inline { buf, len } => {
+                if len == 0 {
+                    String::new()
+                } else {
+                    core::str::from_utf8(&buf[..usize::from(len)])
+                        .unwrap_or("")
+                        .to_owned()
+                }
+            }
+            Self::Heap(s) => s,
+        }
+    }
+}
+
 /// Internal parser representation carrying annotation/grouping flags alongside unit metadata.
 #[derive(Clone, Debug)]
 struct UcumTerm {
@@ -105,25 +250,31 @@ struct UcumTerm {
     inv_scale: Option<f64>,
     offset: Option<f64>,
     kind: Option<QuantityKind>,
-    canonical_code: String,
+    canonical_code: SmallCanonicalBuf,
     is_annotation: bool,
     is_compound: bool,
 }
 
 impl UcumTerm {
-    fn unity(is_annotation: bool) -> Self {
+    #[inline]
+    fn unity<const BUILD_CANONICAL: bool>(is_annotation: bool) -> Self {
         Self {
             dimension: Dimension::DIMENSIONLESS,
             scale: 1.0,
             inv_scale: None,
             offset: None,
             kind: None,
-            canonical_code: "1".to_owned(),
+            canonical_code: if BUILD_CANONICAL {
+                SmallCanonicalBuf::from_str_inline("1")
+            } else {
+                SmallCanonicalBuf::empty()
+            },
             is_annotation,
             is_compound: false,
         }
     }
 
+    #[inline]
     fn into_parsed(self) -> ParsedUcumUnit {
         ParsedUcumUnit {
             dimension: self.dimension,
@@ -131,11 +282,15 @@ impl UcumTerm {
             inv_scale: self.inv_scale,
             offset: self.offset,
             kind: self.kind,
-            canonical_code: self.canonical_code,
+            canonical_code: self.canonical_code.into_string(),
         }
     }
 
-    fn combine(self, other: Self, divide: bool) -> Result<Self, ParseQuantityError> {
+    fn combine<const BUILD_CANONICAL: bool>(
+        mut self,
+        other: Self,
+        divide: bool,
+    ) -> Result<Self, ParseQuantityError> {
         if self.offset.is_some_and(|o| o != 0.0) || other.offset.is_some_and(|o| o != 0.0) {
             return Err(ParseQuantityError::new(
                 "offset temperature unit cannot be used in a compound UCUM expression",
@@ -174,22 +329,28 @@ impl UcumTerm {
             None
         };
 
-        let (canonical_code, is_compound) = if other.is_annotation {
-            (self.canonical_code, self.is_compound)
-        } else if !divide && self.is_annotation {
-            (other.canonical_code, other.is_compound)
-        } else if divide {
-            let rhs = if other.is_compound {
-                format!("({})", other.canonical_code)
+        let (canonical_code, is_compound) = if BUILD_CANONICAL {
+            if other.is_annotation {
+                (self.canonical_code, self.is_compound)
+            } else if !divide && self.is_annotation {
+                (other.canonical_code, other.is_compound)
+            } else if divide {
+                if other.is_compound {
+                    self.canonical_code.push_str("/(");
+                    self.canonical_code.push_str(other.canonical_code.as_str());
+                    self.canonical_code.push_byte(b')');
+                } else {
+                    self.canonical_code.push_byte(b'/');
+                    self.canonical_code.push_str(other.canonical_code.as_str());
+                }
+                (self.canonical_code, true)
             } else {
-                other.canonical_code
-            };
-            (format!("{}/{rhs}", self.canonical_code), true)
+                self.canonical_code.push_byte(b'.');
+                self.canonical_code.push_str(other.canonical_code.as_str());
+                (self.canonical_code, true)
+            }
         } else {
-            (
-                format!("{}.{}", self.canonical_code, other.canonical_code),
-                true,
-            )
+            (SmallCanonicalBuf::empty(), !other.is_annotation)
         };
 
         Ok(Self {
@@ -204,7 +365,10 @@ impl UcumTerm {
         })
     }
 
-    fn power(self, exponent: i16) -> Result<Self, ParseQuantityError> {
+    fn power<const BUILD_CANONICAL: bool>(
+        mut self,
+        exponent: i16,
+    ) -> Result<Self, ParseQuantityError> {
         if self.offset.is_some_and(|o| o != 0.0) {
             return Err(ParseQuantityError::new(
                 "offset temperature unit cannot be raised to a power in UCUM",
@@ -253,14 +417,30 @@ impl UcumTerm {
             (None, None)
         };
 
-        let canonical_code = if exponent == 0 {
-            "1".to_owned()
-        } else if exponent == 1 {
-            self.canonical_code
-        } else if self.is_compound {
-            format!("({}){exponent}", self.canonical_code)
+        let canonical_code = if BUILD_CANONICAL {
+            if exponent == 0 {
+                self.canonical_code.clear();
+                self.canonical_code.push_byte(b'1');
+                self.canonical_code
+            } else if exponent == 1 {
+                self.canonical_code
+            } else if self.is_compound {
+                let mut buf = if self.canonical_code.len() + 8 <= 48 {
+                    SmallCanonicalBuf::empty()
+                } else {
+                    SmallCanonicalBuf::Heap(String::with_capacity(self.canonical_code.len() + 8))
+                };
+                buf.push_byte(b'(');
+                buf.push_str(self.canonical_code.as_str());
+                buf.push_byte(b')');
+                buf.push_i16(exponent);
+                buf
+            } else {
+                self.canonical_code.push_i16(exponent);
+                self.canonical_code
+            }
         } else {
-            format!("{}{exponent}", self.canonical_code)
+            SmallCanonicalBuf::empty()
         };
 
         Ok(Self {
@@ -931,11 +1111,155 @@ fn pow10_scale(exp: i16) -> (f64, Option<f64>) {
     (value, None)
 }
 
-fn find_atom(code: &str) -> Option<&'static UcumAtom> {
-    ATOMS.iter().find(|atom| atom.code == code)
+/// Compile-time lookup index of an atom code inside `ATOMS`.
+const fn atom_index(code: &str) -> usize {
+    let target = code.as_bytes();
+    let mut i = 0;
+    while i < ATOMS.len() {
+        let cand = ATOMS[i].code.as_bytes();
+        if cand.len() == target.len() {
+            let mut j = 0;
+            let mut eq = true;
+            while j < cand.len() {
+                if cand[j] != target[j] {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("unknown UCUM atom code in compile-time table")
 }
 
-fn resolve_atom_token(token: &str) -> Result<UcumTerm, ParseQuantityError> {
+/// O(1) 1-byte ASCII atom index table (`0xFF` = not a single-byte atom).
+const SINGLE_BYTE_ATOM_LUT: [u8; 128] = {
+    let mut lut = [0xFFu8; 128];
+    let mut i = 0;
+    while i < ATOMS.len() {
+        let bytes = ATOMS[i].code.as_bytes();
+        if bytes.len() == 1 && bytes[0] < 128 {
+            lut[bytes[0] as usize] = i as u8;
+        }
+        i += 1;
+    }
+    lut
+};
+
+/// O(1) 1-byte SI decimal prefix index table into `DECIMAL_PREFIXES` (`0xFF` = none).
+const DECIMAL_PREFIX_LUT: [u8; 128] = {
+    let mut lut = [0xFFu8; 128];
+    let mut i = 0;
+    while i < DECIMAL_PREFIXES.len() {
+        let bytes = DECIMAL_PREFIXES[i].code.as_bytes();
+        if bytes.len() == 1 && bytes[0] < 128 {
+            lut[bytes[0] as usize] = i as u8;
+        }
+        i += 1;
+    }
+    lut
+};
+
+/// O(1) 256-byte LUT for unbracketed UCUM atom symbol bytes.
+const UCUM_ATOM_BYTE_LUT: [bool; 256] = {
+    let mut lut = [false; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let c = b as u8;
+        lut[b] = c.is_ascii_alphabetic() || matches!(c, b'%' | b'\'' | b'_');
+        b += 1;
+    }
+    lut
+};
+
+#[inline]
+fn find_atom(code: &str) -> Option<&'static UcumAtom> {
+    let b = code.as_bytes();
+    let idx = match b.len() {
+        1 => {
+            let ch = b[0];
+            if ch < 128 {
+                let slot = SINGLE_BYTE_ATOM_LUT[ch as usize];
+                if slot != 0xFF {
+                    return Some(&ATOMS[slot as usize]);
+                }
+            }
+            return None;
+        }
+        2 => match b {
+            b"sr" => const { atom_index("sr") },
+            b"cd" => const { atom_index("cd") },
+            b"Hz" => const { atom_index("Hz") },
+            b"Pa" => const { atom_index("Pa") },
+            b"Wb" => const { atom_index("Wb") },
+            b"lm" => const { atom_index("lm") },
+            b"lx" => const { atom_index("lx") },
+            b"Bq" => const { atom_index("Bq") },
+            b"Gy" => const { atom_index("Gy") },
+            b"Sv" => const { atom_index("Sv") },
+            b"eV" => const { atom_index("eV") },
+            b"St" => const { atom_index("St") },
+            b"Mx" => const { atom_index("Mx") },
+            b"Oe" => const { atom_index("Oe") },
+            b"Ao" => const { atom_index("Ao") },
+            b"By" => const { atom_index("By") },
+            b"''" => const { atom_index("''") },
+            _ => return None,
+        },
+        3 => match b {
+            b"rad" => const { atom_index("rad") },
+            b"mol" => const { atom_index("mol") },
+            b"Ohm" => const { atom_index("Ohm") },
+            b"kat" => const { atom_index("kat") },
+            b"bar" => const { atom_index("bar") },
+            b"dyn" => const { atom_index("dyn") },
+            b"erg" => const { atom_index("erg") },
+            b"bit" => const { atom_index("bit") },
+            b"Cel" => const { atom_index("Cel") },
+            b"min" => const { atom_index("min") },
+            b"deg" => const { atom_index("deg") },
+            b"gon" => const { atom_index("gon") },
+            b"atm" => const { atom_index("atm") },
+            b"[g]" => const { atom_index("[g]") },
+            b"[c]" => const { atom_index("[c]") },
+            _ => return None,
+        },
+        4..=8 if b[0] == b'[' && b[b.len() - 1] == b']' => match b {
+            b"[pi]" => const { atom_index("[pi]") },
+            b"[HP]" => const { atom_index("[HP]") },
+            b"[ppm]" => const { atom_index("[ppm]") },
+            b"[ppb]" => const { atom_index("[ppb]") },
+            b"[psi]" => const { atom_index("[psi]") },
+            b"[degF]" => const { atom_index("[degF]") },
+            b"[ppth]" => const { atom_index("[ppth]") },
+            b"[pptr]" => const { atom_index("[pptr]") },
+            b"[in_i]" => const { atom_index("[in_i]") },
+            b"[ft_i]" => const { atom_index("[ft_i]") },
+            b"[yd_i]" => const { atom_index("[yd_i]") },
+            b"[mi_i]" => const { atom_index("[mi_i]") },
+            b"[mil_i]" => const { atom_index("[mil_i]") },
+            b"[nmi_i]" => const { atom_index("[nmi_i]") },
+            b"[kn_i]" => const { atom_index("[kn_i]") },
+            b"[lb_av]" => const { atom_index("[lb_av]") },
+            b"[lbf_av]" => const { atom_index("[lbf_av]") },
+            b"[Btu_IT]" => const { atom_index("[Btu_IT]") },
+            b"[gal_us]" => const { atom_index("[gal_us]") },
+            b"[gal_br]" => const { atom_index("[gal_br]") },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(&ATOMS[idx])
+}
+
+#[inline]
+fn resolve_atom_token<const BUILD_CANONICAL: bool>(
+    token: &str,
+) -> Result<UcumTerm, ParseQuantityError> {
     // 1. Exact atom match always takes precedence (e.g. `cd` != `c`+`d`, `min` != `m`+`in`, `u` = Dalton).
     if let Some(atom) = find_atom(token) {
         let (scale, inv_scale) = match atom.exact_pow10 {
@@ -949,75 +1273,81 @@ fn resolve_atom_token(token: &str) -> Result<UcumTerm, ParseQuantityError> {
             inv_scale,
             offset: atom.offset,
             kind: atom.kind,
-            canonical_code: token.to_owned(),
+            canonical_code: if BUILD_CANONICAL {
+                SmallCanonicalBuf::from_str_inline(token)
+            } else {
+                SmallCanonicalBuf::empty()
+            },
             is_annotation: false,
             is_compound: false,
         });
     }
 
-    // 2. Binary prefixes (Ki, Mi, Gi, Ti) apply strictly to binary-prefixable information atoms.
-    for prefix in BINARY_PREFIXES {
-        if let Some(tail) = token.strip_prefix(prefix.code)
-            && !tail.is_empty()
-            && let Some(atom) = find_atom(tail)
-        {
-            if !atom.binary_prefixable {
-                return Err(ParseQuantityError::new(format!(
-                    "binary prefix '{}' cannot be applied to UCUM unit '{tail}'",
-                    prefix.code
-                )));
-            }
+    let bytes = token.as_bytes();
 
-            return Ok(UcumTerm {
-                dimension: atom.dimension,
-                scale: atom.scale * prefix.factor,
-                inv_scale: None,
-                offset: atom.offset,
-                kind: atom.kind,
-                canonical_code: token.to_owned(),
-                is_annotation: false,
-                is_compound: false,
-            });
+    // 2. Binary prefixes (`Ki`, `Mi`, `Gi`, `Ti`) apply strictly to binary-prefixable information atoms.
+    if bytes.len() >= 3 && bytes[1] == b'i' {
+        let bin_idx = match bytes[0] {
+            b'K' => Some(0usize),
+            b'M' => Some(1usize),
+            b'G' => Some(2usize),
+            b'T' => Some(3usize),
+            _ => None,
+        };
+        if let Some(idx) = bin_idx {
+            let prefix = &BINARY_PREFIXES[idx];
+            let tail = &token[2..];
+            if let Some(atom) = find_atom(tail) {
+                if !atom.binary_prefixable {
+                    return Err(ParseQuantityError::new(format!(
+                        "binary prefix '{}' cannot be applied to UCUM unit '{tail}'",
+                        prefix.code
+                    )));
+                }
+
+                return Ok(UcumTerm {
+                    dimension: atom.dimension,
+                    scale: atom.scale * prefix.factor,
+                    inv_scale: None,
+                    offset: atom.offset,
+                    kind: atom.kind,
+                    canonical_code: if BUILD_CANONICAL {
+                        SmallCanonicalBuf::from_str_inline(token)
+                    } else {
+                        SmallCanonicalBuf::empty()
+                    },
+                    is_annotation: false,
+                    is_compound: false,
+                });
+            }
         }
     }
 
-    // 3. SI decimal prefixes apply strictly to metric atoms (`da` checked before `d`).
-    for prefix in DECIMAL_PREFIXES {
-        if let Some(tail) = token.strip_prefix(prefix.code)
-            && !tail.is_empty()
-            && let Some(atom) = find_atom(tail)
-        {
-            if !atom.metric {
-                return Err(ParseQuantityError::new(format!(
-                    "SI prefix '{}' cannot be applied to non-metric UCUM unit '{tail}'",
-                    prefix.code
-                )));
+    // 3. SI decimal prefixes apply strictly to metric atoms (`da` checked before 1-byte `d`).
+    if bytes.len() >= 3 && bytes[0] == b'd' && bytes[1] == b'a' {
+        let tail = &token[2..];
+        if let Some(atom) = find_atom(tail) {
+            return apply_decimal_prefix::<BUILD_CANONICAL>(
+                token,
+                tail,
+                &DECIMAL_PREFIXES[0],
+                atom,
+            );
+        }
+    }
+
+    if bytes.len() >= 2 && bytes[0] < 128 {
+        let p_slot = DECIMAL_PREFIX_LUT[bytes[0] as usize];
+        if p_slot != 0xFF {
+            let tail = &token[1..];
+            if let Some(atom) = find_atom(tail) {
+                return apply_decimal_prefix::<BUILD_CANONICAL>(
+                    token,
+                    tail,
+                    &DECIMAL_PREFIXES[p_slot as usize],
+                    atom,
+                );
             }
-
-            let (scale, inv_scale) = match atom
-                .exact_pow10
-                .and_then(|p| p.checked_add(prefix.exponent))
-            {
-                Some(total_exp) => pow10_scale(total_exp),
-                None => {
-                    if let Some(inv) = crate::unit::inv_scale_for_exact_pow10(prefix.exponent) {
-                        (atom.scale / inv, None)
-                    } else {
-                        (atom.scale * prefix.factor, None)
-                    }
-                }
-            };
-
-            return Ok(UcumTerm {
-                dimension: atom.dimension,
-                scale,
-                inv_scale,
-                offset: atom.offset,
-                kind: atom.kind,
-                canonical_code: token.to_owned(),
-                is_annotation: false,
-                is_compound: false,
-            });
         }
     }
 
@@ -1026,8 +1356,53 @@ fn resolve_atom_token(token: &str) -> Result<UcumTerm, ParseQuantityError> {
     )))
 }
 
+#[inline]
+fn apply_decimal_prefix<const BUILD_CANONICAL: bool>(
+    token: &str,
+    tail: &str,
+    prefix: &DecimalPrefix,
+    atom: &UcumAtom,
+) -> Result<UcumTerm, ParseQuantityError> {
+    if !atom.metric {
+        return Err(ParseQuantityError::new(format!(
+            "SI prefix '{}' cannot be applied to non-metric UCUM unit '{tail}'",
+            prefix.code
+        )));
+    }
+
+    let (scale, inv_scale) = match atom
+        .exact_pow10
+        .and_then(|p| p.checked_add(prefix.exponent))
+    {
+        Some(total_exp) => pow10_scale(total_exp),
+        None => {
+            if let Some(inv) = crate::unit::inv_scale_for_exact_pow10(prefix.exponent) {
+                (atom.scale / inv, None)
+            } else {
+                (atom.scale * prefix.factor, None)
+            }
+        }
+    };
+
+    Ok(UcumTerm {
+        dimension: atom.dimension,
+        scale,
+        inv_scale,
+        offset: atom.offset,
+        kind: atom.kind,
+        canonical_code: if BUILD_CANONICAL {
+            SmallCanonicalBuf::from_str_inline(token)
+        } else {
+            SmallCanonicalBuf::empty()
+        },
+        is_annotation: false,
+        is_compound: false,
+    })
+}
+
 struct UcumParser<'a> {
     text: &'a str,
+    bytes: &'a [u8],
     position: usize,
     depth: usize,
 }
@@ -1035,18 +1410,22 @@ struct UcumParser<'a> {
 impl<'a> UcumParser<'a> {
     const MAX_DEPTH: usize = 32;
 
+    #[inline]
     fn new(text: &'a str) -> Self {
         Self {
             text,
+            bytes: text.as_bytes(),
             position: 0,
             depth: 0,
         }
     }
 
-    fn peek(&self) -> Option<char> {
-        self.text[self.position..].chars().next()
+    #[inline(always)]
+    fn peek_byte(&self) -> Option<u8> {
+        self.bytes.get(self.position).copied()
     }
 
+    #[inline]
     fn remaining(&self) -> &'a str {
         &self.text[self.position..]
     }
@@ -1059,48 +1438,47 @@ impl<'a> UcumParser<'a> {
     }
 
     fn parse_annotation(&mut self) -> Result<(), ParseQuantityError> {
-        if self.peek() != Some('{') {
+        if self.peek_byte() != Some(b'{') {
             return Err(self.expected("'{'"));
         }
 
         self.position += 1;
         let content_start = self.position;
+        let stop = crate::parsing::swar_find_byte2(self.bytes, self.position, b'{', b'}');
+        self.position = stop;
 
-        while let Some(c) = self.peek() {
-            if c == '{' {
-                return Err(ParseQuantityError::new(format!(
-                    "nested '{{' in UCUM annotation at byte {} in '{}'",
-                    self.position, self.text
-                )));
-            }
-
-            if c == '}' {
-                if self.position == content_start {
-                    return Err(ParseQuantityError::new(format!(
-                        "empty UCUM annotation '{{}}' in '{}'",
-                        self.text
-                    )));
-                }
-                self.position += 1;
-                return Ok(());
-            }
-
-            self.position += c.len_utf8();
+        if self.position >= self.bytes.len() {
+            return Err(ParseQuantityError::new(format!(
+                "unclosed '{{' in UCUM annotation in '{}'",
+                self.text
+            )));
         }
 
-        Err(ParseQuantityError::new(format!(
-            "unclosed '{{' in UCUM annotation in '{}'",
-            self.text
-        )))
+        if self.bytes[self.position] == b'{' {
+            return Err(ParseQuantityError::new(format!(
+                "nested '{{' in UCUM annotation at byte {} in '{}'",
+                self.position, self.text
+            )));
+        }
+
+        if self.position == content_start {
+            return Err(ParseQuantityError::new(format!(
+                "empty UCUM annotation '{{}}' in '{}'",
+                self.text
+            )));
+        }
+
+        self.position += 1;
+        Ok(())
     }
 
     fn parse_signed_int(&mut self) -> Result<i16, ParseQuantityError> {
-        let negative = match self.peek() {
-            Some('+') => {
+        let negative = match self.peek_byte() {
+            Some(b'+') => {
                 self.position += 1;
                 false
             }
-            Some('-') => {
+            Some(b'-') => {
                 self.position += 1;
                 true
             }
@@ -1111,13 +1489,16 @@ impl<'a> UcumParser<'a> {
         let mut magnitude: i32 = 0;
         let mut overflowed = false;
 
-        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
+        while let Some(&b) = self.bytes.get(self.position) {
+            let d = b.wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
             self.position += 1;
-            let digit = i32::from(c as u8 - b'0');
 
             match magnitude
                 .checked_mul(10)
-                .and_then(|value| value.checked_add(digit))
+                .and_then(|value| value.checked_add(i32::from(d)))
             {
                 Some(next) => magnitude = next,
                 None => overflowed = true,
@@ -1138,35 +1519,50 @@ impl<'a> UcumParser<'a> {
             .map_err(|_| ParseQuantityError::new("UCUM unit exponent is too large"))
     }
 
+    #[inline]
     fn maybe_parse_exponent(&mut self) -> Result<Option<i16>, ParseQuantityError> {
-        match self.peek() {
-            Some('+' | '-') => self.parse_signed_int().map(Some),
-            Some(c) if c.is_ascii_digit() => self.parse_signed_int().map(Some),
+        match self.peek_byte() {
+            Some(b'+' | b'-' | b'0'..=b'9') => self.parse_signed_int().map(Some),
             _ => Ok(None),
         }
     }
 
+    #[inline]
     fn scan_atom(&mut self) -> Result<&'a str, ParseQuantityError> {
         let start = self.position;
+        let bytes = self.bytes;
 
-        while let Some(c) = self.peek() {
-            if c == '[' {
+        while self.position < bytes.len() {
+            let b = bytes[self.position];
+            if b == b'[' {
                 self.position += 1;
                 let mut closed = false;
 
-                while let Some(inner) = self.peek() {
-                    if inner == ']' {
+                while self.position < bytes.len() {
+                    let ib = bytes[self.position];
+                    if ib == b']' {
                         self.position += 1;
                         closed = true;
                         break;
                     }
-                    if matches!(inner, '[' | '{' | '}') || inner.is_whitespace() {
-                        return Err(ParseQuantityError::new(format!(
-                            "invalid character '{inner}' inside bracketed UCUM code in '{}'",
-                            self.text
-                        )));
+                    if ib < 0x80 {
+                        if matches!(ib, b'[' | b'{' | b'}') || ib.is_ascii_whitespace() {
+                            return Err(ParseQuantityError::new(format!(
+                                "invalid character '{}' inside bracketed UCUM code in '{}'",
+                                ib as char, self.text
+                            )));
+                        }
+                        self.position += 1;
+                    } else {
+                        let inner = self.text[self.position..].chars().next().unwrap();
+                        if inner.is_whitespace() {
+                            return Err(ParseQuantityError::new(format!(
+                                "invalid character '{inner}' inside bracketed UCUM code in '{}'",
+                                self.text
+                            )));
+                        }
+                        self.position += inner.len_utf8();
                     }
-                    self.position += inner.len_utf8();
                 }
 
                 if !closed {
@@ -1179,7 +1575,7 @@ impl<'a> UcumParser<'a> {
                 break;
             }
 
-            if c.is_ascii_alphabetic() || matches!(c, '%' | '\'' | '_') {
+            if UCUM_ATOM_BYTE_LUT[b as usize] {
                 self.position += 1;
             } else {
                 break;
@@ -1193,131 +1589,158 @@ impl<'a> UcumParser<'a> {
         Ok(&self.text[start..self.position])
     }
 
-    fn expression(&mut self) -> Result<UcumTerm, ParseQuantityError> {
-        let mut result = if self.peek() == Some('/') {
-            UcumTerm::unity(false)
+    fn expression<const BUILD_CANONICAL: bool>(&mut self) -> Result<UcumTerm, ParseQuantityError> {
+        let mut result = if self.peek_byte() == Some(b'/') {
+            UcumTerm::unity::<BUILD_CANONICAL>(false)
         } else {
-            self.component()?
+            self.component::<BUILD_CANONICAL>()?
         };
 
         loop {
-            let divide = match self.peek() {
-                Some('/') => {
+            let divide = match self.peek_byte() {
+                Some(b'/') => {
                     self.position += 1;
                     true
                 }
-                Some('.') => {
+                Some(b'.') => {
                     self.position += 1;
                     false
                 }
                 _ => break,
             };
 
-            let rhs = self.component()?;
-            result = result.combine(rhs, divide)?;
+            let rhs = self.component::<BUILD_CANONICAL>()?;
+            result = result.combine::<BUILD_CANONICAL>(rhs, divide)?;
         }
 
         Ok(result)
     }
 
-    fn component(&mut self) -> Result<UcumTerm, ParseQuantityError> {
-        // Standalone curly-brace annotation acts as dimensionless unity `1`.
-        if self.peek() == Some('{') {
-            self.parse_annotation()?;
-            return Ok(UcumTerm::unity(true));
-        }
-
-        // Parenthesized sub-expression `(term)` with optional exponent and annotation.
-        if self.peek() == Some('(') {
-            if self.depth >= Self::MAX_DEPTH {
-                return Err(ParseQuantityError::new(
-                    "UCUM parentheses are nested too deeply",
-                ));
-            }
-
-            self.depth += 1;
-            self.position += 1;
-            let mut inner = self.expression()?;
-            self.depth -= 1;
-
-            if self.peek() != Some(')') {
-                return Err(self.expected("')'"));
-            }
-            self.position += 1;
-
-            if let Some(exp) = self.maybe_parse_exponent()? {
-                inner = inner.power(exp)?;
-            }
-
-            if self.peek() == Some('{') {
+    fn component<const BUILD_CANONICAL: bool>(&mut self) -> Result<UcumTerm, ParseQuantityError> {
+        match self.peek_byte() {
+            // Standalone curly-brace annotation acts as dimensionless unity `1`.
+            Some(b'{') => {
                 self.parse_annotation()?;
+                return Ok(UcumTerm::unity::<BUILD_CANONICAL>(true));
             }
+            // Parenthesized sub-expression `(term)` with optional exponent and annotation.
+            Some(b'(') => {
+                if self.depth >= Self::MAX_DEPTH {
+                    return Err(ParseQuantityError::new(
+                        "UCUM parentheses are nested too deeply",
+                    ));
+                }
 
-            return Ok(inner);
-        }
+                self.depth += 1;
+                self.position += 1;
+                let mut inner = self.expression::<BUILD_CANONICAL>()?;
+                self.depth -= 1;
 
-        // Special UCUM base-10 power atoms: `10*n` and `10^n`.
-        let rem = self.remaining();
-        if rem.starts_with("10*") || rem.starts_with("10^") {
-            let op = &rem[..3];
-            self.position += 3;
-            let exp = self.parse_signed_int()?;
-            let (scale, inv_scale) = pow10_scale(exp);
-
-            if !scale.is_finite() || scale <= 0.0 {
-                return Err(ParseQuantityError::new(
-                    "UCUM base-10 factor is outside the representable range",
-                ));
-            }
-
-            if self.peek() == Some('{') {
-                self.parse_annotation()?;
-            }
-
-            return Ok(UcumTerm {
-                dimension: Dimension::DIMENSIONLESS,
-                scale,
-                inv_scale,
-                offset: None,
-                kind: None,
-                canonical_code: format!("{op}{exp}"),
-                is_annotation: false,
-                is_compound: false,
-            });
-        }
-
-        // Dimensionless unity `1` when not followed by digits/letters/brackets.
-        if self.peek() == Some('1') {
-            let next = self.text.as_bytes().get(self.position + 1).copied();
-            let standalone = !next.is_some_and(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'[' | b'_' | b'+' | b'-')
-            });
-
-            if standalone {
+                if self.peek_byte() != Some(b')') {
+                    return Err(self.expected("')'"));
+                }
                 self.position += 1;
 
-                if self.peek() == Some('{') {
+                if let Some(exp) = self.maybe_parse_exponent()? {
+                    inner = inner.power::<BUILD_CANONICAL>(exp)?;
+                }
+
+                if self.peek_byte() == Some(b'{') {
                     self.parse_annotation()?;
                 }
 
-                return Ok(UcumTerm::unity(false));
+                return Ok(inner);
             }
+            Some(b'1') => {
+                // Special UCUM base-10 power atoms: `10*n` and `10^n`.
+                let rem_b = &self.bytes[self.position..];
+                if rem_b.len() >= 3 && rem_b[1] == b'0' && (rem_b[2] == b'*' || rem_b[2] == b'^') {
+                    let op = &self.remaining()[..3];
+                    self.position += 3;
+                    let exp = self.parse_signed_int()?;
+                    let (scale, inv_scale) = pow10_scale(exp);
+
+                    if !scale.is_finite() || scale <= 0.0 {
+                        return Err(ParseQuantityError::new(
+                            "UCUM base-10 factor is outside the representable range",
+                        ));
+                    }
+
+                    if self.peek_byte() == Some(b'{') {
+                        self.parse_annotation()?;
+                    }
+
+                    return Ok(UcumTerm {
+                        dimension: Dimension::DIMENSIONLESS,
+                        scale,
+                        inv_scale,
+                        offset: None,
+                        kind: None,
+                        canonical_code: if BUILD_CANONICAL {
+                            let mut buf = SmallCanonicalBuf::from_str_inline(op);
+                            buf.push_i16(exp);
+                            buf
+                        } else {
+                            SmallCanonicalBuf::empty()
+                        },
+                        is_annotation: false,
+                        is_compound: false,
+                    });
+                }
+
+                // Dimensionless unity `1` when not followed by digits/letters/brackets.
+                let next = self.bytes.get(self.position + 1).copied();
+                let standalone = !next.is_some_and(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'[' | b'_' | b'+' | b'-')
+                });
+
+                if standalone {
+                    self.position += 1;
+
+                    if self.peek_byte() == Some(b'{') {
+                        self.parse_annotation()?;
+                    }
+
+                    return Ok(UcumTerm::unity::<BUILD_CANONICAL>(false));
+                }
+            }
+            _ => {}
         }
 
         // Standard atom (optionally prefixed), followed by optional signed exponent and annotation.
         let token = self.scan_atom()?;
-        let mut term = resolve_atom_token(token)?;
+        let mut term = resolve_atom_token::<BUILD_CANONICAL>(token)?;
 
         if let Some(exp) = self.maybe_parse_exponent()? {
-            term = term.power(exp)?;
+            term = term.power::<BUILD_CANONICAL>(exp)?;
         }
 
-        if self.peek() == Some('{') {
+        if self.peek_byte() == Some(b'{') {
             self.parse_annotation()?;
         }
 
         Ok(term)
     }
+}
+
+#[inline]
+pub(crate) fn parse_ucum_unit_impl<const BUILD_CANONICAL: bool>(
+    expr: &str,
+) -> Result<ParsedUcumUnit, ParseQuantityError> {
+    let trimmed = expr.trim();
+
+    if trimmed.is_empty() {
+        return Err(ParseQuantityError::new("expected a UCUM unit expression"));
+    }
+
+    let mut parser = UcumParser::new(trimmed);
+    let term = parser.expression::<BUILD_CANONICAL>()?;
+
+    if parser.position != trimmed.len() {
+        return Err(parser.expected("'.', '/', or the end of the UCUM unit expression"));
+    }
+
+    Ok(term.into_parsed())
 }
 
 /// Parse a case-sensitive UCUM (`c/s`) unit expression into a [`ParsedUcumUnit`].
@@ -1335,20 +1758,7 @@ impl<'a> UcumParser<'a> {
 /// atom, uses an offset temperature unit inside a compound expression, or overflows exponent
 /// or scale bounds.
 pub fn parse_ucum_unit(expr: &str) -> Result<ParsedUcumUnit, ParseQuantityError> {
-    let trimmed = expr.trim();
-
-    if trimmed.is_empty() {
-        return Err(ParseQuantityError::new("expected a UCUM unit expression"));
-    }
-
-    let mut parser = UcumParser::new(trimmed);
-    let term = parser.expression()?;
-
-    if parser.position != trimmed.len() {
-        return Err(parser.expected("'.', '/', or the end of the UCUM unit expression"));
-    }
-
-    Ok(term.into_parsed())
+    parse_ucum_unit_impl::<true>(expr)
 }
 
 /// Parse a numeric literal paired with a UCUM `c/s` unit expression into a typed linear
@@ -1371,7 +1781,7 @@ pub fn parse_ucum_quantity<Q: PrefixedUnit>(text: &str) -> Result<Q, ParseQuanti
         )));
     }
 
-    let unit = parse_ucum_unit(unit_text)?;
+    let unit = parse_ucum_unit_impl::<false>(unit_text)?;
 
     if unit.offset.is_some_and(|o| o != 0.0) {
         return Err(ParseQuantityError::new(format!(
@@ -1446,7 +1856,7 @@ pub fn parse_ucum_temperature<F: RealScalar>(
         ));
     }
 
-    let unit = parse_ucum_unit(unit_text)?;
+    let unit = parse_ucum_unit_impl::<false>(unit_text)?;
 
     if unit.dimension != Dimension::TEMPERATURE || !unit.is_temperature_point() {
         return Err(ParseQuantityError::new(format!(
@@ -1488,7 +1898,7 @@ pub fn parse_ucum_dyn(text: &str) -> Result<DynQuantity, ParseQuantityError> {
         return Err(ParseQuantityError::new("expected a UCUM unit"));
     }
 
-    let unit = parse_ucum_unit(unit_text)?;
+    let unit = parse_ucum_unit_impl::<false>(unit_text)?;
     let linear = LinearScale::from_factors((unit.scale, unit.inv_scale));
     let scaled = linear.apply(number);
     let si = match unit.offset {
@@ -1841,4 +2251,20 @@ pub fn format_ucum_dyn(qty: &DynQuantity) -> Result<String, ParseQuantityError> 
     let unit_code = format_ucum_unit(qty.dimension(), None);
 
     Ok(format!("{v} {unit_code}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_atom_lut_covers_every_catalog_entry() {
+        for atom in ATOMS {
+            let found = find_atom(atom.code)
+                .unwrap_or_else(|| panic!("find_atom missed catalog entry '{}'", atom.code));
+            assert_eq!(found.code, atom.code);
+            assert_eq!(found.dimension, atom.dimension);
+            assert_eq!(found.scale.to_bits(), atom.scale.to_bits());
+        }
+    }
 }

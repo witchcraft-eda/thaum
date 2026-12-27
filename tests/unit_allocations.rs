@@ -135,6 +135,46 @@ fn check_core_allocations() {
     assert!(black_box(power_acc).in_unit(watt) > 0.0);
     assert!(black_box(energy_acc).in_unit(millijoule) > 0.0);
     assert!(black_box(temp_f_sum).is_finite());
+
+    // Zero-allocation SPICE & UCUM parsing hot paths (including Unicode SPICE glyphs).
+    let hybrid = thaum::SpiceDialect::hybrid();
+    let strict = thaum::SpiceDialect::strict();
+    let spice_samples = [
+        "10k",
+        "4.7pF",
+        "100µH",
+        "15.50 MHz",
+        "24 MΩ",
+        "−1.25e-9s",
+        "25°C",
+    ];
+    let spice_leading_samples = ["dc 3.3V ac 1", "dc 10 mV ac 1", "ac 100µV phase 45"];
+
+    let before = snapshot_allocs();
+    let mut spice_sum = 0.0_f64;
+    for &s in black_box(&spice_samples) {
+        if let Some((v, _)) = hybrid.parse_scalar_with_tail(s) {
+            spice_sum += v;
+        }
+        if let Some((v, _)) = strict.parse_scalar_with_tail(s) {
+            spice_sum += v;
+        }
+    }
+    for &s in black_box(&spice_leading_samples) {
+        if let Some((v, _)) = hybrid.parse_leading_with_tail(s) {
+            spice_sum += v;
+        }
+    }
+    let r_spice: Resistance = hybrid.parse_quantity(black_box("4.7 kΩ")).unwrap();
+    let r_ucum: Resistance = thaum::ucum::parse_ucum_quantity(black_box("2.2 kOhm")).unwrap();
+    let t_ucum: Temperature = thaum::ucum::parse_ucum_temperature(black_box("25 Cel")).unwrap();
+    let d_ucum = thaum::ucum::parse_ucum_dyn(black_box("4184 J/(kg.K)")).unwrap();
+    assert_zero_allocs(before, "thaum-core SPICE & UCUM zero-alloc parse hot paths");
+    assert!(black_box(spice_sum).is_finite());
+    assert_eq!(r_spice, 4700.0 * ohm);
+    assert_eq!(r_ucum, 2200.0 * ohm);
+    assert_eq!(t_ucum.as_kelvin(), 298.15);
+    assert_eq!(d_ucum.si(), 4184.0);
 }
 
 #[cfg(feature = "series")]
@@ -532,6 +572,30 @@ fn check_simd_allocations() {
         assert!(sa32 > 0.0_f32 * t32::meter);
         assert!(nl32.is_finite());
         assert_eq!(i32_out[0], 2.5_f32 * t32::ampere);
+    }
+
+    // Verify AVX-512BW / AVX2 64-byte/cycle lexer scanners perform zero heap allocations.
+    {
+        use thaum::simd::lex;
+
+        let buf = b"   R1 vdd gnd 10.5kOhm  C2 net1 net2 4.7pF  <si:value>1234567890</si:value>  ";
+        let mut ranges = [(0usize, 0usize); 32];
+
+        let before = snapshot_allocs();
+        let ascii = lex::is_ascii(black_box(buf));
+        let ws = lex::skip_ascii_whitespace(black_box(buf));
+        let lt = lex::find_byte(black_box(buf), b'<');
+        let delim = lex::find_any_byte4(black_box(buf), *b"<>&\\");
+        let digits = lex::scan_ascii_digits(black_box(&buf[54..]));
+        let n_toks = lex::split_whitespace_ranges(black_box(buf), &mut ranges);
+        assert_zero_allocs(before, "thaum-simd::lex 64-byte/cycle scanner hot paths");
+
+        assert!(ascii);
+        assert_eq!(ws, 3);
+        assert!(lt.is_some());
+        assert_eq!(delim, lt);
+        assert_eq!(digits, 10);
+        assert!(n_toks >= 9);
     }
 }
 

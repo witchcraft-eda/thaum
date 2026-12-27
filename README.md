@@ -70,33 +70,41 @@ Core invariants are checked by the [compile-fail type-safety matrix](https://git
 
 ### Performance and verification scorecard (AMD Zen 5)
 
-Measured on an AMD Ryzen 7 9800X3D (Zen 5, native 512-bit `AVX-512F` + `AVX2` + `FMA`, Linux x86_64 default release build using runtime `AVX-512F` dispatch, exact bit/`NaN`/signed-zero parity with scalar):
+Measured on an AMD Ryzen 7 9800X3D (Zen 5, native 512-bit `AVX-512F`/`DQ`/`VL`/`BW` + `AVX2` + `FMA`, 96 MiB 3D V-Cache, Linux x86_64 default release build using runtime `AVX-512` dispatch, exact bit/`NaN`/signed-zero parity with scalar):
 
 - **Zero-cost assembly audit (`-C target-cpu=native`)**: 18 / 18 typed `Quantity<T>`, `Temperature`, and `Reading` arithmetic & unit-conversion loops emit **0 extra instructions** and **0 cross-crate calls** compared with raw `f64` loops across `opt-level=s`, `2`, and `3` (including `Reading<Temperature, Celsius>::in_unit(fahrenheit)` auto-vectorizing to 512-bit `zmm` registers).
-- **Zero warm-loop heap allocations**: Verified via thread-local and global counting allocator ([tests/unit_allocations.rs](https://github.com/witchcraft-eda/thaum/blob/main/tests/unit_allocations.rs)) with **`0` allocations** post-init across `thaum-core` typed arithmetic/conversion loops, `thaum-simd` (`f64` & `f32`), `Trace::decimate_minmax_lod_into`, `WaveformPyramid::{query_viewport_into, decimate_level_into}`, and companion crates.
+- **Zero warm-loop heap allocations**: Verified via thread-local and global counting allocator ([tests/unit_allocations.rs](https://github.com/witchcraft-eda/thaum/blob/main/tests/unit_allocations.rs)) with **`0` allocations** post-init across `thaum-core` typed arithmetic/conversion loops, ASCII & Unicode `SpiceDialect` and `UCUM` quantity parsing, `thaum-simd` (`f64`, `f32`, and `thaum_simd::lex`), `Trace::decimate_minmax_lod_into`, `WaveformPyramid::{query_viewport_into, decimate_level_into}`, and companion crates (both Linux x86_64 and Windows MSVC).
 - **Formal verification (`cargo kani -p thaum-core --all-features`)**: Kani `0.69.0` / CBMC `6.11.0` — **5 / 5 harnesses verified** (1,538 / 1,538 checks, **0 counterexamples**): `dyn_quantity_dimension_safety`, `absolute_pressure_non_negative_invariant`, `temperature_affine_torsor_invariants`, `si_prefix_exact_power_of_ten_invariants`, and `dimension_abelian_group_laws`.
 - **Parser fuzzing (`cargo +nightly fuzz`, libFuzzer + ASan, 60 s per target)**: **5,489,265** total executions, **0 crashes / 0 panics** across `fuzz_spice` (873,550 runs), `fuzz_ucum` (2,207,983 runs), and `fuzz_dsi` (2,407,732 runs).
 
-| Kernel / Workload (Zen 5, runtime `AVX-512F`) | Baseline | Optimized | Speedup |
+| Kernel / Workload (Zen 5, runtime `AVX-512F`/`DQ`/`VL`/`BW`) | Baseline | Optimized | Speedup |
 | :--- | ---: | ---: | ---: |
-| `thaum_simd::min_max` (`f64`, 512 KiB) | 13.96 GB/s | **235.97 GB/s** | 16.9× |
-| `thaum_simd::max_abs` (`f64`, 512 KiB) | 14.11 GB/s | **256.01 GB/s** | 18.1× |
-| `thaum_simd::sum_abs` (`f64`, 512 KiB) | 7.85 GB/s | **125.76 GB/s** | 16.0× |
-| `thaum_simd::norm_l2` (`f64`, 512 KiB) | 5.86 GB/s | **103.89 GB/s** | 17.7× |
-| `thaum_simd::axpy_slice` (`f64`, 512 KiB) | 187.34 GB/s | **238.29 GB/s** | 1.3× |
-| `thaum_simd::clamp_into` (`f64`, 512 KiB) | 93.25 GB/s | **180.34 GB/s** | 1.9× |
-| `thaum_simd::min_max` (`f32`, 512 KiB) | 6.98 GB/s | **246.07 GB/s** | 35.3× |
-| `thaum_simd::max_abs` (`f32`, 512 KiB) | 7.06 GB/s | **250.64 GB/s** | 35.5× |
-| `thaum_simd::sum_abs` (`f32`, 512 KiB) | 4.52 GB/s | **124.56 GB/s** | 27.6× |
-| `thaum_simd::norm_l2` (`f32`, 512 KiB) | 2.80 GB/s | **45.36 GB/s** | 16.2× |
-| `thaum_simd::clamp_into` (`f32`, 512 KiB) | 89.19 GB/s | **186.88 GB/s** | 2.1× |
-| `Trace::decimate_minmax_lod_into` (`N = 1M -> 1024`) | 12.77 GB/s | **58.36 GB/s** | 4.6× |
-| `Trace::decimate_minmax_lod_into` (`N = 8M -> 1024`, 64 MiB) | — | **60.60 GB/s** | — |
-| `WaveformPyramid::from_trace` (`f = 8`, `N = 1M`) | 3.35 GB/s | **4.87 GB/s** | 1.5× |
-| `WaveformPyramid::from_shared` (`f = 8`, `N = 1M`, zero-copy) | — | **11.65 GB/s** | — |
-| `WaveformPyramid::query_viewport_into` (zoom 12k samples) | 6.19 GB/s | **17.94 GB/s** | 2.9× |
-| `WaveformPyramid::query_viewport_into` (full `N = 1M`, `f = 8`) | 292.93 GB/s | **310.80 GB/s** | 1.1× |
-| `WaveformPyramid::query_viewport_into` (full `N = 8M`, `f = 8`) | — | **1958.95 GB/s** | — |
+| `thaum_simd::all_finite` (`f64`, 512 KiB, `vfpclasspd`) | 196.97 GB/s | **248.68 GB/s** | 1.26× |
+| `thaum_simd::min_max` (`f64`, 512 KiB) | 13.96 GB/s | **268.38 GB/s** | 19.2× |
+| `thaum_simd::max_abs` (`f64`, 512 KiB) | 14.11 GB/s | **275.95 GB/s** | 19.6× |
+| `thaum_simd::sum_abs` (`f64`, 512 KiB) | 7.85 GB/s | **129.56 GB/s** | 16.5× |
+| `thaum_simd::norm_l2` (`f64`, 512 KiB) | 5.86 GB/s | **106.99 GB/s** | 18.3× |
+| `thaum_simd::min_max` (`f32`, 512 KiB) | 6.98 GB/s | **270.94 GB/s** | 38.8× |
+| `thaum_simd::max_abs` (`f32`, 512 KiB) | 7.06 GB/s | **275.12 GB/s** | 39.0× |
+| `thaum_simd::sum_abs` (`f32`, 512 KiB) | 4.52 GB/s | **129.35 GB/s** | 28.6× |
+| `thaum_simd::norm_l2` (`f32`, 512 KiB, blocked-Neumaier FMA) | 43.82 GB/s | **143.94 GB/s** | 3.28× |
+| `thaum_simd::add_slice` / `sub_slice` (`f64`, 128 MiB/arr, `vmovntpd`) | 36.47 / 37.06 GB/s | **51.02 / 50.82 GB/s** | 1.40× / 1.37× |
+| `thaum_simd::axpy_into` / `clamp_into` (`f64`, 128 MiB/arr, `vmovntpd`) | 37.89 / 37.40 GB/s | **51.93 / 42.94 GB/s** | 1.37× / 1.15× |
+| `thaum_simd::add_slice` / `axpy_into` (`f32`, 128 MiB/arr, `vmovntps`) | 36.11 / 37.13 GB/s | **49.95 / 51.56 GB/s** | 1.38× / 1.39× |
+| `thaum_simd::norm_l2` (`f32`, 128 MiB/arr DRAM) | 39.47 GB/s | **61.03 GB/s** | 1.55× |
+| Odd tails `min_max` / `sum_abs` / `norm_l2` (`f64`, `N = 13`, `avx512vl`) | 13.3 / 31.6 / 37.2 ns | **5.9 / 4.5 / 6.1 ns** | 2.3× / 7.0× / 6.1× |
+| Odd tails `min_max` / `sum_abs` / `norm_l2` (`f32`, `N = 13`, `avx512vl`) | 32.8 / 58.0 / 37.9 ns | **5.9 / 4.7 / 6.3 ns** | 5.6× / 12.3× / 6.0× |
+| `thaum_simd::lex::{is_ascii, skip_ascii_whitespace, find_byte}` (512 KiB, `AVX-512BW`) | — | **191.8 / 178.8 / 187.6 GB/s** | — |
+| `thaum_simd::lex::{scan_ascii_digits, split_whitespace_ranges}` (512 KiB, `AVX-512BW`) | — | **181.0 / 5.80 GB/s** | — |
+| `SpiceDialect::parse_scalar_with_tail` (ASCII / Unicode) | 20.8 / 66.7 ns | **12.1 / 16.7 ns** (500 / 360 MB/s) | 1.71× / 4.00× |
+| `SpiceDialect::parse_leading_with_tail` | 158.8 ns (84 MB/s) | **14.6 ns** (916 MB/s) | 10.9× |
+| `UCUM::{parse_ucum_unit, parse_ucum_dyn, parse_ucum_quantity}` | 148.1 / 127.3 / 94.1 ns | **78.5 / 58.0 / 43.1 ns** | 1.89× / 2.19× / 2.18× |
+| `D-SI::parse_dsi_unit` | 377.0 ns (43 MB/s) | **133.6 ns** (121 MB/s) | 2.82× |
+| `D-SI::from_dsi_xml` (single `si:real` / 100-item `si:realList`) | 1774.7 / 1365.2 ns | **544.6 / 419.2 ns** (872 / 632 MB/s) | 3.26× / 3.26× |
+| `D-SI::from_dsi_json` (single `si:real` / 100-item `si:realList`) | 1084.7 / 960.0 ns | **462.9 / 375.5 ns** (925 / 429 MB/s) | 2.34× / 2.56× |
+| `Trace::decimate_minmax_lod_into` (`N = 1M` / `N = 8M`) | 12.77 GB/s | **58.47 / 56.39 GB/s** | 4.6× |
+| `WaveformPyramid::from_shared` (`f = 8`, `N = 1M`, fused `vfpclasspd`) | 8.02 GB/s | **10.98 GB/s** | 1.37× |
+| `WaveformPyramid::query_viewport_into` (full `N = 8M`, `f = 8`) | 703.89 GB/s | **792.46 GB/s** | 1.13× |
 
 ## Development
 
