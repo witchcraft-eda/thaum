@@ -265,6 +265,36 @@ mod spice_dialect_tests {
             3.3 * volt
         );
     }
+
+    #[test]
+    fn unicode_whitespace_vertical_tab_and_asymmetric_quote_trimming() {
+        let hybrid = SpiceDialect::hybrid();
+
+        // Leading ASCII whitespace + Unicode whitespace before quotes.
+        assert_eq!(hybrid.parse_scalar(" \u{00A0}'10k' "), Some(10_000.0));
+        assert_eq!(
+            hybrid.parse_scalar(" \u{2003}\"24 MΩ\"\u{00A0} "),
+            Some(24e6)
+        );
+        assert_eq!(
+            hybrid.parse_scalar(" '\u{00A0}4.7 pF\u{00A0}' "),
+            Some(4.7 / 1e12)
+        );
+        // Vertical tab (0x0B) is Unicode whitespace even though u8::is_ascii_whitespace omits it.
+        assert_eq!(hybrid.parse_scalar("\x0b'10k'\x0b"), Some(10_000.0));
+        assert_eq!(hybrid.parse_leading("\x0bdc\x0b3.3V\x0bac 1"), Some(3.3));
+        // Trailing-only and leading-only quotes in both scalar and leading parsers.
+        assert_eq!(hybrid.parse_scalar("10k'"), Some(10_000.0));
+        assert_eq!(hybrid.parse_leading("10k'"), Some(10_000.0));
+        assert_eq!(hybrid.parse_leading("dc 10k'"), Some(10_000.0));
+        assert_eq!(hybrid.parse_leading(" \u{00A0}'10k' "), Some(10_000.0));
+        assert_eq!(
+            hybrid.parse_leading_with_tail("dc \u{00A0}'10 mV' "),
+            Some((0.01, Some(SpiceUnitTail::Voltage)))
+        );
+        // Trailing quoted directive after a valid leading scalar must still parse the leading scalar.
+        assert_eq!(hybrid.parse_leading("10k 'ac'"), Some(10_000.0));
+    }
 }
 
 #[cfg(feature = "alloc")]

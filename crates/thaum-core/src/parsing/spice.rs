@@ -156,8 +156,11 @@ impl SpiceDialect {
             return None;
         }
 
-        // Quoted scalars (`'10 pF'`, `"4.7k"`) go straight through `parse_scalar_with_tail`.
-        if matches!(rest.as_bytes()[0], b'\'' | b'"')
+        // Quoted scalars (`'10 pF'`, `"4.7k"`, or trailing-quoted `10k'`) go straight through
+        // `parse_scalar_with_tail`.
+        let rest_bytes = rest.as_bytes();
+        if (matches!(rest_bytes[0], b'\'' | b'"')
+            || matches!(rest_bytes[rest_bytes.len() - 1], b'\'' | b'"'))
             && let Some(res) = self.parse_scalar_with_tail(rest)
         {
             return Some(res);
@@ -550,6 +553,13 @@ fn normalize_spice_into_buf(raw: &str, buf: &mut [u8; 96]) -> Option<usize> {
     Some(o)
 }
 
+/// Exact match for `char::is_whitespace` across all ASCII bytes (`0x00..=0x7F`),
+/// including vertical tab `0x0B` (which `u8::is_ascii_whitespace` omits).
+#[inline(always)]
+fn is_ascii_unicode_ws(b: u8) -> bool {
+    b == b' ' || (0x09..=0x0D).contains(&b)
+}
+
 #[inline]
 fn trim_ascii_ws(s: &str) -> &str {
     let bytes = s.as_bytes();
@@ -560,10 +570,10 @@ fn trim_ascii_ws(s: &str) -> &str {
     if bytes[0] < 0x80 && bytes[n - 1] < 0x80 {
         let mut a = 0usize;
         let mut b = n;
-        while a < b && bytes[a].is_ascii_whitespace() {
+        while a < b && is_ascii_unicode_ws(bytes[a]) {
             a += 1;
         }
-        while b > a && bytes[b - 1].is_ascii_whitespace() {
+        while b > a && is_ascii_unicode_ws(bytes[b - 1]) {
             b -= 1;
         }
         if a < b && (bytes[a] >= 0x80 || bytes[b - 1] >= 0x80) {
@@ -578,7 +588,7 @@ fn trim_ascii_ws(s: &str) -> &str {
 fn trim_ascii_ws_start(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut a = 0usize;
-    while a < bytes.len() && bytes[a].is_ascii_whitespace() {
+    while a < bytes.len() && is_ascii_unicode_ws(bytes[a]) {
         a += 1;
     }
     if a < bytes.len() && bytes[a] >= 0x80 {
@@ -597,11 +607,17 @@ fn trim_spice_outer(raw: &str) -> &str {
     if bytes[0] < 0x80 && bytes[n - 1] < 0x80 {
         let mut a = 0usize;
         let mut b = n;
-        while a < b && bytes[a].is_ascii_whitespace() {
+        while a < b && is_ascii_unicode_ws(bytes[a]) {
             a += 1;
         }
-        while b > a && bytes[b - 1].is_ascii_whitespace() {
+        while b > a && is_ascii_unicode_ws(bytes[b - 1]) {
             b -= 1;
+        }
+        if a < b && (bytes[a] >= 0x80 || bytes[b - 1] >= 0x80) {
+            return raw[a..b]
+                .trim()
+                .trim_matches(|c| c == '\'' || c == '"')
+                .trim();
         }
         let qa = a;
         let qb = b;
@@ -612,10 +628,10 @@ fn trim_spice_outer(raw: &str) -> &str {
             b -= 1;
         }
         if a != qa || b != qb {
-            while a < b && bytes[a].is_ascii_whitespace() {
+            while a < b && is_ascii_unicode_ws(bytes[a]) {
                 a += 1;
             }
-            while b > a && bytes[b - 1].is_ascii_whitespace() {
+            while b > a && is_ascii_unicode_ws(bytes[b - 1]) {
                 b -= 1;
             }
         }
@@ -635,7 +651,7 @@ fn is_ws_boundary(s: &str, idx: usize) -> bool {
     }
     let b = bytes[idx];
     if b < 0x80 {
-        b.is_ascii_whitespace()
+        is_ascii_unicode_ws(b)
     } else {
         s[idx..].chars().next().is_some_and(char::is_whitespace)
     }
@@ -784,7 +800,7 @@ fn first_ws_token(s: &str) -> &str {
     while i < bytes.len() {
         let b = bytes[i];
         if b < 0x80 {
-            if b.is_ascii_whitespace() {
+            if is_ascii_unicode_ws(b) {
                 return &s[..i];
             }
             i += 1;
