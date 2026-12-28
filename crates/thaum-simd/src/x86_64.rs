@@ -2727,7 +2727,7 @@ unsafe fn clamp_f32_avx2(src: &[f32], min: f32, max: f32, dst: &mut [f32]) {
 // ---------------------------------------------------------------------------
 
 #[target_feature(enable = "avx512f")]
-#[inline(always)]
+#[inline]
 unsafe fn hmax_8_f64_avx512(v: __m512d) -> f64 {
     let m4 = _mm256_max_pd(_mm512_castpd512_pd256(v), _mm512_extractf64x4_pd(v, 1));
     let m2 = _mm_max_pd(_mm256_castpd256_pd128(m4), _mm256_extractf128_pd(m4, 1));
@@ -2735,7 +2735,7 @@ unsafe fn hmax_8_f64_avx512(v: __m512d) -> f64 {
 }
 
 #[target_feature(enable = "avx512f")]
-#[inline(always)]
+#[inline]
 unsafe fn hmax_16_f32_avx512(v: __m512) -> f32 {
     let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(v), 1));
     let m8 = _mm256_max_ps(_mm512_castps512_ps256(v), hi);
@@ -3781,7 +3781,7 @@ fn sum_abs_f32_scalar(values: &[f32]) -> f32 {
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn neumaier_step_512_pd(sum: &mut __m512d, comp: &mut __m512d, x: __m512d) {
     let t = _mm512_add_pd(*sum, x);
     let m = _mm512_cmp_pd_mask(*sum, x, _CMP_GE_OQ);
@@ -3792,7 +3792,7 @@ unsafe fn neumaier_step_512_pd(sum: &mut __m512d, comp: &mut __m512d, x: __m512d
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn neumaier_merge_512_pd(
     s0: __m512d,
     c0: __m512d,
@@ -3811,7 +3811,7 @@ unsafe fn neumaier_merge_512_pd(
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn hsum_neumaier_512_pd(sum: __m512d, comp: __m512d) -> f64 {
     // 8 -> 4 lanes using AVX-512VL 256-bit masked ops.
     let s_lo4 = _mm512_castpd512_pd256(sum);
@@ -3852,7 +3852,7 @@ unsafe fn hsum_neumaier_512_pd(sum: __m512d, comp: __m512d) -> f64 {
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn neumaier_step_512_ps(sum: &mut __m512, comp: &mut __m512, x: __m512) {
     let t = _mm512_add_ps(*sum, x);
     let m = _mm512_cmp_ps_mask(*sum, x, _CMP_GE_OQ);
@@ -3863,7 +3863,7 @@ unsafe fn neumaier_step_512_ps(sum: &mut __m512, comp: &mut __m512, x: __m512) {
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn neumaier_merge_512_ps(
     s0: __m512,
     c0: __m512,
@@ -3882,7 +3882,7 @@ unsafe fn neumaier_merge_512_ps(
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl")]
-#[inline(always)]
+#[inline]
 unsafe fn hsum_neumaier_512_ps(sum: __m512, comp: __m512) -> f32 {
     // 16 -> 8 lanes using AVX-512DQ `vextractf32x8` + AVX-512VL 256-bit masked ops.
     let s_lo8 = _mm512_castps512_ps256(sum);
