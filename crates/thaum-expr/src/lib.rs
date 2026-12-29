@@ -47,6 +47,7 @@ pub mod ast;
 pub mod buckingham;
 pub mod parser;
 pub mod stl;
+pub mod vm;
 
 pub use ast::{DimEnv, Expr, TypedExpr, UnaryOp};
 pub use buckingham::{
@@ -54,7 +55,11 @@ pub use buckingham::{
     solve_buckingham_pi_with_repeating,
 };
 pub use parser::parse_expr;
-pub use stl::{CompareOp, StlFormula, StlPredicate, StlTrace, TimeInterval};
+pub use stl::{
+    CompareOp, CompiledStlFormula, StlFormula, StlPredicate, StlSignal, StlTrace, StlTraceSoA,
+    StlWorkspace, TimeInterval,
+};
+pub use vm::{CompiledExpr, CompiledExprWorkspace, VM_TILE_LEN};
 
 /// Error returned while parsing, type-checking, differentiating, evaluating,
 /// monitoring STL formulas, or solving Buckingham Π groups.

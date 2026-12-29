@@ -1052,6 +1052,179 @@ where
     Ok(())
 }
 
+/// Elementwise negation `out[i] = -values[i]` for linear quantities.
+/// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
+pub fn neg_slice<Q>(values: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(values.len(), out.len())?;
+
+    for (&src, dst) in Q::as_scalar_slice(values)
+        .iter()
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = -src;
+    }
+
+    Ok(())
+}
+
+/// Elementwise minimum `out[i] = min(a[i], b[i])` for linear quantities,
+/// matching IEEE-754 `f64::min` / `f32::min` semantics.
+/// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
+pub fn min_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+
+    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
+        .iter()
+        .zip(Q::as_scalar_slice(b))
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = thaum::Float::min(lhs, rhs);
+    }
+
+    Ok(())
+}
+
+/// Elementwise maximum `out[i] = max(a[i], b[i])` for linear quantities,
+/// matching IEEE-754 `f64::max` / `f32::max` semantics.
+/// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
+pub fn max_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
+where
+    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+    <Q as Coordinate>::Scalar: SimdScalar,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+
+    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
+        .iter()
+        .zip(Q::as_scalar_slice(b))
+        .zip(Q::as_scalar_slice_mut(out))
+    {
+        *dst = thaum::Float::max(lhs, rhs);
+    }
+
+    Ok(())
+}
+
+/// Elementwise multiplication `out[i] = a[i] * b[i]` in canonical SI coordinates,
+/// preserving compile-time physical unit multiplication (`A * B = C`).
+/// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
+pub fn mul_into<A, B, C>(a: &[A], b: &[B], out: &mut [C]) -> Result<(), ShapeError>
+where
+    A: SimdElement
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>
+        + core::ops::Mul<B, Output = C>,
+    B: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+    C: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+
+    for ((&lhs, &rhs), dst) in A::as_scalar_slice(a)
+        .iter()
+        .zip(B::as_scalar_slice(b))
+        .zip(C::as_scalar_slice_mut(out))
+    {
+        *dst = lhs * rhs;
+    }
+
+    Ok(())
+}
+
+/// Elementwise division `out[i] = a[i] / b[i]` in canonical SI coordinates,
+/// preserving compile-time physical unit division (`A / B = C`).
+/// Rejects length mismatches before modifying `out`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
+pub fn div_into<A, B, C>(a: &[A], b: &[B], out: &mut [C]) -> Result<(), ShapeError>
+where
+    A: SimdElement
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>
+        + core::ops::Div<B, Output = C>,
+    B: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+    C: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+{
+    check_lengths(a.len(), b.len())?;
+    check_lengths(a.len(), out.len())?;
+
+    for ((&lhs, &rhs), dst) in A::as_scalar_slice(a)
+        .iter()
+        .zip(B::as_scalar_slice(b))
+        .zip(C::as_scalar_slice_mut(out))
+    {
+        *dst = lhs / rhs;
+    }
+
+    Ok(())
+}
+
+/// Elementwise fused multiply-add `out[i] = a[i] * b[i] + c[i]` in canonical SI coordinates,
+/// preserving compile-time physical unit multiplication (`A * B = C`).
+/// Delegates to [`broomstick_simd::fma_into`] with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, `c`, and `out` do not all have the same length.
+pub fn fma_into<A, B, C>(a: &[A], b: &[B], c: &[C], out: &mut [C]) -> Result<(), ShapeError>
+where
+    A: SimdElement
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>
+        + core::ops::Mul<B, Output = C>,
+    B: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+    C: SimdElement<Scalar = <A as SimdElement>::Scalar>
+        + Coordinate<Scalar = <A as SimdElement>::Scalar>,
+{
+    broomstick_simd::fma_into(
+        A::as_scalar_slice(a),
+        B::as_scalar_slice(b),
+        C::as_scalar_slice(c),
+        C::as_scalar_slice_mut(out),
+    )
+    .map_err(mismatch)
+}
+
+/// Elementwise IEEE-754 square root `out[i] = sqrt(src[i])` over `f64` slices.
+/// Delegates to [`broomstick_simd::elem::sqrt_into`] with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `src.len() != out.len()`.
+pub fn sqrt_slice_f64(src: &[f64], out: &mut [f64]) -> Result<(), ShapeError> {
+    broomstick_simd::elem::sqrt_into(src, out).map_err(mismatch)
+}
+
 /// Clamp each element of `src` to the inclusive interval `[min, max]`, writing
 /// into `dst` with zero heap allocations.
 ///

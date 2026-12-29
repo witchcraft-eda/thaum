@@ -279,6 +279,18 @@ impl TypedExpr {
 
         Ok(DynQuantity::from_si(si, self.dimension))
     }
+
+    /// Compile this dimension-checked expression into a flat, CSE-folded SIMD
+    /// register bytecode program ([`crate::CompiledExpr`]) for zero-allocation
+    /// bulk evaluation over canonical-SI `&[f64]` slices.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExprError`] if bytecode compilation fails (for example, if a
+    /// constant is non-finite or the expression exceeds VM register limits).
+    pub fn compile_vm(&self) -> Result<crate::CompiledExpr, ExprError> {
+        crate::CompiledExpr::compile(self)
+    }
 }
 
 fn infer_dimension(expr: Expr, env: &DimEnv) -> Result<(Expr, Dimension), ExprError> {
