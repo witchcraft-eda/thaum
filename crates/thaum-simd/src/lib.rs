@@ -60,6 +60,10 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[allow(unsafe_code)]
+mod aarch64;
+
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 #[allow(unsafe_code)]
 mod x86_64;
@@ -145,7 +149,14 @@ impl ScalarOps for f64 {
         {
             x86_64::all_finite_f64(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::all_finite_f64(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::all_finite(values)
         }
@@ -157,7 +168,14 @@ impl ScalarOps for f64 {
         {
             x86_64::add_f64(a, b, out);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::add_f64(a, b, out);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
                 *dst = lhs + rhs;
@@ -171,7 +189,14 @@ impl ScalarOps for f64 {
         {
             x86_64::sub_f64(a, b, out);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::sub_f64(a, b, out);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             for ((&lhs, &rhs), dst) in a.iter().zip(b).zip(out) {
                 *dst = lhs - rhs;
@@ -185,7 +210,14 @@ impl ScalarOps for f64 {
         {
             x86_64::axpy_inplace_f64(alpha, x, y);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::axpy_f64(alpha, x, y);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             let _ = broomstick_simd::axpy_into(alpha, x, y);
         }
@@ -197,7 +229,14 @@ impl ScalarOps for f64 {
         {
             x86_64::axpy_out_f64(alpha, x, y, out);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::axpy_out_f64(alpha, x, y, out);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             for ((&xv, &yv), dst) in x.iter().zip(y).zip(out) {
                 *dst = alpha * xv + yv;
@@ -211,7 +250,14 @@ impl ScalarOps for f64 {
         {
             x86_64::abs_f64(src, dst);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::abs_f64(src, dst);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             let _ = broomstick_simd::abs_into(src, dst);
         }
@@ -223,7 +269,14 @@ impl ScalarOps for f64 {
         {
             x86_64::clamp_f64(src, min, max, dst);
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::clamp_f64(src, min, max, dst);
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             let _ = broomstick_simd::clamp_into(src, dst, min, max);
         }
@@ -235,7 +288,14 @@ impl ScalarOps for f64 {
         {
             x86_64::min_max_f64(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::min_max_f64(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::min_max(values)
         }
@@ -247,7 +307,14 @@ impl ScalarOps for f64 {
         {
             x86_64::max_abs_f64(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::max_abs_f64(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::max_abs(values)
         }
@@ -259,7 +326,14 @@ impl ScalarOps for f64 {
         {
             x86_64::sum_abs_f64(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::sum_abs_f64(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::sum_abs(values)
         }
@@ -271,7 +345,14 @@ impl ScalarOps for f64 {
         {
             x86_64::norm_l2_f64(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::norm_l2_f64(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::norm_l2(values)
         }
@@ -307,7 +388,14 @@ impl ScalarOps for f32 {
         {
             x86_64::all_finite_f32(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::all_finite_f32(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::all_finite(values)
         }
@@ -397,7 +485,14 @@ impl ScalarOps for f32 {
         {
             x86_64::min_max_f32(values)
         }
-        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            aarch64::min_max_f32(values)
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", not(miri)),
+            all(target_arch = "aarch64", not(miri))
+        )))]
         {
             broomstick_simd::min_max(values)
         }
@@ -1060,16 +1155,32 @@ where
 /// Returns [`ShapeError::LengthMismatch`] if `values.len() != out.len()`.
 pub fn neg_slice<Q>(values: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
-    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
-    <Q as Coordinate>::Scalar: SimdScalar,
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
     check_lengths(values.len(), out.len())?;
 
-    for (&src, dst) in Q::as_scalar_slice(values)
-        .iter()
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = -src;
+    match (
+        ScalarOps::as_slice(Q::as_scalar_slice(values)),
+        ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(src), ScalarSliceMut::F64(dst)) => {
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            {
+                aarch64::neg_f64(src, dst);
+            }
+            #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+            {
+                for (&s, d) in src.iter().zip(dst) {
+                    *d = -s;
+                }
+            }
+        }
+        (ScalarSlice::F32(src), ScalarSliceMut::F32(dst)) => {
+            for (&s, d) in src.iter().zip(dst) {
+                *d = -s;
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
     }
 
     Ok(())
@@ -1084,18 +1195,34 @@ where
 /// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
 pub fn min_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
-    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
-    <Q as Coordinate>::Scalar: SimdScalar,
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
 
-    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
-        .iter()
-        .zip(Q::as_scalar_slice(b))
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = thaum::Float::min(lhs, rhs);
+    match (
+        ScalarOps::as_slice(Q::as_scalar_slice(a)),
+        ScalarOps::as_slice(Q::as_scalar_slice(b)),
+        ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(sa), ScalarSlice::F64(sb), ScalarSliceMut::F64(dst)) => {
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            {
+                aarch64::min_f64(sa, sb, dst);
+            }
+            #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+            {
+                for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                    *d = thaum::Float::min(lhs, rhs);
+                }
+            }
+        }
+        (ScalarSlice::F32(sa), ScalarSlice::F32(sb), ScalarSliceMut::F32(dst)) => {
+            for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                *d = thaum::Float::min(lhs, rhs);
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
     }
 
     Ok(())
@@ -1110,18 +1237,34 @@ where
 /// Returns [`ShapeError::LengthMismatch`] if `a`, `b`, and `out` do not all have the same length.
 pub fn max_slice<Q>(a: &[Q], b: &[Q], out: &mut [Q]) -> Result<(), ShapeError>
 where
-    Q: Coordinate + SimdElement<Scalar = <Q as Coordinate>::Scalar>,
-    <Q as Coordinate>::Scalar: SimdScalar,
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
 {
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
 
-    for ((&lhs, &rhs), dst) in Q::as_scalar_slice(a)
-        .iter()
-        .zip(Q::as_scalar_slice(b))
-        .zip(Q::as_scalar_slice_mut(out))
-    {
-        *dst = thaum::Float::max(lhs, rhs);
+    match (
+        ScalarOps::as_slice(Q::as_scalar_slice(a)),
+        ScalarOps::as_slice(Q::as_scalar_slice(b)),
+        ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(sa), ScalarSlice::F64(sb), ScalarSliceMut::F64(dst)) => {
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            {
+                aarch64::max_f64(sa, sb, dst);
+            }
+            #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+            {
+                for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                    *d = thaum::Float::max(lhs, rhs);
+                }
+            }
+        }
+        (ScalarSlice::F32(sa), ScalarSlice::F32(sb), ScalarSliceMut::F32(dst)) => {
+            for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                *d = thaum::Float::max(lhs, rhs);
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
     }
 
     Ok(())
@@ -1147,12 +1290,29 @@ where
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
 
-    for ((&lhs, &rhs), dst) in A::as_scalar_slice(a)
-        .iter()
-        .zip(B::as_scalar_slice(b))
-        .zip(C::as_scalar_slice_mut(out))
-    {
-        *dst = lhs * rhs;
+    match (
+        ScalarOps::as_slice(A::as_scalar_slice(a)),
+        ScalarOps::as_slice(B::as_scalar_slice(b)),
+        ScalarOps::as_slice_mut(C::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(sa), ScalarSlice::F64(sb), ScalarSliceMut::F64(dst)) => {
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            {
+                aarch64::mul_f64(sa, sb, dst);
+            }
+            #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+            {
+                for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                    *d = lhs * rhs;
+                }
+            }
+        }
+        (ScalarSlice::F32(sa), ScalarSlice::F32(sb), ScalarSliceMut::F32(dst)) => {
+            for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                *d = lhs * rhs;
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
     }
 
     Ok(())
@@ -1178,15 +1338,308 @@ where
     check_lengths(a.len(), b.len())?;
     check_lengths(a.len(), out.len())?;
 
-    for ((&lhs, &rhs), dst) in A::as_scalar_slice(a)
-        .iter()
-        .zip(B::as_scalar_slice(b))
-        .zip(C::as_scalar_slice_mut(out))
-    {
-        *dst = lhs / rhs;
+    match (
+        ScalarOps::as_slice(A::as_scalar_slice(a)),
+        ScalarOps::as_slice(B::as_scalar_slice(b)),
+        ScalarOps::as_slice_mut(C::as_scalar_slice_mut(out)),
+    ) {
+        (ScalarSlice::F64(sa), ScalarSlice::F64(sb), ScalarSliceMut::F64(dst)) => {
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            {
+                aarch64::div_f64(sa, sb, dst);
+            }
+            #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+            {
+                for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                    *d = lhs / rhs;
+                }
+            }
+        }
+        (ScalarSlice::F32(sa), ScalarSlice::F32(sb), ScalarSliceMut::F32(dst)) => {
+            for ((&lhs, &rhs), d) in sa.iter().zip(sb).zip(dst) {
+                *d = lhs / rhs;
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
     }
 
     Ok(())
+}
+
+/// Elementwise in-place addition `dst[i] += rhs[i]` over `f64` slices.
+/// Dispatches to ARM64 NEON on `aarch64` and portable loops elsewhere.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `dst.len() != rhs.len()`.
+pub fn add_assign_f64(dst: &mut [f64], rhs: &[f64]) -> Result<(), ShapeError> {
+    check_lengths(dst.len(), rhs.len())?;
+
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::add_assign_f64(dst, rhs);
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        for (d, &r) in dst.iter_mut().zip(rhs) {
+            *d += r;
+        }
+    }
+
+    Ok(())
+}
+
+/// Elementwise in-place subtraction `dst[i] -= rhs[i]` over `f64` slices.
+/// Dispatches to ARM64 NEON on `aarch64` and portable loops elsewhere.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `dst.len() != rhs.len()`.
+pub fn sub_assign_f64(dst: &mut [f64], rhs: &[f64]) -> Result<(), ShapeError> {
+    check_lengths(dst.len(), rhs.len())?;
+
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::sub_assign_f64(dst, rhs);
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        for (d, &r) in dst.iter_mut().zip(rhs) {
+            *d -= r;
+        }
+    }
+
+    Ok(())
+}
+
+/// Elementwise in-place scaling `values[i] *= factor` over `f64` slices.
+/// Dispatches to ARM64 NEON on `aarch64` and portable loops elsewhere.
+pub fn scale_f64(values: &mut [f64], factor: f64) {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::scale_f64(values, factor);
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        for v in values {
+            *v *= factor;
+        }
+    }
+}
+
+/// Elementwise in-place AXPY `y[i] += alpha * x[i]` over `f64` slices.
+/// Dispatches to ARM64 NEON on `aarch64`, AVX-512F/AVX2 on `x86_64`, and portable fallback elsewhere.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `x.len() != y.len()`.
+pub fn axpy_f64(alpha: f64, x: &[f64], y: &mut [f64]) -> Result<(), ShapeError> {
+    check_lengths(x.len(), y.len())?;
+    f64::simd_axpy_inplace(alpha, x, y);
+    Ok(())
+}
+
+/// SIMD dot product `sum(a[i] * b[i])` over `f64` slices.
+/// Dispatches to 8-way FMA ARM64 NEON on `aarch64` and portable/SIMD fallback elsewhere.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `a.len() != b.len()`.
+pub fn dot_f64(a: &[f64], b: &[f64]) -> Result<f64, ShapeError> {
+    check_lengths(a.len(), b.len())?;
+
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        Ok(aarch64::dot_f64(a, b))
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        broomstick_simd::dot_blocked_neumaier(a, b).map_err(mismatch)
+    }
+}
+
+/// SIMD squared Euclidean norm `sum(values[i]^2)` over an `f64` slice.
+/// Dispatches to 8-way FMA ARM64 NEON on `aarch64` and scalar fallback elsewhere.
+#[must_use]
+pub fn norm_sq_f64(values: &[f64]) -> f64 {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::norm_sq_f64(values)
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        values.iter().fold(0.0_f64, |acc, &x| acc + x * x)
+    }
+}
+
+/// Zero-allocation Bresenham-bucketed min/max LOD decimation over `f64` `(xs, ys)` slices.
+///
+/// Dispatches to ARM64 NEON on `aarch64`, AVX-512F/AVX2 on `x86_64`, and scalar fallback elsewhere.
+/// Returns the exact number of `(x, y)` pairs written into `out_x` and `out_y`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `xs.len() != ys.len()`, `out_x.len() != out_y.len()`,
+/// `buckets == 0`, or the output buffers are shorter than `xs.len().min(buckets.saturating_mul(2))`.
+pub fn decimate_minmax_lod_f64(
+    xs: &[f64],
+    ys: &[f64],
+    buckets: usize,
+    out_x: &mut [f64],
+    out_y: &mut [f64],
+) -> Result<usize, ShapeError> {
+    check_lengths(xs.len(), ys.len())?;
+    check_lengths(out_x.len(), out_y.len())?;
+
+    if buckets == 0 {
+        return Err(ShapeError::LengthMismatch {
+            expected: 1,
+            actual: 0,
+        });
+    }
+
+    let n = xs.len();
+    let needed = n.min(buckets.saturating_mul(2));
+
+    if out_x.len() < needed {
+        return Err(ShapeError::LengthMismatch {
+            expected: needed,
+            actual: out_x.len(),
+        });
+    }
+
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        Ok(aarch64::decimate_minmax_lod_f64(
+            xs, ys, buckets, out_x, out_y,
+        ))
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    {
+        if n <= buckets.saturating_mul(2) {
+            out_x[..n].copy_from_slice(xs);
+            out_y[..n].copy_from_slice(ys);
+
+            return Ok(n);
+        }
+
+        let q = n / buckets;
+        let r = n % buckets;
+        let mut pos = 0usize;
+        let mut rem = 0usize;
+        let mut written = 0usize;
+
+        for _ in 0..buckets {
+            let start = pos;
+            pos += q;
+            rem += r;
+
+            if rem >= buckets {
+                pos += 1;
+                rem -= buckets;
+            }
+
+            let end = pos;
+            let (rel_min, rel_max) = __argmin_argmax_f64(&ys[start..end]).unwrap_or((0, 0));
+            let min_idx = start + rel_min;
+            let max_idx = start + rel_max;
+
+            if min_idx == max_idx {
+                out_x[written] = xs[min_idx];
+                out_y[written] = ys[min_idx];
+                written += 1;
+            } else {
+                let (first, second) = if min_idx < max_idx {
+                    (min_idx, max_idx)
+                } else {
+                    (max_idx, min_idx)
+                };
+
+                out_x[written] = xs[first];
+                out_y[written] = ys[first];
+                out_x[written + 1] = xs[second];
+                out_y[written + 1] = ys[second];
+                written += 2;
+            }
+        }
+
+        Ok(written)
+    }
+}
+
+/// Elementwise in-place addition `dst[i] += rhs[i]` for linear quantities.
+/// Rejects length mismatches before modifying `dst`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `dst.len() != rhs.len()`.
+pub fn add_assign_slice<Q>(dst: &mut [Q], rhs: &[Q]) -> Result<(), ShapeError>
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    check_lengths(dst.len(), rhs.len())?;
+
+    match (
+        ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(dst)),
+        ScalarOps::as_slice(Q::as_scalar_slice(rhs)),
+    ) {
+        (ScalarSliceMut::F64(d), ScalarSlice::F64(r)) => {
+            add_assign_f64(d, r)?;
+        }
+        (ScalarSliceMut::F32(d), ScalarSlice::F32(r)) => {
+            for (dv, &rv) in d.iter_mut().zip(r) {
+                *dv += rv;
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
+    }
+
+    Ok(())
+}
+
+/// Elementwise in-place subtraction `dst[i] -= rhs[i]` for linear quantities.
+/// Rejects length mismatches before modifying `dst`.
+///
+/// # Errors
+///
+/// Returns [`ShapeError::LengthMismatch`] if `dst.len() != rhs.len()`.
+pub fn sub_assign_slice<Q>(dst: &mut [Q], rhs: &[Q]) -> Result<(), ShapeError>
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    check_lengths(dst.len(), rhs.len())?;
+
+    match (
+        ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(dst)),
+        ScalarOps::as_slice(Q::as_scalar_slice(rhs)),
+    ) {
+        (ScalarSliceMut::F64(d), ScalarSlice::F64(r)) => {
+            sub_assign_f64(d, r)?;
+        }
+        (ScalarSliceMut::F32(d), ScalarSlice::F32(r)) => {
+            for (dv, &rv) in d.iter_mut().zip(r) {
+                *dv -= rv;
+            }
+        }
+        _ => unreachable!("sealed SimdElement scalar types always match"),
+    }
+
+    Ok(())
+}
+
+/// Elementwise in-place scaling `values[i] *= factor` for linear quantities.
+pub fn scale_in_place<Q>(values: &mut [Q], factor: f64)
+where
+    Q: SimdElement + Coordinate<Scalar = <Q as SimdElement>::Scalar>,
+{
+    match ScalarOps::as_slice_mut(Q::as_scalar_slice_mut(values)) {
+        ScalarSliceMut::F64(d) => scale_f64(d, factor),
+        ScalarSliceMut::F32(d) => {
+            for v in d {
+                *v = (f64::from(*v) * factor) as f32;
+            }
+        }
+    }
 }
 
 /// Elementwise fused multiply-add `out[i] = a[i] * b[i] + c[i]` in canonical SI coordinates,
@@ -1535,7 +1988,10 @@ pub fn all_finite_view<Q: SimdElement>(values: broomstick_views::VectorView<'_, 
     values.iter().all(FloatClassification::is_finite)
 }
 
-#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", not(miri)),
+    all(target_arch = "aarch64", not(miri))
+)))]
 #[inline]
 fn argmin_argmax_f64_portable(values: &[f64]) -> (usize, usize) {
     let mut min_idx = 0usize;
@@ -1555,7 +2011,10 @@ fn argmin_argmax_f64_portable(values: &[f64]) -> (usize, usize) {
     (min_idx, max_idx)
 }
 
-#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", not(miri)),
+    all(target_arch = "aarch64", not(miri))
+)))]
 #[inline]
 fn argmin_argmax_f32_portable(values: &[f32]) -> (usize, usize) {
     let mut min_idx = 0usize;
@@ -1583,7 +2042,14 @@ pub fn __argmin_argmax_f64(values: &[f64]) -> Option<(usize, usize)> {
     {
         x86_64::argmin_argmax_f64(values)
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_f64(values)
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         if values.is_empty() {
             None
@@ -1601,7 +2067,14 @@ pub fn __argmin_argmax_f32(values: &[f32]) -> Option<(usize, usize)> {
     {
         x86_64::argmin_argmax_f32(values)
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_f32(values)
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         if values.is_empty() {
             None
@@ -1623,7 +2096,14 @@ pub fn __argmin_argmax_ranges_f64(
     {
         x86_64::argmin_argmax_ranges_f64(values, ranges, out);
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_ranges_f64(values, ranges, out);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         for (&(start, end), dst) in ranges.iter().zip(out) {
             let (mi, ma) = argmin_argmax_f64_portable(&values[start..end]);
@@ -1644,7 +2124,14 @@ pub fn __argmin_argmax_ranges_f32(
     {
         x86_64::argmin_argmax_ranges_f32(values, ranges, out);
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_ranges_f32(values, ranges, out);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         for (&(start, end), dst) in ranges.iter().zip(out) {
             let (mi, ma) = argmin_argmax_f32_portable(&values[start..end]);
@@ -1666,7 +2153,14 @@ pub fn __argmin_argmax_chunks_f64(
     {
         x86_64::argmin_argmax_chunks_f64(values, chunk_size, base_offset, out);
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_chunks_f64(values, chunk_size, base_offset, out);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         for (c, dst) in out.iter_mut().enumerate() {
             let start = c * chunk_size;
@@ -1690,7 +2184,14 @@ pub fn __argmin_argmax_chunks_f32(
     {
         x86_64::argmin_argmax_chunks_f32(values, chunk_size, base_offset, out);
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_chunks_f32(values, chunk_size, base_offset, out);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         for (c, dst) in out.iter_mut().enumerate() {
             let start = c * chunk_size;
@@ -1714,7 +2215,14 @@ pub fn __argmin_argmax_chunks_f64_checked(
     {
         x86_64::argmin_argmax_chunks_f64_checked(values, chunk_size, base_offset, out)
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_chunks_f64_checked(values, chunk_size, base_offset, out)
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         if !all_finite(values) {
             return false;
@@ -1737,7 +2245,14 @@ pub fn __argmin_argmax_chunks_f32_checked(
     {
         x86_64::argmin_argmax_chunks_f32_checked(values, chunk_size, base_offset, out)
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::argmin_argmax_chunks_f32_checked(values, chunk_size, base_offset, out)
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         if !all_finite(values) {
             return false;
@@ -1755,7 +2270,14 @@ pub fn __is_strictly_increasing_finite_f64(axis: &[f64]) -> bool {
     {
         x86_64::is_strictly_increasing_finite_f64(axis)
     }
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        aarch64::is_strictly_increasing_finite_f64(axis)
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", not(miri)),
+        all(target_arch = "aarch64", not(miri))
+    )))]
     {
         let n = axis.len();
         n >= 2

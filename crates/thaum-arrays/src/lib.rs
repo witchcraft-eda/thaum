@@ -15,8 +15,10 @@ extern crate std;
 #[doc = include_str!("../README.md")]
 mod readme {}
 
+mod aligned;
 #[cfg(feature = "model")]
 mod family;
+mod field3;
 mod gemm;
 mod iteration;
 mod matrix;
@@ -27,12 +29,14 @@ mod serde_support;
 mod vector;
 mod views;
 
+pub use aligned::AlignedQuantityBuffer;
 pub use broomstick_views::MatrixLayout;
 #[doc(inline)]
 pub use broomstick_views::{
     MatrixView, MatrixViewMut, VectorView, VectorViewMut, ViewIter as DynamicIter,
     ViewIterMut as DynamicIterMut,
 };
+pub use field3::{Field3AoSoA, Field3Block, Field3SoA};
 pub use gemm::GemmProduct;
 #[cfg(feature = "linalg")]
 pub use gemmstone_core::{Executor, MemBuffer, MemStack, StackReq};
@@ -83,9 +87,10 @@ macro_rules! precision {
             use alloc::{boxed::Box, vec::Vec};
             pub use thaum::$scalar::*;
             pub use crate::{
-                ComplexMatrixViewExt, ComplexVectorViewExt, DynamicIter, DynamicIterMut,
-                GemmProduct, MatrixLayout, MatrixView, MatrixViewMut, QuantityMatrixViewExt,
-                QuantityVectorViewExt, ShapeError, VectorView, VectorViewMut,
+                AlignedQuantityBuffer, ComplexMatrixViewExt, ComplexVectorViewExt, DynamicIter,
+                DynamicIterMut, Field3AoSoA, Field3Block, Field3SoA, GemmProduct, MatrixLayout,
+                MatrixView, MatrixViewMut, QuantityMatrixViewExt, QuantityVectorViewExt,
+                ShapeError, VectorView, VectorViewMut,
             };
             #[doc = concat!("Owned runtime matrix defaulting to `", stringify!($scalar), "` components.")]
             pub type DynamicMatrix<Q = $scalar, B = Box<[Q]>> = crate::DynamicMatrix<Q, B>;

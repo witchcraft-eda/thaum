@@ -213,6 +213,101 @@ impl<Q> DynamicVector<Q> {
         }
     }
 
+    /// SIMD-accelerated in-place elementwise addition `self += rhs` via `thaum-simd`.
+    /// Rejects length mismatches before mutating `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
+    pub fn try_add_assign_simd<C>(&mut self, rhs: &DynamicVector<Q, C>) -> Result<(), ShapeError>
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>,
+        C: Deref,
+        C::Target: AsRef<[Q]>,
+    {
+        thaum_simd::add_assign_slice(&mut self.data, rhs.as_slice())
+    }
+
+    /// SIMD-accelerated in-place elementwise subtraction `self -= rhs` via `thaum-simd`.
+    /// Rejects length mismatches before mutating `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
+    pub fn try_sub_assign_simd<C>(&mut self, rhs: &DynamicVector<Q, C>) -> Result<(), ShapeError>
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>,
+        C: Deref,
+        C::Target: AsRef<[Q]>,
+    {
+        thaum_simd::sub_assign_slice(&mut self.data, rhs.as_slice())
+    }
+
+    /// SIMD-accelerated in-place AXPY `self += alpha * rhs` via `thaum-simd`.
+    /// Rejects length mismatches before mutating `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
+    pub fn axpy_simd<C>(
+        &mut self,
+        alpha: <Q as thaum::Coordinate>::Scalar,
+        rhs: &DynamicVector<Q, C>,
+    ) -> Result<(), ShapeError>
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>,
+        C: Deref,
+        C::Target: AsRef<[Q]>,
+    {
+        thaum_simd::axpy_slice(alpha, rhs.as_slice(), &mut self.data)
+    }
+
+    /// SIMD-accelerated in-place scaling `self *= factor` via `thaum-simd`.
+    pub fn scale_simd(&mut self, factor: f64)
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>,
+    {
+        thaum_simd::scale_in_place(&mut self.data, factor);
+    }
+
+    /// SIMD-accelerated compensated dot product via `thaum-simd`, preserving registered
+    /// [`thaum::DotProduct`] output units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
+    pub fn dot_simd<R, C>(
+        &self,
+        rhs: &DynamicVector<R, C>,
+    ) -> Result<<Q as thaum::DotProduct<R>>::Output, ShapeError>
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>
+            + thaum::DotProduct<R>,
+        R: thaum_simd::SimdElement<Scalar = <Q as thaum::Coordinate>::Scalar>
+            + thaum::Coordinate<Scalar = <Q as thaum::Coordinate>::Scalar>,
+        <Q as thaum::DotProduct<R>>::Output:
+            thaum::Coordinate<Scalar = <Q as thaum::Coordinate>::Scalar>,
+        C: Deref,
+        C::Target: AsRef<[R]>,
+    {
+        thaum_simd::dot_blocked_neumaier(&self.data, rhs.as_slice())
+    }
+
+    /// SIMD-accelerated overflow-safe compensated Euclidean `L2` norm via `thaum-simd`.
+    #[must_use]
+    pub fn norm_l2_simd(&self) -> Q
+    where
+        Q: thaum_simd::SimdElement
+            + thaum::Coordinate<Scalar = <Q as thaum_simd::SimdElement>::Scalar>,
+    {
+        thaum_simd::norm_l2(&self.data)
+    }
+
     /// Transform each component by `f`, returning a new vector.
     pub fn map<T>(self, f: impl FnMut(Q) -> T) -> DynamicVector<T> {
         DynamicVector::from(self.data.into_iter().map(f).collect::<Vec<_>>())

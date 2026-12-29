@@ -41,17 +41,19 @@
 //!     welch_psd(&trace, WelchOptions::new(32)).unwrap();
 //! ```
 
+use alloc::vec;
 use alloc::vec::Vec;
 
-use furrier::spectral::{SpectrumScaling, SpectrumSides, StftPlan};
+use furrier::spectral::{SpectrumScaling, SpectrumSides, StftPlan, WelchPlan};
+use furrier::{FftWorkspace, RfftPlan};
 use thaum::f64::{Current, Frequency, Time, Voltage};
-use thaum::{Complex, Coordinate, SampleValue};
+use thaum::{Complex, Coordinate, SampleValue, ScalarStorage};
 use thaum_signals::{
     CurrentNoiseDensity, CurrentPsd, Dbc, Decibel, LogError, NoiseError, VoltageNoiseDensity,
     VoltagePsd,
 };
 
-use crate::{Trace, TraceError};
+use crate::{CornerSeries, Trace, TraceError};
 
 pub use furrier::spectral::{Detrend, StftOptions, ToneMetricsOptions, WelchOptions, Window};
 
@@ -771,4 +773,561 @@ where
         harmonic_frequencies,
         harmonic_levels,
     })
+}
+
+fn fill_rfftfreq_into(
+    nfft: usize,
+    sample_rate: Frequency,
+    out_freqs: &mut [Frequency],
+) -> Result<(), SpectralError> {
+    let fs = sample_rate.into_si();
+
+    if !fs.is_finite() || fs <= 0.0 {
+        return Err(SpectralError::InvalidSpacing);
+    }
+
+    let expected = nfft / 2 + 1;
+
+    if out_freqs.len() != expected {
+        return Err(SpectralError::Trace(TraceError::SampleCount {
+            expected,
+            actual: out_freqs.len(),
+        }));
+    }
+
+    let df = fs / (nfft as f64);
+
+    if !df.is_finite() {
+        return Err(SpectralError::NonFinite);
+    }
+
+    for (k, slot) in out_freqs.iter_mut().enumerate() {
+        *slot = Frequency::from_si((k as f64) * df);
+    }
+
+    Ok(())
+}
+
+/// Reusable, zero-copy spectral plan for batched multi-trace and multi-corner
+/// real-to-complex FFT (`RFFT`) and Welch PSD / ASD computations.
+///
+/// Pre-builds reusable `furrier` transform plans and scratch workspaces once,
+/// reinterpreting contiguous typed slices (`&[Voltage]`, `&[Current]`,
+/// `&mut [Complex<Voltage>]`) directly as canonical-SI `&[f64]` / `&mut [Complex<f64>]`
+/// via [`ScalarStorage`] with zero unsafe code in `thaum-series` and zero warm-loop
+/// heap allocations (`alloc_count == 0`).
+pub struct BatchedTraceSpectralPlan {
+    rfft_plan: Option<RfftPlan<f64>>,
+    welch_plan: Option<WelchPlan<f64>>,
+    workspace: FftWorkspace,
+    psd_scratch: Vec<f64>,
+}
+
+impl BatchedTraceSpectralPlan {
+    /// Construct a reusable zero-copy RFFT plan for real waveforms of length `signal_len`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::TooShort`] if `signal_len < 2`, or [`SpectralError::Fft`]
+    /// if `furrier::RfftPlan::new` fails.
+    pub fn for_rfft(signal_len: usize) -> Result<Self, SpectralError> {
+        if signal_len < 2 {
+            return Err(SpectralError::TooShort);
+        }
+
+        let plan = RfftPlan::<f64>::new(signal_len)?;
+        let workspace = FftWorkspace::with_req(plan.forward_scratch_req());
+
+        Ok(Self {
+            rfft_plan: Some(plan),
+            welch_plan: None,
+            workspace,
+            psd_scratch: Vec::new(),
+        })
+    }
+
+    /// Construct a reusable zero-copy Welch PSD / ASD plan enforcing one-sided
+    /// density scaling (`V²/Hz`, `A²/Hz`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::Spectral`] if `options` is rejected by `furrier`.
+    pub fn for_welch(options: WelchOptions) -> Result<Self, SpectralError> {
+        let enforced = options
+            .with_scaling(SpectrumScaling::Density)
+            .with_sides(SpectrumSides::OneSided);
+
+        let plan = WelchPlan::<f64>::new(enforced)?;
+        let workspace = FftWorkspace::with_req(plan.welch_scratch_req());
+        let psd_scratch = vec![0.0_f64; plan.bins()];
+
+        Ok(Self {
+            rfft_plan: None,
+            welch_plan: Some(plan),
+            workspace,
+            psd_scratch,
+        })
+    }
+
+    /// Construct a combined reusable plan supporting both RFFT (for length `signal_len`)
+    /// and Welch PSD / ASD estimation while sharing one pre-sized [`FftWorkspace`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::TooShort`] if `signal_len < 2`, [`SpectralError::Fft`]
+    /// if building the RFFT plan fails, or [`SpectralError::Spectral`] if `welch_options`
+    /// is invalid.
+    pub fn new(signal_len: usize, welch_options: WelchOptions) -> Result<Self, SpectralError> {
+        if signal_len < 2 {
+            return Err(SpectralError::TooShort);
+        }
+
+        let rfft_plan = RfftPlan::<f64>::new(signal_len)?;
+        let enforced = welch_options
+            .with_scaling(SpectrumScaling::Density)
+            .with_sides(SpectrumSides::OneSided);
+        let welch_plan = WelchPlan::<f64>::new(enforced)?;
+
+        let mut workspace = FftWorkspace::with_req(rfft_plan.forward_scratch_req());
+        workspace.ensure(welch_plan.welch_scratch_req());
+        let psd_scratch = vec![0.0_f64; welch_plan.bins()];
+
+        Ok(Self {
+            rfft_plan: Some(rfft_plan),
+            welch_plan: Some(welch_plan),
+            workspace,
+            psd_scratch,
+        })
+    }
+
+    /// Expected time-domain sample count for RFFT execution, if configured.
+    #[must_use]
+    #[inline]
+    pub fn rfft_len(&self) -> Option<usize> {
+        self.rfft_plan.as_ref().map(RfftPlan::len)
+    }
+
+    /// Number of one-sided Hermitian RFFT frequency bins (`N / 2 + 1`), if configured.
+    #[must_use]
+    #[inline]
+    pub fn rfft_bins(&self) -> Option<usize> {
+        self.rfft_plan.as_ref().map(RfftPlan::spectrum_len)
+    }
+
+    /// Number of one-sided Welch frequency bins, if configured.
+    #[must_use]
+    #[inline]
+    pub fn welch_bins(&self) -> Option<usize> {
+        self.welch_plan.as_ref().map(WelchPlan::bins)
+    }
+
+    /// Effective Welch FFT length (`nfft`), if configured.
+    #[must_use]
+    #[inline]
+    pub fn welch_nfft(&self) -> Option<usize> {
+        self.welch_plan.as_ref().map(WelchPlan::nfft)
+    }
+
+    /// Populate one-sided RFFT bin frequencies into caller storage with zero allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::Trace`] with [`TraceError::Shape`] if this plan was not
+    /// configured for RFFT, [`TraceError::SampleCount`] if `out_freqs.len()` mismatches
+    /// [`Self::rfft_bins`], or [`SpectralError::InvalidSpacing`] / [`SpectralError::NonFinite`]
+    /// if `sample_rate` is invalid.
+    pub fn rfft_frequencies_into(
+        &self,
+        sample_rate: Frequency,
+        out_freqs: &mut [Frequency],
+    ) -> Result<(), SpectralError> {
+        let plan = self
+            .rfft_plan
+            .as_ref()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+
+        fill_rfftfreq_into(plan.len(), sample_rate, out_freqs)
+    }
+
+    /// Populate one-sided Welch bin frequencies into caller storage with zero allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::Trace`] with [`TraceError::Shape`] if this plan was not
+    /// configured for Welch estimation, [`TraceError::SampleCount`] if `out_freqs.len()`
+    /// mismatches [`Self::welch_bins`], or [`SpectralError::InvalidSpacing`] /
+    /// [`SpectralError::NonFinite`] if `sample_rate` is invalid.
+    pub fn welch_frequencies_into(
+        &self,
+        sample_rate: Frequency,
+        out_freqs: &mut [Frequency],
+    ) -> Result<(), SpectralError> {
+        let plan = self
+            .welch_plan
+            .as_ref()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+
+        fill_rfftfreq_into(plan.nfft(), sample_rate, out_freqs)
+    }
+
+    /// Execute a zero-copy one-sided RFFT directly from a contiguous typed slice `&[Y]`
+    /// into `&mut [Complex<Y>]` using the plan's pre-allocated scratch workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError::Trace`] if RFFT is unconfigured or slice lengths mismatch,
+    /// [`SpectralError::NonFinite`] if any input or output value is non-finite, or
+    /// [`SpectralError::Fft`] if transform execution fails.
+    pub fn rfft_slice_into<Y>(
+        &mut self,
+        values: &[Y],
+        out_bins: &mut [Complex<Y>],
+    ) -> Result<(), SpectralError>
+    where
+        Y: Coordinate<Scalar = f64> + ScalarStorage<f64>,
+        Complex<Y>: ScalarStorage<Complex<f64>>,
+    {
+        let plan = self
+            .rfft_plan
+            .as_ref()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+
+        if values.len() != plan.len() {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected: plan.len(),
+                actual: values.len(),
+            }));
+        }
+
+        if out_bins.len() != plan.spectrum_len() {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected: plan.spectrum_len(),
+                actual: out_bins.len(),
+            }));
+        }
+
+        let raw_in = Y::scalars(values);
+
+        if !thaum_simd::all_finite(raw_in) {
+            return Err(SpectralError::NonFinite);
+        }
+
+        let raw_out = <Complex<Y> as ScalarStorage<Complex<f64>>>::scalars_mut(out_bins);
+        plan.forward_with(raw_in, raw_out, &mut self.workspace)?;
+
+        for z in raw_out.iter() {
+            if !z.re.is_finite() || !z.im.is_finite() {
+                return Err(SpectralError::NonFinite);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Validate a uniform time-domain [`Trace`] and compute its one-sided RFFT directly
+    /// into `out_bins` with zero intermediate `Vec<f64>` copy and zero warm allocations.
+    ///
+    /// Returns the derived sampling [`Frequency`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] on non-uniform axis, invalid spacing, mismatched plan
+    /// or buffer length, non-finite values, or FFT failure.
+    pub fn rfft_trace_into<Y, A, B>(
+        &mut self,
+        trace: &Trace<Time, Y, A, B>,
+        out_bins: &mut [Complex<Y>],
+    ) -> Result<Frequency, SpectralError>
+    where
+        Y: Coordinate<Scalar = f64> + ScalarStorage<f64>,
+        Complex<Y>: ScalarStorage<Complex<f64>>,
+        A: AsRef<[Time]>,
+        B: AsRef<[Y]>,
+    {
+        let sample_rate = uniform_sample_rate(trace.axis())?;
+        self.rfft_slice_into(trace.values(), out_bins)?;
+
+        Ok(sample_rate)
+    }
+
+    /// Execute batched zero-copy RFFTs across every corner in `corners`, validating
+    /// the shared time axis once and writing row-major bins (`corners.corner_count() * rfft_bins`)
+    /// into `out_bins` with zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] if RFFT is unconfigured, the shared axis is non-uniform,
+    /// `out_bins.len() != corners.corner_count() * rfft_bins`, or any corner fails RFFT.
+    pub fn rfft_corners_into<Y>(
+        &mut self,
+        corners: &CornerSeries<Time, Y>,
+        out_bins: &mut [Complex<Y>],
+    ) -> Result<Frequency, SpectralError>
+    where
+        Y: SampleValue + Coordinate<Scalar = f64> + ScalarStorage<f64>,
+        Complex<Y>: ScalarStorage<Complex<f64>>,
+    {
+        let bins = self
+            .rfft_bins()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+        let expected = corners.corner_count().saturating_mul(bins);
+
+        if out_bins.len() != expected {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected,
+                actual: out_bins.len(),
+            }));
+        }
+
+        let sample_rate = uniform_sample_rate(corners.axis())?;
+
+        for (c, (_, values)) in corners.corners_iter().enumerate() {
+            let dst = &mut out_bins[c * bins..(c + 1) * bins];
+            self.rfft_slice_into(values, dst)?;
+        }
+
+        Ok(sample_rate)
+    }
+
+    /// Estimate one-sided Welch PSD (`V²/Hz` or `A²/Hz`) directly from a contiguous typed
+    /// slice `&[Y]` into `out_psd` with zero `Vec<Y> -> Vec<f64>` copy and zero warm allocations.
+    ///
+    /// Returns the number of averaged Welch segments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] if Welch is unconfigured, `sample_rate` is invalid,
+    /// `out_psd.len()` mismatches [`Self::welch_bins`], any sample is non-finite, or
+    /// Welch estimation / typed density validation fails.
+    pub fn welch_psd_slice_into<Y>(
+        &mut self,
+        values: &[Y],
+        sample_rate: Frequency,
+        out_psd: &mut [Y::Psd],
+    ) -> Result<usize, SpectralError>
+    where
+        Y: SpectralQuantity + ScalarStorage<f64>,
+    {
+        let fs = sample_rate.into_si();
+
+        if !fs.is_finite() || fs <= 0.0 {
+            return Err(SpectralError::InvalidSpacing);
+        }
+
+        let plan = self
+            .welch_plan
+            .as_ref()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+        let bins = plan.bins();
+
+        if out_psd.len() != bins {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected: bins,
+                actual: out_psd.len(),
+            }));
+        }
+
+        let raw_in = Y::scalars(values);
+
+        if !thaum_simd::all_finite(raw_in) {
+            return Err(SpectralError::NonFinite);
+        }
+
+        let segments = plan.welch_into_with(
+            raw_in,
+            fs,
+            &mut self.psd_scratch[..bins],
+            &mut self.workspace,
+        )?;
+
+        for (&raw_psd, dst) in self.psd_scratch[..bins].iter().zip(out_psd.iter_mut()) {
+            *dst = Y::try_psd_from_si(raw_psd)?;
+        }
+
+        Ok(segments)
+    }
+
+    /// Estimate one-sided Welch ASD (`V/√Hz` or `A/√Hz`) directly from a contiguous typed
+    /// slice `&[Y]` into `out_asd` with zero `Vec<Y> -> Vec<f64>` copy and zero warm allocations.
+    ///
+    /// Returns the number of averaged Welch segments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] if Welch is unconfigured, `sample_rate` is invalid,
+    /// `out_asd.len()` mismatches [`Self::welch_bins`], any sample is non-finite, or
+    /// Welch estimation / typed density validation fails.
+    pub fn welch_asd_slice_into<Y>(
+        &mut self,
+        values: &[Y],
+        sample_rate: Frequency,
+        out_asd: &mut [Y::Asd],
+    ) -> Result<usize, SpectralError>
+    where
+        Y: SpectralQuantity + ScalarStorage<f64>,
+    {
+        let fs = sample_rate.into_si();
+
+        if !fs.is_finite() || fs <= 0.0 {
+            return Err(SpectralError::InvalidSpacing);
+        }
+
+        let plan = self
+            .welch_plan
+            .as_ref()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+        let bins = plan.bins();
+
+        if out_asd.len() != bins {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected: bins,
+                actual: out_asd.len(),
+            }));
+        }
+
+        let raw_in = Y::scalars(values);
+
+        if !thaum_simd::all_finite(raw_in) {
+            return Err(SpectralError::NonFinite);
+        }
+
+        let segments = plan.welch_into_with(
+            raw_in,
+            fs,
+            &mut self.psd_scratch[..bins],
+            &mut self.workspace,
+        )?;
+
+        for (&raw_psd, dst) in self.psd_scratch[..bins].iter().zip(out_asd.iter_mut()) {
+            *dst = Y::try_asd_from_psd_si(raw_psd)?;
+        }
+
+        Ok(segments)
+    }
+
+    /// Validate a uniform time-domain [`Trace`] and compute its one-sided Welch PSD
+    /// into `out_psd` with zero warm-loop heap allocations.
+    ///
+    /// Returns `(sample_rate, segments_averaged)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] on invalid axis, mismatched buffer length, non-finite
+    /// values, or Welch estimation error.
+    pub fn welch_psd_trace_into<Y, A, B>(
+        &mut self,
+        trace: &Trace<Time, Y, A, B>,
+        out_psd: &mut [Y::Psd],
+    ) -> Result<(Frequency, usize), SpectralError>
+    where
+        Y: SpectralQuantity + ScalarStorage<f64>,
+        A: AsRef<[Time]>,
+        B: AsRef<[Y]>,
+    {
+        let sample_rate = uniform_sample_rate(trace.axis())?;
+        let segments = self.welch_psd_slice_into(trace.values(), sample_rate, out_psd)?;
+
+        Ok((sample_rate, segments))
+    }
+
+    /// Validate a uniform time-domain [`Trace`] and compute its one-sided Welch ASD
+    /// into `out_asd` with zero warm-loop heap allocations.
+    ///
+    /// Returns `(sample_rate, segments_averaged)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] on invalid axis, mismatched buffer length, non-finite
+    /// values, or Welch estimation error.
+    pub fn welch_asd_trace_into<Y, A, B>(
+        &mut self,
+        trace: &Trace<Time, Y, A, B>,
+        out_asd: &mut [Y::Asd],
+    ) -> Result<(Frequency, usize), SpectralError>
+    where
+        Y: SpectralQuantity + ScalarStorage<f64>,
+        A: AsRef<[Time]>,
+        B: AsRef<[Y]>,
+    {
+        let sample_rate = uniform_sample_rate(trace.axis())?;
+        let segments = self.welch_asd_slice_into(trace.values(), sample_rate, out_asd)?;
+
+        Ok((sample_rate, segments))
+    }
+
+    /// Execute batched zero-copy Welch PSD across every corner in `corners`, validating
+    /// the shared time axis once and writing row-major PSDs (`corners.corner_count() * welch_bins`)
+    /// into `out_psd` with zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] if Welch is unconfigured, the shared axis is non-uniform,
+    /// `out_psd.len() != corners.corner_count() * welch_bins`, or any corner fails estimation.
+    pub fn welch_psd_corners_into<Y>(
+        &mut self,
+        corners: &CornerSeries<Time, Y>,
+        out_psd: &mut [Y::Psd],
+    ) -> Result<Frequency, SpectralError>
+    where
+        Y: SampleValue + SpectralQuantity + ScalarStorage<f64>,
+    {
+        let bins = self
+            .welch_bins()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+        let expected = corners.corner_count().saturating_mul(bins);
+
+        if out_psd.len() != expected {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected,
+                actual: out_psd.len(),
+            }));
+        }
+
+        let sample_rate = uniform_sample_rate(corners.axis())?;
+
+        for (c, (_, values)) in corners.corners_iter().enumerate() {
+            let dst = &mut out_psd[c * bins..(c + 1) * bins];
+            let _ = self.welch_psd_slice_into(values, sample_rate, dst)?;
+        }
+
+        Ok(sample_rate)
+    }
+
+    /// Execute batched zero-copy Welch ASD across every corner in `corners`, validating
+    /// the shared time axis once and writing row-major ASDs (`corners.corner_count() * welch_bins`)
+    /// into `out_asd` with zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpectralError`] if Welch is unconfigured, the shared axis is non-uniform,
+    /// `out_asd.len() != corners.corner_count() * welch_bins`, or any corner fails estimation.
+    pub fn welch_asd_corners_into<Y>(
+        &mut self,
+        corners: &CornerSeries<Time, Y>,
+        out_asd: &mut [Y::Asd],
+    ) -> Result<Frequency, SpectralError>
+    where
+        Y: SampleValue + SpectralQuantity + ScalarStorage<f64>,
+    {
+        let bins = self
+            .welch_bins()
+            .ok_or(SpectralError::Trace(TraceError::Shape))?;
+        let expected = corners.corner_count().saturating_mul(bins);
+
+        if out_asd.len() != expected {
+            return Err(SpectralError::Trace(TraceError::SampleCount {
+                expected,
+                actual: out_asd.len(),
+            }));
+        }
+
+        let sample_rate = uniform_sample_rate(corners.axis())?;
+
+        for (c, (_, values)) in corners.corners_iter().enumerate() {
+            let dst = &mut out_asd[c * bins..(c + 1) * bins];
+            let _ = self.welch_asd_slice_into(values, sample_rate, dst)?;
+        }
+
+        Ok(sample_rate)
+    }
 }

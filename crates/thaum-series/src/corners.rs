@@ -331,6 +331,21 @@ impl<X: SampleValue, Y: SampleValue> CornerSeries<X, Y> {
         Some((tag, trace))
     }
 
+    /// Borrow the contiguous sample slice of corner `index` without cloning.
+    #[inline]
+    pub fn corner_values(&self, index: usize) -> Option<&[Y]> {
+        self.corners.get(index).map(|(_, values)| values.as_slice())
+    }
+
+    /// Iterate over `(tag, values)` slices across all corners without cloning.
+    pub fn corners_iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&CornerTag, &[Y])> + DoubleEndedIterator + '_ {
+        self.corners
+            .iter()
+            .map(|(tag, values)| (tag, values.as_slice()))
+    }
+
     /// Look up the first corner matching `name` and extract its [`SharedTrace`].
     pub fn corner_by_name(&self, name: &str) -> Option<(&CornerTag, SharedTrace<X, Y>)> {
         let (tag, values) = self.corners.iter().find(|(tag, _)| tag.name == name)?;

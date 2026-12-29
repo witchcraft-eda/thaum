@@ -59,8 +59,8 @@ use alloc::vec::Vec;
 use core::ops::{Div, Mul};
 use thaum::Zero;
 use thaum::{
-    Complex, Coordinate, DotProduct, FloatClassification, Matrix, NormalizeError, RealScalar,
-    SumAlgorithm, Unit, Vector,
+    Complex, Coordinate, DotProduct, FloatClassification, Matrix, NormalizeError, RawSampleSlice,
+    RealScalar, SumAlgorithm, Unit, Vector,
 };
 #[cfg(feature = "model")]
 use thaum::{QuantityFamily, family::FamilyConstant};
@@ -375,6 +375,19 @@ impl<Q> QuantityMatrixViewExt<Q> for MatrixView<'_, Q> {
     where
         Q: Coordinate,
     {
+        if let Some(slice) = self.as_col_major_slice()
+            && let Some(raw) = Q::raw_coordinate_slice(slice)
+        {
+            return match raw {
+                RawSampleSlice::F64(s) => {
+                    Q::from_si(<Q as Coordinate>::Scalar::from_f64(thaum_simd::norm_l2(s)))
+                }
+                RawSampleSlice::F32(s) => Q::from_si(<Q as Coordinate>::Scalar::from_f64(
+                    f64::from(thaum_simd::norm2(s)),
+                )),
+            };
+        }
+
         Q::from_si(broomstick_sum::norm2(
             || self.iter().map(|q| q.into_si()),
             broomstick_sum::Accuracy::Compensated,
@@ -600,6 +613,23 @@ pub trait QuantityVectorViewExt<Q>: Sized {
         <Q as DotProduct<R>>::Output: Coordinate<Scalar = <Q as Coordinate>::Scalar>,
         <Q as Coordinate>::Scalar: RealScalar;
 
+    /// SIMD-accelerated compensated dot product via `thaum-simd` for contiguous views,
+    /// falling back to compensated accumulation for strided views.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShapeError::LengthMismatch`] if `self.len() != rhs.len()`.
+    fn dot_simd<R>(
+        &self,
+        rhs: VectorView<'_, R>,
+    ) -> Result<<Q as DotProduct<R>>::Output, ShapeError>
+    where
+        Q: Coordinate + DotProduct<R> + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        R: Coordinate<Scalar = <Q as Coordinate>::Scalar>
+            + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as DotProduct<R>>::Output: Coordinate<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as Coordinate>::Scalar: RealScalar + thaum_simd::SimdScalar;
+
     /// Whether every logical component is finite. Empty shapes return `true`.
     fn is_finite(&self) -> bool
     where
@@ -665,6 +695,19 @@ impl<Q> QuantityVectorViewExt<Q> for VectorView<'_, Q> {
     where
         Q: Coordinate,
     {
+        if let Some(slice) = self.as_slice()
+            && let Some(raw) = Q::raw_coordinate_slice(slice)
+        {
+            return match raw {
+                RawSampleSlice::F64(s) => {
+                    Q::from_si(<Q as Coordinate>::Scalar::from_f64(thaum_simd::norm_l2(s)))
+                }
+                RawSampleSlice::F32(s) => Q::from_si(<Q as Coordinate>::Scalar::from_f64(
+                    f64::from(thaum_simd::norm2(s)),
+                )),
+            };
+        }
+
         Q::from_si(broomstick_sum::norm2(
             || self.iter().map(|q| q.into_si()),
             broomstick_sum::Accuracy::Compensated,
@@ -714,6 +757,26 @@ impl<Q> QuantityVectorViewExt<Q> for VectorView<'_, Q> {
         Ok(Coordinate::from_si(<Q as Coordinate>::Scalar::from_f64(
             sum.rounded(),
         )))
+    }
+
+    fn dot_simd<R>(
+        &self,
+        rhs: VectorView<'_, R>,
+    ) -> Result<<Q as DotProduct<R>>::Output, ShapeError>
+    where
+        Q: Coordinate + DotProduct<R> + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        R: Coordinate<Scalar = <Q as Coordinate>::Scalar>
+            + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as DotProduct<R>>::Output: Coordinate<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as Coordinate>::Scalar: RealScalar + thaum_simd::SimdScalar,
+    {
+        check_lengths(self.len(), rhs.len())?;
+
+        if let (Some(a), Some(b)) = (self.as_slice(), rhs.as_slice()) {
+            return thaum_simd::dot_blocked_neumaier(a, b);
+        }
+
+        self.dot_accurate(rhs)
     }
 
     fn is_finite(&self) -> bool
@@ -804,6 +867,20 @@ impl<Q> QuantityVectorViewExt<Q> for VectorViewMut<'_, Q> {
         <Q as Coordinate>::Scalar: RealScalar,
     {
         self.as_view().dot_accurate(rhs)
+    }
+
+    fn dot_simd<R>(
+        &self,
+        rhs: VectorView<'_, R>,
+    ) -> Result<<Q as DotProduct<R>>::Output, ShapeError>
+    where
+        Q: Coordinate + DotProduct<R> + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        R: Coordinate<Scalar = <Q as Coordinate>::Scalar>
+            + thaum_simd::SimdElement<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as DotProduct<R>>::Output: Coordinate<Scalar = <Q as Coordinate>::Scalar>,
+        <Q as Coordinate>::Scalar: RealScalar + thaum_simd::SimdScalar,
+    {
+        self.as_view().dot_simd(rhs)
     }
 
     fn is_finite(&self) -> bool
