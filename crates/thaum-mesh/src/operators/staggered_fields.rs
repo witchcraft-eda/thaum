@@ -113,6 +113,24 @@ impl<Q, F> NodalScalarField<Q, F> {
         }
     }
 
+    /// Allocate a zero-initialized nodal scalar field sized for `grid`.
+    pub fn zeros_for_grid(grid: &StructuredGrid3D<F>) -> Self
+    where
+        Q: Coordinate<Scalar = f64>,
+    {
+        let nx_nodes = grid.nx() + 1;
+        let ny_nodes = grid.ny() + 1;
+        let nz_nodes = grid.nz() + 1;
+
+        Self {
+            nx_nodes,
+            ny_nodes,
+            nz_nodes,
+            values: alloc::vec![Q::from_si(0.0); nx_nodes * ny_nodes * nz_nodes],
+            frame: PhantomData,
+        }
+    }
+
     /// Node counts `(nx_nodes, ny_nodes, nz_nodes)`.
     #[inline]
     pub const fn dims(&self) -> (usize, usize, usize) {
@@ -246,6 +264,25 @@ impl<Q, F> CellScalarField<Q, F> {
             ny,
             nz,
             values,
+            frame: PhantomData,
+        }
+    }
+
+    /// Allocate a zero-initialized cell scalar field sized for `grid` (reusable with
+    /// [`StructuredGrid3D::div_staggered_into`]).
+    pub fn zeros_for_grid(grid: &StructuredGrid3D<F>) -> Self
+    where
+        Q: Coordinate<Scalar = f64>,
+    {
+        let nx = grid.nx();
+        let ny = grid.ny();
+        let nz = grid.nz();
+
+        Self {
+            nx,
+            ny,
+            nz,
+            values: alloc::vec![Q::from_si(0.0); nx * ny * nz],
             frame: PhantomData,
         }
     }
@@ -554,6 +591,28 @@ impl<Q, F> StaggeredEdgeField<Q, F> {
             None
         }
     }
+
+    /// Allocate a zero-initialized edge-staggered field sized for `grid` (reusable with
+    /// [`StructuredGrid3D::grad_staggered_into`]).
+    pub fn zeros_for_grid(grid: &StructuredGrid3D<F>) -> Self
+    where
+        Q: Coordinate<Scalar = f64>,
+    {
+        let nx = grid.nx();
+        let ny = grid.ny();
+        let nz = grid.nz();
+        let zero = Q::from_si(0.0);
+
+        Self {
+            nx,
+            ny,
+            nz,
+            x: alloc::vec![zero; nx * (ny + 1) * (nz + 1)],
+            y: alloc::vec![zero; (nx + 1) * ny * (nz + 1)],
+            z: alloc::vec![zero; (nx + 1) * (ny + 1) * nz],
+            frame: PhantomData,
+        }
+    }
 }
 
 /// Face-staggered normal flux field on a 3D Yee grid of `(nx, ny, nz)` cells in frame `F`.
@@ -818,6 +877,28 @@ impl<Q, F> StaggeredFaceField<Q, F> {
             Some(&self.z[idx3(i, j, k, self.nx, self.ny)])
         } else {
             None
+        }
+    }
+
+    /// Allocate a zero-initialized face-staggered field sized for `grid` (reusable with
+    /// [`StructuredGrid3D::curl_staggered_into`]).
+    pub fn zeros_for_grid(grid: &StructuredGrid3D<F>) -> Self
+    where
+        Q: Coordinate<Scalar = f64>,
+    {
+        let nx = grid.nx();
+        let ny = grid.ny();
+        let nz = grid.nz();
+        let zero = Q::from_si(0.0);
+
+        Self {
+            nx,
+            ny,
+            nz,
+            x: alloc::vec![zero; (nx + 1) * ny * nz],
+            y: alloc::vec![zero; nx * (ny + 1) * nz],
+            z: alloc::vec![zero; nx * ny * (nz + 1)],
+            frame: PhantomData,
         }
     }
 }

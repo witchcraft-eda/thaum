@@ -8,7 +8,10 @@
 
 mod assemble;
 mod basis;
+#[cfg(feature = "linalg")]
+pub mod gemmstone_bridge;
 mod sparse;
+pub mod spectral_elem;
 
 pub use assemble::{
     AmsOperatorData, DecHodgeStars, assemble_dec_hodge_stars, assemble_h1_load,
@@ -25,8 +28,22 @@ pub use basis::{
     raviart_thomas_basis_values_and_divs, raviart_thomas_element_div_and_mass,
     simplex_monomial_integral, tet_quadrature_rule,
 };
+#[cfg(feature = "linalg")]
+pub use gemmstone_bridge::{
+    GemmstoneAmsReport, GemmstoneSolveReport, gemmstone_to_sparse_csr,
+    solve_curl_curl_gemmstone_ams, solve_curl_curl_gemmstone_ams_with_options,
+    solve_spd_gemmstone_amg, solve_spd_gemmstone_amg_with_options, sparse_csr_to_gemmstone,
+};
 pub use sparse::{
     CgReport, CooBuilder, LobpcgOptions, LobpcgReport, SparseCsrMatrix, SpdPreconditioner,
     jacobi_symmetric_eigen, solve_generalized_spd_eigen, solve_generalized_spd_lobpcg,
     solve_spd_cg, solve_spd_pcg, symmetric_tridiag_eigen,
+};
+pub use spectral_elem::{
+    GllRule1D, HexSpectralMesh, IdentitySpectralPreconditioner, JacobiSpectralPreconditioner,
+    LorBackend, LorPreconditioner2D, LorPreconditioner3D, MAX_GLL_NODES_1D, MAX_SPECTRAL_ORDER,
+    MIN_SPECTRAL_ORDER, QuadSpectralMesh, SpectralElementOperator2D, SpectralElementOperator3D,
+    SpectralLinearOperator, SpectralPreconditioner, SumFactorWorkspace, assemble_spectral_load_2d,
+    assemble_spectral_load_3d, solve_spectral_pcg, solve_spectral_pcg_into,
+    spectral_solution_errors_2d, spectral_solution_errors_3d,
 };
