@@ -12,9 +12,9 @@ use thaum::Coordinate;
 use thaum::f64::*;
 use thaum_geometry::f64::*;
 use thaum_mesh::fem::{
-    HexSpectralMesh, LorPreconditioner2D, LorPreconditioner3D, QuadSpectralMesh,
-    SpectralElementOperator2D, SpectralElementOperator3D, SpectralPreconditioner,
-    SumFactorWorkspace,
+    AoSoAWorkspace, ColoringDistance, ElementGeoAoSoA, HexSpectralMesh, LorPreconditioner2D,
+    LorPreconditioner3D, QuadSpectralMesh, SpectralElementOperator2D, SpectralElementOperator3D,
+    SpectralPreconditioner, SumFactorWorkspace, color_elements_by_shared_dofs_flat,
 };
 use thaum_mesh::{
     CellScalarField, NodalScalarField, RegionId, StaggeredEdgeField, StaggeredFaceField,
@@ -146,6 +146,101 @@ fn spectral_element_apply_into_and_lor_apply_perform_zero_warm_allocations() {
             "3D p={p} SpectralElementOperator3D / LorPreconditioner3D allocated {allocs_3d} times in warm loop"
         );
     }
+
+    // Also prove zero warm allocations on SIMD-wide ElementGeoAoSoA<4> (2D) & ElementGeoAoSoA<8> (3D).
+    let mesh2 = QuadSpectralMesh::from_structured_grid_2d(&grid2, 3, RegionId(0)).unwrap();
+    let op2 = SpectralElementOperator2D::new(&mesh2, |_| 1.0, |_| 1.0).unwrap();
+    let col2 = color_elements_by_shared_dofs_flat(
+        mesh2.num_dofs(),
+        mesh2.elem_dofs_flat(),
+        mesh2.elem_dof_count(),
+        ColoringDistance::Distance1,
+    )
+    .unwrap();
+    let pack2 =
+        ElementGeoAoSoA::<4>::from_spectral_2d(&op2, mesh2.elem_dofs_flat(), &col2).unwrap();
+    let x2: Vec<f64> = (0..op2.num_dofs())
+        .map(|i| (i as f64 * 0.23).sin())
+        .collect();
+    let mut y2 = vec![0.0_f64; op2.num_dofs()];
+    let mut ws_aosoa2 = AoSoAWorkspace::<4>::for_2d(op2.order());
+
+    pack2
+        .apply_spectral_2d_into(
+            &op2,
+            mesh2.rule().diff_matrix(),
+            mesh2.rule().diff_transpose(),
+            &x2,
+            &mut y2,
+            &mut ws_aosoa2,
+        )
+        .unwrap();
+
+    let ((), aosoa2_allocs) = measure_allocs(|| {
+        for _ in 0..8 {
+            pack2
+                .apply_spectral_2d_into(
+                    &op2,
+                    mesh2.rule().diff_matrix(),
+                    mesh2.rule().diff_transpose(),
+                    &x2,
+                    &mut y2,
+                    &mut ws_aosoa2,
+                )
+                .unwrap();
+        }
+    });
+    assert_eq!(
+        aosoa2_allocs, 0,
+        "ElementGeoAoSoA<4> 2D allocated {aosoa2_allocs} times"
+    );
+
+    let mesh3 = HexSpectralMesh::from_structured_grid_3d(&grid3, 3, RegionId(0)).unwrap();
+    let op3 = SpectralElementOperator3D::new(&mesh3, |_| 1.0, |_| 1.0).unwrap();
+    let col3 = color_elements_by_shared_dofs_flat(
+        mesh3.num_dofs(),
+        mesh3.elem_dofs_flat(),
+        mesh3.elem_dof_count(),
+        ColoringDistance::Distance1,
+    )
+    .unwrap();
+    let pack3 =
+        ElementGeoAoSoA::<8>::from_spectral_3d(&op3, mesh3.elem_dofs_flat(), &col3).unwrap();
+    let x3: Vec<f64> = (0..op3.num_dofs())
+        .map(|i| (i as f64 * 0.19).cos())
+        .collect();
+    let mut y3 = vec![0.0_f64; op3.num_dofs()];
+    let mut ws_aosoa3 = AoSoAWorkspace::<8>::for_3d(op3.order());
+
+    pack3
+        .apply_spectral_3d_into(
+            &op3,
+            mesh3.rule().diff_matrix(),
+            mesh3.rule().diff_transpose(),
+            &x3,
+            &mut y3,
+            &mut ws_aosoa3,
+        )
+        .unwrap();
+
+    let ((), aosoa3_allocs) = measure_allocs(|| {
+        for _ in 0..4 {
+            pack3
+                .apply_spectral_3d_into(
+                    &op3,
+                    mesh3.rule().diff_matrix(),
+                    mesh3.rule().diff_transpose(),
+                    &x3,
+                    &mut y3,
+                    &mut ws_aosoa3,
+                )
+                .unwrap();
+        }
+    });
+    assert_eq!(
+        aosoa3_allocs, 0,
+        "ElementGeoAoSoA<8> 3D allocated {aosoa3_allocs} times"
+    );
 }
 
 #[test]

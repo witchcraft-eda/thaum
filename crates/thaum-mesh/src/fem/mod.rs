@@ -8,6 +8,7 @@
 
 mod assemble;
 mod basis;
+pub mod coloring;
 #[cfg(feature = "linalg")]
 pub mod gemmstone_bridge;
 mod sparse;
@@ -27,6 +28,10 @@ pub use basis::{
     nedelec_basis_values_and_curls, nedelec_element_curl_curl_and_mass,
     raviart_thomas_basis_values_and_divs, raviart_thomas_element_div_and_mass,
     simplex_monomial_integral, tet_quadrature_rule,
+};
+pub use coloring::{
+    AoSoAWorkspace, ColoringDistance, ElementColoring, ElementGeoAoSoA,
+    color_elements_by_shared_dofs, color_elements_by_shared_dofs_flat,
 };
 #[cfg(feature = "linalg")]
 pub use gemmstone_bridge::{

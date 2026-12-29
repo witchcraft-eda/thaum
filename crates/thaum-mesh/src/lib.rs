@@ -217,19 +217,27 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod amr;
 pub mod extrude;
 pub mod fem;
 pub mod generate;
 mod mesh;
 mod operators;
+pub mod reorder;
 
+pub use amr::{
+    AmrDofSpace, AmrQuadCell, AmrQuadMesh, AmrStrategy, FaceAdjacency, FaceNeighbor, HpAmrConfig,
+    HpAmrResult, HpAmrSolver, HpAmrStepReport, KellyEstimate, QuadSide, dorfler_mark,
+    estimate_kelly_residual_error, estimate_legendre_smoothness, mark_for_coarsening,
+};
 pub use extrude::{
     BoundaryTopologyReport, LayerExtrusionSpec, Polygon2D, RectMaskBox, StackLayerSpec,
     check_watertight_surface, extrude_polygon_to_tetrahedra, extrude_rectilinear_stack,
     triangulate_polygon_2d,
 };
 pub use fem::{
-    AmsOperatorData, CgReport, CooBuilder, DecHodgeStars, GllRule1D, H1Order, HexSpectralMesh,
+    AmsOperatorData, AoSoAWorkspace, CgReport, ColoringDistance, CooBuilder, DecHodgeStars,
+    ElementColoring, ElementGeoAoSoA, GllRule1D, H1Order, HexSpectralMesh,
     IdentitySpectralPreconditioner, JacobiSpectralPreconditioner, LobpcgOptions, LobpcgReport,
     LorBackend, LorPreconditioner2D, LorPreconditioner3D, NedelecOrder, QuadSpectralMesh,
     SparseCsrMatrix, SpdPreconditioner, SpectralElementOperator2D, SpectralElementOperator3D,
@@ -237,10 +245,10 @@ pub use fem::{
     TetQuadratureOrder, assemble_dec_hodge_stars, assemble_h1_load, assemble_h1_stiffness_and_mass,
     assemble_nedelec_curl_curl_and_mass, assemble_nedelec_load,
     assemble_raviart_thomas_div_and_mass, assemble_raviart_thomas_load, assemble_spectral_load_2d,
-    assemble_spectral_load_3d, build_ams_operator_data, solve_generalized_spd_eigen,
-    solve_generalized_spd_lobpcg, solve_spd_cg, solve_spd_pcg, solve_spectral_pcg,
-    solve_spectral_pcg_into, spectral_solution_errors_2d, spectral_solution_errors_3d,
-    symmetric_tridiag_eigen,
+    assemble_spectral_load_3d, build_ams_operator_data, color_elements_by_shared_dofs,
+    color_elements_by_shared_dofs_flat, solve_generalized_spd_eigen, solve_generalized_spd_lobpcg,
+    solve_spd_cg, solve_spd_pcg, solve_spectral_pcg, solve_spectral_pcg_into,
+    spectral_solution_errors_2d, spectral_solution_errors_3d, symmetric_tridiag_eigen,
 };
 #[cfg(feature = "linalg")]
 pub use fem::{
@@ -263,6 +271,11 @@ pub use mesh::{
 pub use operators::{
     CellScalarField, NodalScalarField, SimplicialComplex, StaggeredEdgeField, StaggeredFaceField,
     curl_tetrahedral, div_tetrahedral, grad_tetrahedral, grad_triangular,
+};
+pub use reorder::{
+    BandwidthStats, ReorderedMesh, bandwidth_stats, hilbert_key_2d, hilbert_key_3d,
+    invert_permutation, morton_key_3d, permute_csr_symmetric, renumber_hilbert_2d,
+    renumber_hilbert_3d, renumber_mesh_hilbert, renumber_morton_3d, renumber_rcm_csr,
 };
 
 #[cfg(doctest)]
