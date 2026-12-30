@@ -33,8 +33,8 @@ serde = ["alloc", "thaum/serde", "dep:serde"]
 [dependencies]
 broomstick-views.workspace = true
 broomstick-sum = { workspace = true, default-features = false }
-thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.2", default-features = false, features = ["alloc", "linear"] }
-thaum-simd = { path = "../thaum-simd", version = "0.2.2", default-features = false, features = ["dot"] }
+thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.4", default-features = false, features = ["alloc", "linear"] }
+thaum-simd = { path = "../thaum-simd", version = "0.2.4", default-features = false, features = ["dot"] }
 serde = { version = "1", default-features = false, optional = true, features = ["derive", "alloc"] }
 gemmstone-core = { workspace = true, optional = true }
 gemmstone-kernels = { workspace = true, optional = true }
