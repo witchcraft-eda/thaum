@@ -30,4 +30,4 @@ broomstick-views = { workspace = true, optional = true }
 thaum = { package = "thaum-core", path = "../thaum-core", version = "0.2.4", default-features = false, features = ["views"] }
 
 [dev-dependencies]
-thaum-arrays.workspace = true
+thaum-arrays = { path = "../thaum-arrays" }
